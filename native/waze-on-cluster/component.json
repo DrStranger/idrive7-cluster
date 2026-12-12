@@ -267,6 +267,16 @@
       "path": "fonts/card-hy.font",
       "from": "fonts/card-hy.font",
       "mode": "0644"
+    },
+    {
+      "path": "LICENSE-MPL-2.0.txt",
+      "from": "LICENSES/MPL-2.0.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "SOURCE.md",
+      "from": "SOURCE.md",
+      "mode": "0644"
     }
   ],
   "units": [

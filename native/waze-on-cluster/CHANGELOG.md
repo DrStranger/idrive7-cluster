@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The kit carries the MPL-2.0 text of the cluster-render client built into it and SOURCE.md, where its source is: this fork, DrStranger/idrive7-cluster.
+
 ## 0.16.5
 
 Save logs shows whether CarPlay's or Android Auto's audio glitches come with

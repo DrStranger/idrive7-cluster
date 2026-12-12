@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The package carries SOURCE.md, where its source is: this fork, DrStranger/idrive7-cluster.
+
 ## 0.7.1
 
 While the turn card is on and the navigation guides with the map on the
