@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.6
+
 The kit carries its licence texts (GPL-3.0-or-later, MPL-2.0 for the client parts) and SOURCE.md, where its source is: this fork, DrStranger/idrive7-cluster.
 
 ## 0.9.5

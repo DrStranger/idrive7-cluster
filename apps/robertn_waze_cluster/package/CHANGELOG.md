@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.2
+
 The package carries SOURCE.md, where its source is: this fork, DrStranger/idrive7-cluster.
 
 ## 0.7.1
