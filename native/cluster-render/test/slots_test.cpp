@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* Host test for slot arbitration (slots.h): a slot is requested once while
  * any layer wants it and released only after none has for linger_ms, so
  * clients coming and going cause no display traffic; content of the stock
@@ -132,9 +133,13 @@
  * target with no preload layer, or a port that cannot keep a fetch, is as
  * without preload, also waiting on the ladder while another target with
  * its scene id is wanted. The HUD with an alternate slot (hud_slot = auto),
- * on recorded and F40-like slot tables: hud_auto() below. */
+ * on recorded and F40-like slot tables: hud_auto() below. The HUD probe on
+ * an F40-like display and a G-series one, its denial memory a fake file:
+ * hud_probe() below. */
+#include <cerrno>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -5124,6 +5129,1079 @@ static void hud_auto()
     calls.clear();
 }
 
+/* HUD probe (slots.h), on an F40-like display: the HUD in 0x373 (moved
+ * there by hud_slot = auto), its pop-ups 0x371 and 0x372, 0x350-0x352
+ * listed and disabled while ours is shown in 0x371 or 0x373 (#85), 0x361
+ * always disabled, 0x323 disabled. The display answers each request after
+ * 100 ms: shown, parked behind content shown there, refused for slots or
+ * scene ids the test names, or never for a disabled slot; it reports its
+ * table after each change and when asked. The denial memory is a fake
+ * file. */
+/* The calls so far, not cleared. */
+static std::string calls_text()
+{
+    std::string s;
+    for (auto &c : calls) s += (s.empty() ? "" : "; ") + c;
+    return s;
+}
+
+struct ProbePort : FakePort {
+    std::vector<TargetSpec> asked, freed;
+    int refreshes = 0;
+    /* Slots whose maps the display accepts and never answers (a display
+     * that is starting, Dcsm2Port::remind), and the reminders per slot. */
+    std::set<uint64_t> accept_only;
+    std::map<uint64_t, int> reminds;        /* slot -> reminders */
+    int64_t now = 0;
+    void request(const TargetSpec &t) override
+    {
+        FakePort::request(t);
+        asked.push_back(t);
+        if (accept_only.count(t.slot))
+            accepted[t.name] = now;
+    }
+    void release(const TargetSpec &t) override
+    {
+        FakePort::release(t);
+        freed.push_back(t);
+        accepted.erase(t.name);
+    }
+    bool remind(const TargetSpec &t, int64_t) override
+    {
+        reminds[t.slot]++;
+        return accepted.count(t.name) > 0;
+    }
+    void refresh_slots() override
+    {
+        FakePort::refresh_slots();
+        refreshes++;
+    }
+};
+
+static const uint64_t kProbeHud = 0x373, kOwnPanel = 0x010004f8;
+
+static bool probe_range(uint64_t own, uint64_t *first, uint64_t *last)
+{
+    if (own >= 0x350 && own <= 0x37f) {
+        *first = 0x350;
+        *last = 0x37f;
+        return true;
+    }
+    if (own >= 0x300 && own <= 0x33f) {
+        *first = 0x300;
+        *last = 0x33f;
+        return true;
+    }
+    return false;
+}
+
+struct ProbeRig {
+    ProbePort port;
+    FakeScenes scenes;
+    SlotManager m{&port, &scenes};
+    int64_t now = 100000;
+    int map = 0, panel = 1, hud = 2;
+    bool want[3] = {false, false, false}, contend[3] = {false, false, false}, yield[3] = {true, true, true};
+    struct Row {
+        uint64_t content;
+        uint32_t map;
+        bool ours;
+    };
+    std::map<uint64_t, std::vector<Row>> rows;
+    std::set<uint64_t> listed = {0x100, 0x203, 0x323, 0x350, 0x351, 0x352, 0x361, 0x371, 0x372, 0x373};
+    std::map<uint64_t, int> forced = {{0x323, 0}, {0x361, 0}};
+    bool group85 = true;
+    std::set<uint64_t> refuse_slot, refuse_scene, busy, silent;
+    int64_t grant_ms = 100;
+    struct Answer {
+        TargetSpec spec;
+        int64_t at;
+    };
+    std::vector<Answer> answers;
+    size_t asked_seen = 0, freed_seen = 0;
+    int refreshes_seen = 0;
+    bool report_due = false;
+    std::vector<HudProbeEvent> evs;
+    std::map<std::string, std::string> disk;
+    int read_err = 0, write_err = 0;
+    int retargets = 0;
+    HudProbeConfig cfg;
+
+    /* g_series: hud in 0x323 (alt ended), the standard HUD's slots listed. */
+    explicit ProbeRig(bool g_series = false)
+    {
+        TargetSpec mp, pn, h;
+        mp.name = "map"; mp.slot = kMapSlot; mp.scene_id = kMapScene; mp.width = 1088; mp.height = 480; mp.linger_ms = 0;
+        mp.take_over_stock = true;
+        pn.name = "panel"; pn.slot = kPanelSlot; pn.scene_id = kOwnPanel; pn.width = 1920; pn.height = 720;
+        pn.linger_ms = 3000; pn.fallback_scene_id = kPanelScene;
+        h.name = "hud"; h.scene_id = kPanelScene; h.linger_ms = 3000; h.share = true;
+        if (g_series) {
+            h.slot = kHudSlot; h.width = 800; h.height = 480; h.yield_slots = {0x321, 0x322};
+            listed = {0x100, 0x203, 0x300, 0x321, 0x322, 0x323, 0x350, 0x351, 0x352, 0x373};
+            forced = {{0x350, 0}, {0x351, 0}, {0x352, 0}, {0x373, 0}};
+            group85 = false;
+        } else {
+            h.slot = kProbeHud; h.width = 480; h.height = 240; h.yield_slots = {0x371, 0x372}; h.alt_from = kHudSlot;
+        }
+        m.add(mp);
+        m.add(pn);
+        m.add(h);
+        m.on_retarget = [this](int, int64_t) { retargets++; };
+        m.hud_probe_memory().files.read = [this](const std::string &p, std::string *t, int *e) {
+            if (read_err) {
+                *e = read_err;
+                return false;
+            }
+            auto it = disk.find(p);
+            if (it == disk.end()) {
+                *e = ENOENT;
+                return false;
+            }
+            *t = it->second;
+            return true;
+        };
+        m.hud_probe_memory().files.write = [this](const std::string &p, const std::string &t, int *e) {
+            if (write_err) {
+                *e = write_err;
+                return false;
+            }
+            disk[p] = t;
+            return true;
+        };
+        cfg.idrive7 = true;
+        cfg.enabled = true;
+        cfg.allowed = {0x010004f0, 0x01000400, 0x010004f1, 0x010004f8};
+        cfg.memory_path = "/state/hud-probe.txt";
+        cfg.range = probe_range;
+    }
+    void configure() { m.set_hud_probe(cfg); }
+    int status_of(uint64_t slot) const
+    {
+        auto f = forced.find(slot);
+        if (f != forced.end())
+            return f->second;
+        if (group85 && slot >= 0x350 && slot <= 0x352)
+            for (uint64_t s : {0x371, 0x373}) {
+                auto r = rows.find(s);
+                if (r != rows.end())
+                    for (const Row &x : r->second)
+                        if (x.ours && x.map == 1)
+                            return 0;
+            }
+        auto r = rows.find(slot);
+        if (r != rows.end())
+            for (const Row &x : r->second)
+                if (x.map == 1 || x.map == 2)
+                    return 2;
+        return 1;
+    }
+    void report()
+    {
+        std::vector<SlotInfo> t;
+        for (uint64_t slot : listed) {
+            const int st = status_of(slot);
+            auto r = rows.find(slot);
+            if (r == rows.end() || r->second.empty()) {
+                SlotInfo s;
+                s.slot = slot;
+                s.status = (uint32_t)st;
+                t.push_back(s);
+                continue;
+            }
+            for (const Row &x : r->second) {
+                SlotInfo s;
+                s.slot = slot;
+                s.status = (uint32_t)st;
+                s.content = x.content;
+                s.map_status = x.map;
+                t.push_back(s);
+            }
+        }
+        m.on_slots(t, now);
+    }
+    void stock(uint64_t slot, uint64_t content, uint32_t map = 1)
+    {
+        rows[slot].push_back(Row{content, map, false});
+        report();
+    }
+    void unstock(uint64_t slot, uint64_t content)
+    {
+        auto &v = rows[slot];
+        for (size_t k = v.size(); k-- > 0;)
+            if (!v[k].ours && v[k].content == content)
+                v.erase(v.begin() + k);
+        report();
+    }
+    bool ours_in(uint64_t slot, uint64_t scene) const
+    {
+        auto r = rows.find(slot);
+        if (r != rows.end())
+            for (const Row &x : r->second)
+                if (x.ours && x.content == scene && x.map == 1)
+                    return true;
+        return false;
+    }
+    void answer(const TargetSpec &t)
+    {
+        if (refuse_slot.count(t.slot)) {
+            m.on_refused(t.scene_id, Refusal::NoSlot, "E_DCSM_SLOTID_UNKNOWN", now);
+            return;
+        }
+        if (refuse_scene.count(t.scene_id)) {
+            m.on_refused(t.scene_id, Refusal::UnknownContent, "E_DCSM_CONTENTID_UNKNOWN", now);
+            return;
+        }
+        if (busy.count(t.slot)) {
+            m.on_refused(t.scene_id, Refusal::Busy, "E_DCSM_PRIOTOOLOW", now);
+            return;
+        }
+        if (silent.count(t.slot) || port.accept_only.count(t.slot) || status_of(t.slot) == 0)
+            return;   /* a map into a disabled slot: never answered */
+        bool shows = false;
+        for (const Row &x : rows[t.slot])
+            shows = shows || x.map == 1;
+        rows[t.slot].push_back(Row{t.scene_id, shows ? 3u : 1u, true});
+        report();
+        if (shows)
+            m.on_parked(t.scene_id, now);
+        else
+            m.on_shown(t.scene_id, now);
+    }
+    void display()
+    {
+        while (freed_seen < port.freed.size()) {
+            const TargetSpec t = port.freed[freed_seen++];
+            for (auto &kv : rows)
+                for (size_t k = kv.second.size(); k-- > 0;)
+                    if (kv.second[k].ours && kv.second[k].content == t.scene_id)
+                        kv.second.erase(kv.second.begin() + k);
+            for (size_t k = answers.size(); k-- > 0;)
+                if (answers[k].spec.scene_id == t.scene_id)
+                    answers.erase(answers.begin() + k);
+            report_due = true;
+        }
+        while (asked_seen < port.asked.size())
+            answers.push_back(Answer{port.asked[asked_seen++], now + grant_ms});
+        for (size_t k = 0; k < answers.size();) {
+            if (now < answers[k].at) {
+                k++;
+                continue;
+            }
+            const TargetSpec t = answers[k].spec;
+            answers.erase(answers.begin() + k);
+            answer(t);
+        }
+        if (port.refreshes != refreshes_seen) {
+            refreshes_seen = port.refreshes;
+            report_due = true;
+        }
+        if (report_due && port.up) {
+            report_due = false;
+            report();
+        }
+    }
+    void collect()
+    {
+        for (const HudProbeEvent &e : m.take_hud_probe_events())
+            evs.push_back(e);
+    }
+    void run(int64_t ms)
+    {
+        for (int64_t x = 0; x < ms; x += 10) {
+            now += 10;
+            port.now = now;
+            for (int i = 0; i < 3; i++)
+                m.want(i, want[i], contend[i], true, yield[i]);
+            display();
+            m.tick(now);
+            collect();
+        }
+    }
+    /* Up, the table reported, hud shown in its own slot for 4 s. */
+    void start()
+    {
+        configure();
+        m.on_availability(true, now);
+        report();
+        want[hud] = true;
+        run(5000);
+        calls.clear();
+        port.asked.clear();
+        port.freed.clear();
+        asked_seen = freed_seen = 0;
+        evs.clear();
+    }
+    bool probe(uint64_t slot, uint64_t scene, int64_t ms, std::string *why, uint64_t owner = 7)
+    {
+        HudProbeAsk a;
+        a.owner = owner;
+        a.app = owner == 7 ? "cat" : "other";
+        a.id = 42;
+        a.slot = slot;
+        a.scene = scene;
+        a.ms = ms;
+        why->clear();
+        return m.start_hud_probe(a, now, why);
+    }
+    std::string states() const
+    {
+        std::string s;
+        for (const HudProbeEvent &e : evs)
+            s += (s.empty() ? "" : ",") + e.state;
+        return s;
+    }
+    const HudProbeEvent *ended() const
+    {
+        for (const HudProbeEvent &e : evs)
+            if (e.state == "ended")
+                return &e;
+        return nullptr;
+    }
+    int asked_in(uint64_t slot) const
+    {
+        int n = 0;
+        for (const TargetSpec &t : port.asked)
+            n += t.name == "hud" && t.slot == slot;
+        return n;
+    }
+    const TargetSpec &h() const { return m.targets()[hud]; }
+    bool spec_own() const
+    {
+        return h().slot == kProbeHud && h().scene_id == kPanelScene && h().width == 480 && h().height == 240 &&
+               h().yield_slots == std::vector<uint64_t>({0x371, 0x372});
+    }
+    TargetState state() const { return m.status(hud).state; }
+};
+
+static void hud_probe_memory_file()
+{
+    HudProbeEntry e;
+    ok("memory: a run line read", parse_hud_probe_line("run slot=0x352 scene=0x1000400 utc=2026-12-13T10:00:00Z", &e) &&
+                                       e.run && e.slot == 0x352 && e.scene == 0x01000400 && e.utc == "2026-12-13T10:00:00Z");
+    ok("memory: a deny line with * and a why of spaces read",
+       parse_hud_probe_line("deny slot=* scene=0x10004f0 utc=x why=the display does not know it: E_DCSM", &e) && !e.run &&
+           e.slot == 0 && e.scene == 0x010004f0 && e.why == "the display does not know it: E_DCSM");
+    ok("memory: the line written as read", e.text() == "deny slot=* scene=0x10004f0 utc=x why=the display does not know it: E_DCSM");
+    ok("memory: a run line naming * not read, nor an unknown kind, nor a bad id",
+       !parse_hud_probe_line("run slot=* scene=0x1000400 utc=x", &e) && !parse_hud_probe_line("probe slot=0x1 scene=0x1", &e) &&
+           !parse_hud_probe_line("deny slot=0x35z scene=0x1", &e) && !parse_hud_probe_line("deny scene=0x1", &e));
+}
+
+static void hud_probe_accepted()
+{
+    ProbeRig r;
+    r.start();
+    ok("probe: hud shown in 0x373, 0x350-0x352 disabled meanwhile (#85)",
+       r.state() == TargetState::Shown && r.ours_in(0x373, kPanelScene) && r.status_of(0x352) == 0);
+    std::string why;
+    logged();
+    ok("probe: 0x352 for 12 s taken", r.probe(0x352, 0, 12000, &why) && why.empty());
+    const std::string started = logged();
+    ok("probe: logged with the rows of the HUD's slots",
+       has(started, "hud probe 1: client 7 (cat): slot 0x352 scene 0x1000400 for 12000 ms, from slot 0x373 scene "
+                    "0x1000400; slot 0x350 status 0: 0x0 class 0 map 0;"));
+    ok("probe: out of 0x373 at once, before any request; its scene kept (same id)",
+       has(calls_text(), "release hud") && r.port.asked.empty() && !has(calls_text(), "unpublish hud") &&
+           r.h().slot == 0x352 && r.state() == TargetState::Waiting && r.m.hud_probing());
+    joined();
+    r.run(20);
+    ok("probe: the moving step to its owner", !r.evs.empty() && r.evs[0].state == "moving" && r.evs[0].owner == 7 &&
+                                                   r.evs[0].id == 42 && r.evs[0].slot == 0x352 &&
+                                                   r.evs[0].from == 0x373 && r.evs[0].left_ms == 12000);
+    ok("probe: 0x352 enabled once hud has left 0x373 (#85)", r.status_of(0x352) == 1);
+    r.run(1500);
+    ok("probe: asked for in 0x352 with 0x1000400 at 480x240, once",
+       r.asked_in(0x352) == 1 && r.port.asked[0].scene_id == kPanelScene && r.port.asked[0].width == 480 &&
+           r.port.asked[0].height == 240);
+    ok("probe: shown in 0x352", r.state() == TargetState::Shown && r.ours_in(0x352, kPanelScene) &&
+                                    r.states() == "moving,asking,shown");
+    ok("probe: logged shown", has(logged(), "hud probe 1: shown in slot 0x352 after "));
+    ok("probe: the 0x35x group stays enabled while ours is in 0x352", r.status_of(0x350) == 1);
+    r.run(9000);
+    ok("probe: still shown before its time", r.state() == TargetState::Shown && r.h().slot == 0x352);
+    r.run(4000);
+    const HudProbeEvent *end = r.ended();
+    ok("probe: ended at 12 s, shown", end && end->result == "shown" && end->reason == "its 12000 ms are over" &&
+                                          end->shown_ms > 9000 && end->left_ms == 0 && has(end->rows.c_str(), "slot 0x352"));
+    ok("probe: released in 0x352, back in 0x373, shown there; the group disabled again",
+       r.state() == TargetState::Shown && r.ours_in(0x373, kPanelScene) && !r.ours_in(0x352, kPanelScene) &&
+           r.asked_in(0x373) == 1 && r.status_of(0x352) == 0);
+    ok("probe: steps moving, asking, shown, ended, back", r.states() == "moving,asking,shown,ended,back");
+    ok("probe: the spec as before, nothing retargeted, nothing taken over, one request into 0x352",
+       r.spec_own() && r.retargets == 0 && r.asked_in(0x352) == 1);
+    ok("probe: no INCIDENT line for its own releases", !has(logged(), "INCIDENT"));
+    ok("probe: the memory has no run line left", r.disk["/state/hud-probe.txt"].empty());
+    ok("probe: cool-down: refused within 10 s of its end",
+       !r.probe(0x351, 0, 5000, &why) && why == "the last hud probe ended less than 10000 ms ago");
+    ok("probe: the status: on, its slots, the last result",
+       has(r.m.hud_probe_text(r.now, true), "hud probe: on, slots 0x350-0x37f\n") &&
+           has(r.m.hud_probe_text(r.now, true), "hud probe 1: ended (shown): its 12000 ms are over"));
+    r.run(6400);
+    ok("probe: refused 9 s after its end", !r.probe(0x351, 0, 5000, &why) &&
+                                                why == "the last hud probe ended less than 10000 ms ago");
+    r.run(1200);
+    ok("probe: after the cool-down taken again", r.probe(0x351, 0, 5000, &why));
+    r.run(6000);
+}
+
+static void hud_probe_refusals()
+{
+    ProbeRig r;
+    r.start();
+    std::string why;
+    struct Case {
+        uint64_t slot, scene;
+        int64_t ms;
+        const char *why;
+    };
+    const Case cases[] = {
+        {0x352, 0, 999, "ms is a whole number from 1000 to 15000"},
+        {0x352, 0, 15001, "ms is a whole number from 1000 to 15000"},
+        {0x323, 0, 5000, "slot 0x323 is outside the HUD's slots 0x350-0x37f"},
+        {0x100, 0, 5000, "slot 0x100 is outside the HUD's slots 0x350-0x37f"},
+        {0x360, 0, 5000, "slot 0x360 is not in the latest slot table"},
+        {0x352, 7702, 5000, "scene 0x1e16 is not in scene_ids_allowed"},
+        {0x373, 0, 5000, "slot 0x373 and scene 0x1000400 are hud's own"},
+    };
+    for (const Case &c : cases)
+        ok(("refused: " + std::string(c.why)).c_str(), !r.probe(c.slot, c.scene, c.ms, &why) && why == c.why);
+    r.stock(0x350, 0x01000210);
+    ok("refused: BMW's guidance in 0x350", !r.probe(0x350, 0, 5000, &why) &&
+                                               why == "slot 0x350 shows 0x1000210 (stock): not probed while it does");
+    r.want[r.map] = true;
+    r.run(1500);
+    ok("refused: the map's scene id while the map is shown",
+       !r.probe(0x352, kMapScene, 5000, &why) && why == "scene 0x10004f0 is target map's, which is in use");
+    r.want[r.map] = false;
+    r.run(500);
+    ok("nothing released by any refusal", !has(joined(), "release hud") && r.port.freed.size() <= 1 && r.spec_own());
+    r.disk["/state/hud-probe.txt"] = "deny slot=0x351 scene=* utc=x why=refused\n";
+    r.disk["/state/hud-probe.txt"] += "deny slot=* scene=0x10004f1 utc=x why=refused\n";
+    r.configure();
+    ok("refused: a denied slot", !r.probe(0x351, 0, 5000, &why) &&
+                                     why == "denied: deny slot=0x351 scene=* utc=x why=refused (hud-probe.txt)");
+    ok("refused: a denied scene id in any slot", !r.probe(0x352, 0x010004f1, 5000, &why) && has(why, "scene=0x10004f1"));
+    r.write_err = EROFS;
+    ok("refused: the memory cannot be written", !r.probe(0x352, 0, 5000, &why) &&
+                                                    why == "the probe memory cannot be written: Read-only file system");
+    ok("refused from then on, the hello's flag 0", !r.m.hud_probe_off().empty());
+    r.write_err = 0;
+
+    ProbeRig q;
+    q.start();
+    q.want[q.hud] = false;
+    q.run(100);
+    ok("refused: hud lingering", !q.probe(0x352, 0, 5000, &why) && why == "target hud is not shown (lingering)");
+    q.run(4000);
+    ok("refused: hud idle", !q.probe(0x352, 0, 5000, &why) && why == "target hud is not shown (idle)");
+    q.want[q.hud] = true;
+    q.run(1000);
+    ok("refused: shown since less than 3 s", !q.probe(0x352, 0, 5000, &why) &&
+                                                 why == "target hud is shown since less than 3000 ms");
+    q.run(3000);
+    q.stock(0x371, 0x01000600);
+    q.run(50);
+    ok("refused: hud giving way to a pop-up", !q.probe(0x352, 0, 5000, &why) && has(why, "target hud is not shown"));
+    q.unstock(0x371, 0x01000600);
+    q.run(6000);
+    ok("taken once the pop-up has gone and 3 s shown", q.probe(0x352, 0, 3000, &why));
+    ok("refused: a second probe while one runs", !q.probe(0x351, 0, 5000, &why, 9) && why == "a probe of cat runs");
+    q.run(6000);
+    q.run(5000);
+    q.m.drop_kept("heartbeat replies stopped", q.now);
+    q.run(5000);
+    ok("refused: within 10 s of the heartbeat replies stopping",
+       !q.probe(0x352, 0, 3000, &why) && why == "heartbeat replies stopped less than 10000 ms ago");
+    q.run(5100);
+    ok("taken 10 s after the heartbeat replies stopped", q.probe(0x352, 0, 3000, &why));
+    q.run(6000);
+
+    ProbeRig o;
+    o.cfg.enabled = false;
+    o.start();
+    ok("refused: hud_probe 0", !o.probe(0x352, 0, 5000, &why) && why == "hud_probe is 0 in the settings");
+    ProbeRig e;
+    e.cfg.idrive7 = false;
+    e.start();
+    ok("refused: not iDrive 7", !e.probe(0x352, 0, 5000, &why) && why == "hud probes are iDrive 7's");
+    ProbeRig a;
+    a.start();
+    TargetSpec &spec = const_cast<TargetSpec &>(a.h());
+    spec.alt_slot = 0x373;   /* as before an auto move is decided */
+    ok("refused: hud_slot = auto undecided", !a.probe(0x352, 0, 5000, &why) &&
+                                                 why == "target hud is still finding its slot (hud_slot = auto)" &&
+                                                 a.m.hud_probe_range_text().empty());
+    spec.alt_slot = 0;
+    ok("the range once decided", a.m.hud_probe_range_text() == "0x350-0x37f");
+}
+
+static void hud_probe_slot_disabled()
+{
+    {
+        /* The KOMBI slow to enable 0x352 after hud left 0x373. */
+        ProbeRig r;
+        r.start();
+        r.forced[0x352] = 0;
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(1000);
+        ok("slow enable: no request while the reports since the release have 0x352 disabled",
+           r.port.asked.empty() && r.states() == "moving" && r.port.refreshes >= 2);
+        r.forced.erase(0x352);
+        r.report();
+        r.run(500);
+        ok("slow enable: asked for once a report has it enabled, shown", r.asked_in(0x352) == 1 &&
+                                                                             r.state() == TargetState::Shown);
+        r.run(12000);
+    }
+    ProbeRig r;
+    r.start();
+    std::string why;
+    ok("0x361 (always disabled): taken, listed", r.probe(0x361, 0, 12000, &why));
+    r.run(2900);
+    ok("0x361: not asked for while it is reported disabled", r.port.asked.empty() && r.states() == "moving");
+    r.run(200);
+    const HudProbeEvent *end = r.ended();
+    ok("0x361: ended not_shown at 3 s, never asked for",
+       end && end->result == "not_shown" && end->reason == "slot 0x361 not enabled within 3000 ms (status 0)" &&
+           r.asked_in(0x361) == 0);
+    r.run(1500);
+    ok("0x361: back in 0x373", r.state() == TargetState::Shown && r.ours_in(0x373, kPanelScene) &&
+                                    r.states() == "moving,ended,back" && r.spec_own());
+}
+
+static void hud_probe_answers()
+{
+    struct Case {
+        const char *name;
+        uint64_t slot;
+        const char *result;
+        const char *reason;
+    };
+    const Case cases[] = {
+        {"unknown slot", 0x351, "not_shown", "refused: E_DCSM_SLOTID_UNKNOWN"},
+        {"unknown scene", 0x351, "not_shown", "refused: E_DCSM_CONTENTID_UNKNOWN"},
+        {"busy", 0x351, "not_shown", "refused: E_DCSM_PRIOTOOLOW"},
+        {"no answer", 0x351, "not_shown", "not shown 5000 ms after the request"},
+        {"parked behind stock", 0x372, "not_shown", "parked behind stock"},
+    };
+    for (const Case &c : cases) {
+        ProbeRig r;
+        r.start();
+        const std::string n = c.name;
+        uint64_t scene = 0;
+        if (n == "unknown slot")
+            r.refuse_slot.insert(c.slot);
+        if (n == "unknown scene") {
+            r.refuse_scene.insert(0x010004f1);
+            scene = 0x010004f1;
+        }
+        if (n == "busy")
+            r.busy.insert(c.slot);
+        if (n == "no answer")
+            r.silent.insert(c.slot);
+        std::string why;
+        ok(("answers, " + n + ": taken").c_str(), r.probe(c.slot, scene, 12000, &why));
+        if (n == "parked behind stock") {
+            r.run(30);   /* asked for; the answer 100 ms after */
+            r.rows[c.slot].push_back(ProbeRig::Row{0x01000251, 1, false});   /* a list opens meanwhile */
+        }
+        r.run(8000);
+        const HudProbeEvent *end = r.ended();
+        ok(("answers, " + n + ": ended " + c.result + ", " + c.reason).c_str(),
+           end && end->result == c.result && end->reason == c.reason);
+        if (n == "parked behind stock") {
+            ok("answers, parked behind stock: hud gives way to the list in its own slot meanwhile",
+               r.asked_in(0x373) == 0 && r.state() == TargetState::Waiting);
+            r.unstock(c.slot, 0x01000251);
+            r.run(3000);
+        }
+        ok(("answers, " + n + ": one request into S, nothing taken over, back in 0x373").c_str(),
+           r.asked_in(c.slot) == 1 && !has(joined(), "take over") && r.spec_own() &&
+               r.ours_in(0x373, kPanelScene) && r.state() == TargetState::Shown);
+        const std::string &mem = r.disk["/state/hud-probe.txt"];
+        if (n == "unknown slot") {
+            r.run(10000);
+            ok("answers, unknown slot: the slot denied with any scene id, once",
+               has(mem, "deny slot=0x351 scene=* ") && mem.find("deny") == mem.rfind("deny") &&
+                   !r.probe(0x351, 0x010004f1, 5000, &why) && has(why, "denied:"));
+        }
+        else if (n == "unknown scene")
+            ok("answers, unknown scene: the scene id denied in any slot",
+               has(mem, "deny slot=* scene=0x10004f1 ") && !has(mem, "run "));
+        else
+            ok(("answers, " + n + ": nothing denied").c_str(), mem.empty());
+    }
+}
+
+static void hud_probe_mid_table()
+{
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        ok("mid: shown in 0x352", r.state() == TargetState::Shown && r.h().slot == 0x352);
+        r.forced[0x352] = 0;
+        r.report();
+        r.run(50);
+        const HudProbeEvent *end = r.ended();
+        ok("mid: 0x352 reported disabled: ended cut_short",
+           end && end->result == "cut_short" && end->reason == "slot 0x352 reported disabled");
+        r.forced.erase(0x352);
+        r.run(2000);
+        ok("mid: back in 0x373", r.ours_in(0x373, kPanelScene) && r.state() == TargetState::Shown && r.spec_own());
+    }
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x350, 0, 12000, &why);
+        r.run(2000);
+        r.stock(0x350, 0x01000210, 3);   /* BMW's guidance mapped behind ours */
+        r.run(50);
+        const HudProbeEvent *end = r.ended();
+        ok("mid: stock content mapped into S: ended cut_short",
+           end && end->result == "cut_short" && end->reason == "slot 0x350 shows 0x1000210 (stock)");
+        r.run(2000);
+        ok("mid: back in 0x373, the guidance left alone", r.ours_in(0x373, kPanelScene) && !has(joined(), "take over"));
+    }
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        r.stock(0x371, 0x01000600);   /* a call's pop-up */
+        r.run(100);
+        const HudProbeEvent *end = r.ended();
+        ok("mid: a pop-up in 0x371: ended cut_short, giving way",
+           end && end->result == "cut_short" && end->reason == "target hud gives way to a stock pop-up");
+        r.run(3000);
+        ok("mid: hud not asked for in 0x373 while the pop-up shows", r.asked_in(0x373) == 0 &&
+                                                                       r.state() == TargetState::Waiting && r.spec_own());
+        r.unstock(0x371, 0x01000600);
+        r.run(1400);
+        ok("mid: still waiting within hud_yield_ms after it", r.asked_in(0x373) == 0);
+        r.run(1500);
+        ok("mid: back in 0x373 after the pop-up, the back step sent",
+           r.ours_in(0x373, kPanelScene) && r.state() == TargetState::Shown && r.states() == "moving,asking,shown,ended,back");
+    }
+    {
+        /* yield 0 and contend count for nothing during a probe */
+        ProbeRig r;
+        r.start();
+        r.yield[r.hud] = false;
+        r.contend[r.hud] = true;
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        r.stock(0x371, 0x01000600);
+        r.run(100);
+        ok("mid: a layer with yield 0: the probe gives way all the same",
+           r.ended() && r.ended()->reason == "target hud gives way to a stock pop-up");
+        r.run(200);
+        ok("mid: then hud is shown over the pop-up in 0x373 again (yield 0, as before the probe)",
+           r.asked_in(0x373) == 1);
+        r.run(1000);
+    }
+}
+
+static void hud_probe_scene_id()
+{
+    ProbeRig r;
+    r.start();
+    std::string why;
+    ok("scene: 0x373 with 0x10004f0 taken", r.probe(0x373, kMapScene, 12000, &why));
+    ok("scene: the own scene unpublished", has(calls_text(), "release hud; unpublish hud"));
+    r.run(2000);
+    ok("scene: 0x10004f0 published and asked for in 0x373", r.asked_in(0x373) == 1 &&
+                                                               r.port.asked[0].scene_id == kMapScene &&
+                                                               r.ours_in(0x373, kMapScene) && has(joined(), "publish hud"));
+    r.want[r.map] = true;   /* the map wants its id */
+    r.run(50);
+    const HudProbeEvent *end = r.ended();
+    ok("scene: the map wanting 0x10004f0 ends it", end && end->result == "cut_short" &&
+                                                     end->reason == "scene 0x10004f0 is wanted by target map");
+    r.run(3000);
+    ok("scene: back to 0x1000400 in 0x373, the map shown", r.ours_in(0x373, kPanelScene) && r.spec_own() &&
+                                                              r.ours_in(0x100, kMapScene) &&
+                                                              r.m.status(r.map).state == TargetState::Shown);
+}
+
+static void hud_probe_display_gone()
+{
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0x010004f1, 12000, &why);
+        r.run(1500);
+        ok("gone: shown in 0x352 with 0x10004f1", r.ours_in(0x352, 0x010004f1));
+        logged();
+        r.port.up = false;
+        r.m.on_availability(false, r.now);
+        r.rows.clear();
+        r.collect();
+        const std::string log = logged();
+        const HudProbeEvent *end = r.ended();
+        ok("gone: ended display_gone, the spec restored", end && end->result == "display_gone" && r.spec_own());
+        ok("gone: the INCIDENT line", has(log, "INCIDENT hud probe 1: display service gone ") &&
+                                          has(log, " ms after asking for slot 0x352 scene 0x10004f1; denied; hud probes off "
+                                                   "until cluster-render restarts"));
+        ok("gone: the pair denied", has(r.disk["/state/hud-probe.txt"], "deny slot=0x352 scene=0x10004f1 "));
+        r.run(500);
+        r.port.up = true;
+        r.m.on_availability(true, r.now);
+        r.report();
+        r.run(2000);
+        ok("gone: back, hud asked for in 0x373 with its own id", r.ours_in(0x373, kPanelScene) && r.spec_own() &&
+                                                                     r.states() == "moving,asking,shown,ended,back");
+        r.run(4000);
+        ok("gone: later probes refused until restart", !r.probe(0x351, 0, 5000, &why) &&
+                                                           has(why, "hud probes are off until cluster-render restarts: "));
+        ProbeRig n;
+        n.disk = r.disk;
+        n.start();
+        ok("gone: a new service refuses the pair only",
+           !n.probe(0x352, 0x010004f1, 5000, &why) && has(why, "denied:") && n.probe(0x351, 0, 5000, &why));
+    }
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 3000, &why);
+        r.run(3500);
+        ok("gone after: ended shown", r.ended() && r.ended()->result == "shown");
+        r.run(5400);   /* 9 s after its request */
+        r.port.up = false;
+        r.m.on_availability(false, r.now);
+        ok("gone 9 s after the request: denied, off",
+           has(r.disk["/state/hud-probe.txt"], "deny slot=0x352 scene=0x1000400 ") && !r.m.hud_probe_off().empty());
+    }
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 3000, &why);
+        r.run(3500);
+        r.run(10500);   /* 11 s after its end */
+        r.port.up = false;
+        r.m.on_availability(false, r.now);
+        ok("gone 11 s after its end: nothing denied", r.disk["/state/hud-probe.txt"].empty() &&
+                                                         r.m.hud_probe_off().empty());
+    }
+}
+
+static void hud_probe_ends()
+{
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        r.want[r.hud] = false;
+        r.run(50);
+        const HudProbeEvent *end = r.ended();
+        ok("ends: no layer wants hud: cut_short", end && end->result == "cut_short" &&
+                                                     end->reason == "no layer wants target hud any more");
+        r.run(5000);
+        ok("ends: the own slot not asked for", r.asked_in(0x373) == 0 && r.state() == TargetState::Idle && r.spec_own() &&
+                                                    !r.m.hud_probing());
+    }
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        r.m.end_hud_probe("ended by the client", r.now, 9);
+        ok("ends: another client's end leaves it", r.m.hud_probing());
+        r.m.end_hud_probe("ended by the client", r.now, 7);
+        ok("ends: its owner's end ends it", r.ended() == nullptr && !r.m.hud_probing());
+        r.run(20);
+        ok("ends: cut_short, ended by the client", r.ended() && r.ended()->reason == "ended by the client" &&
+                                                       r.ended()->result == "cut_short");
+        r.run(2000);
+        ok("ends: back", r.ours_in(0x373, kPanelScene));
+    }
+    {
+        /* Rendering verification on: the scene never subscribed in S */
+        ProbeRig r;
+        r.start();
+        r.m.on_subscription(0x99, true, false, "r", r.now);   /* subscriptions observable */
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(1000);
+        ok("ends: shown in 0x352, its renderer not subscribed", r.state() == TargetState::Shown);
+        r.run(2000);
+        const HudProbeEvent *end = r.ended();
+        ok("ends: not rendered: ended cut_short, never asked for again in 0x352",
+           end && end->result == "cut_short" && has(end->reason, "not rendered") && r.asked_in(0x352) == 1);
+        r.run(5000);
+        ok("ends: one request into 0x352 in all", r.asked_in(0x352) == 1 && r.spec_own());
+    }
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        r.m.drop_kept("heartbeat replies stopped", r.now);
+        r.run(20);
+        ok("ends: the heartbeat replies stopping end it", r.ended() && r.ended()->reason == "heartbeat replies stopped");
+    }
+}
+
+static void hud_probe_memory_start()
+{
+    {
+        ProbeRig r;
+        r.disk["/state/hud-probe.txt"] = "run slot=0x352 scene=0x1000400 utc=2026-12-13T10:00:00Z\n";
+        logged();
+        r.start();
+        const std::string mem = r.disk["/state/hud-probe.txt"];
+        ok("memory: a run line at start becomes a deny line, logged",
+           has(mem, "deny slot=0x352 scene=0x1000400 utc=2026-12-13T10:00:00Z why=unfinished") && !has(mem, "run ") &&
+               has(logged(), "hud probe: denied from now on: deny slot=0x352"));
+        std::string why;
+        ok("memory: that pair refused", !r.probe(0x352, 0, 5000, &why) && has(why, "denied: deny slot=0x352"));
+        ok("memory: the status lists it", has(r.m.hud_probe_text(r.now, true).c_str(), "hud probe denied: deny slot=0x352"));
+    }
+    {
+        ProbeRig r;
+        r.read_err = EACCES;
+        r.start();
+        std::string why;
+        ok("memory: unreadable: every probe refused, the hello's flag 0",
+           !r.probe(0x352, 0, 5000, &why) && why == "the probe memory cannot be read: Permission denied" &&
+               !r.m.hud_probe_off().empty());
+    }
+}
+
+static void hud_probe_g_series()
+{
+    ProbeRig r(true);
+    r.start();
+    std::string why;
+    ok("G series: hud shown in 0x323", r.state() == TargetState::Shown && r.ours_in(0x323, kPanelScene));
+    ok("G series: the range 0x300-0x33f", r.m.hud_probe_range_text() == "0x300-0x33f");
+    ok("G series: 0x352 refused", !r.probe(0x352, 0, 5000, &why) && why == "slot 0x352 is outside the HUD's slots 0x300-0x33f");
+    ok("G series: 0x300 taken", r.probe(0x300, 0, 3000, &why));
+    r.run(5000);
+    ok("G series: back in 0x323", r.ours_in(0x323, kPanelScene) && r.h().slot == kHudSlot &&
+                                      r.states() == "moving,asking,shown,ended,back");
+}
+
+/* The display service going away after a probe: within kHudProbeLossMs of
+ * the latest of its request, its end and the heartbeat replies stopping
+ * (a KOMBI that restarts goes silent first). Each: the pair denied, probes
+ * off, the owner told display_gone even after its own ended. */
+static void hud_probe_loss_window()
+{
+    struct Case {
+        const char *name;
+        int64_t ms;            /* the probe */
+        int64_t silent_at;     /* after the request; -1: no silence */
+        int64_t gone_at;       /* after the request */
+        bool denied;
+    };
+    const Case cases[] = {
+        {"silent 9.5 s after the request, gone 1.5 s later", 15000, 9500, 11000, true},
+        {"silent 5 s after the request, gone 2 s later", 15000, 5000, 7000, true},
+        {"a 13 s probe shown to its end, gone 1 s after it", 13000, -1, 14000, true},
+        {"a 3 s probe, silent 8 s after its end, gone 9 s after that", 3000, 11000, 20000, true},
+        {"a 3 s probe, gone 11 s after its end", 3000, -1, 14000, false},
+        {"a 3 s probe, silent 11 s after its end, gone 1 s after that", 3000, 14000, 15000, false},
+    };
+    for (const Case &c : cases) {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        const std::string n = std::string("loss window, ") + c.name;
+        r.probe(0x352, 0x010004f1, c.ms, &why);
+        int64_t req = -1;
+        for (int k = 0; k < 300 && req < 0; k++) {
+            r.run(10);
+            if (r.asked_in(0x352))
+                req = r.now;
+        }
+        logged();
+        if (c.silent_at >= 0) {
+            r.run(c.silent_at - (r.now - req));
+            r.m.drop_kept("heartbeat replies stopped", r.now);
+            r.collect();
+        }
+        r.run(c.gone_at - (r.now - req));
+        r.port.up = false;
+        r.m.on_availability(false, r.now);
+        r.collect();
+        const std::string log = logged();
+        const std::string mem = r.disk["/state/hud-probe.txt"];
+        const HudProbeEvent *last = r.evs.empty() ? nullptr : &r.evs.back();
+        if (c.denied) {
+            ok((n + ": the pair denied, probes off, INCIDENT").c_str(),
+               has(mem, "deny slot=0x352 scene=0x10004f1 ") && !r.m.hud_probe_off().empty() &&
+                   has(log, "INCIDENT hud probe 1: display service gone ") && r.m.hud_probe_range_text().empty());
+            ok((n + ": the owner told display_gone last").c_str(),
+               last && last->state == "ended" && last->result == "display_gone" && last->owner == 7 && last->id == 42);
+        } else {
+            ok((n + ": nothing denied, probes on").c_str(),
+               mem.empty() && r.m.hud_probe_off().empty() && !has(log, "INCIDENT hud probe"));
+            ok((n + ": no display_gone").c_str(), !last || last->result != "display_gone");
+        }
+        if (c.silent_at >= 0 && c.silent_at < c.ms)
+            ok((n + ": the silence ended it, cut_short").c_str(),
+               r.ended() && r.ended()->result == "cut_short" && r.ended()->reason == "heartbeat replies stopped");
+    }
+    {
+        /* The INCIDENT line says when, after the end and the silence */
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 3000, &why);
+        r.run(5000);
+        r.m.drop_kept("heartbeat replies stopped", r.now);
+        r.run(1200);
+        logged();
+        r.port.up = false;
+        r.m.on_availability(false, r.now);
+        r.collect();
+        const std::string log = logged();
+        ok("loss window: the INCIDENT line names the end and the silence",
+           has(log, " ms after asking for slot 0x352 scene 0x1000400, ") && has(log, " ms after it ended, 1200 ms after "
+                                                                                    "the heartbeat replies stopped; denied"));
+        ok("loss window: the steps", r.states() == "moving,asking,shown,ended,back,ended");
+        r.run(500);
+        r.port.up = true;
+        r.m.on_availability(true, r.now);
+        r.report();
+        r.run(2000);
+        ok("loss window: hud back in 0x373 when the display is", r.ours_in(0x373, kPanelScene) && r.spec_own() &&
+                                                                    r.states() == "moving,asking,shown,ended,back,ended");
+    }
+}
+
+/* A probe in one of hud's own pop-up slots (0x371, 0x372): the way back
+ * takes its own row there for no pop-up. */
+static void hud_probe_popup_slot()
+{
+    for (uint64_t slot : {0x371, 0x372}) {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        const std::string n = "pop-up slot 0x" + std::to_string(slot == 0x371 ? 371 : 372);
+        logged();
+        ok((n + ": taken").c_str(), r.probe(slot, 0, 5000, &why));
+        int64_t ended_at = -1, back_at = -1;
+        for (int k = 0; k < 1000 && back_at < 0; k++) {
+            r.run(10);
+            if (ended_at < 0 && r.ended())
+                ended_at = r.now;
+            if (!r.evs.empty() && r.evs.back().state == "back")
+                back_at = r.now;
+        }
+        const std::string log = logged();
+        ok((n + ": shown to its end, back within 500 ms").c_str(),
+           r.ended() && r.ended()->result == "shown" && back_at >= 0 && back_at - ended_at < 500 &&
+               r.states() == "moving,asking,shown,ended,back" && r.spec_own());
+        ok((n + ": no pop-up seen on the way back").c_str(),
+           !has(log, "stock content shows in a slot it gives way to") && !has(log, "the pop-up has gone"));
+        r.run(11000);
+        r.stock(slot, 0x01000600);
+        r.run(100);
+        ok((n + ": a real pop-up there afterwards: hud gives way").c_str(),
+           r.state() == TargetState::Waiting && !r.ours_in(0x373, kPanelScene));
+    }
+}
+
+/* One request into S: a map the display accepts and never shows is not
+ * sent again (Port::remind), the probe ends when the slot manager gives it
+ * up; a target that is not probing is reminded as before. */
+static void hud_probe_one_map()
+{
+    ProbeRig r;
+    r.start();
+    std::string why;
+    r.port.accept_only.insert(0x351);
+    ok("one map: 0x351 taken", r.probe(0x351, 0, 12000, &why));
+    r.run(6000);
+    const HudProbeEvent *end = r.ended();
+    ok("one map: accepted, never shown: ended not_shown, one request, no reminder",
+       end && end->result == "not_shown" && r.asked_in(0x351) == 1 && r.port.reminds[0x351] == 0);
+    r.run(3000);
+    ok("one map: back in 0x373", r.ours_in(0x373, kPanelScene) && r.spec_own() && r.state() == TargetState::Shown);
+    r.port.accept_only.insert(0x100);
+    r.want[r.map] = true;
+    r.run(1000);
+    ok("one map: the map, not probing, reminded as before", r.port.reminds[0x100] > 0);
+}
+
+/* hud_probe_end with an id ends only that probe; the range and the limit
+ * of probes per start. */
+static void hud_probe_limits()
+{
+    {
+        ProbeRig r;
+        r.start();
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        r.m.end_hud_probe("ended by the client", r.now, 7, 41);
+        ok("end with id: another id leaves it", r.m.hud_probing());
+        r.m.end_hud_probe("ended by the client", r.now, 7, 42);
+        ok("end with id: its own id ends it", !r.m.hud_probing());
+        r.run(2000);
+    }
+    {
+        ProbeRig o;
+        o.cfg.enabled = false;
+        o.start();
+        ok("range: empty with hud_probe 0", o.m.hud_probe_range_text().empty() &&
+                                                !has(o.m.hud_probe_text(o.now, true), "hud probe: on"));
+    }
+    ProbeRig r;
+    r.start();
+    std::string why;
+    int taken = 0;
+    for (int k = 0; k < SlotManager::kHudProbeMaxPerStart; k++) {
+        taken += r.probe(k % 2 ? 0x351 : 0x352, 0, 1000, &why);
+        r.run(11500);
+    }
+    ok("limit: 30 probes taken, each back", taken == SlotManager::kHudProbeMaxPerStart && r.spec_own() &&
+                                                r.ours_in(0x373, kPanelScene));
+    ok("limit: the 31st refused, the hello's flag 0, no range",
+       !r.probe(0x352, 0, 1000, &why) && why == "hud probes are off until cluster-render restarts: 30 since it started" &&
+           !r.m.hud_probe_off().empty() && r.m.hud_probe_range_text().empty());
+    ProbeRig n;
+    n.disk = r.disk;
+    n.start();
+    ok("limit: a new service takes probes again", n.probe(0x352, 0, 1000, &why));
+}
+
+static void hud_probe()
+{
+    hud_probe_memory_file();
+    hud_probe_accepted();
+    hud_probe_refusals();
+    hud_probe_slot_disabled();
+    hud_probe_answers();
+    hud_probe_mid_table();
+    hud_probe_scene_id();
+    hud_probe_display_gone();
+    hud_probe_ends();
+    hud_probe_loss_window();
+    hud_probe_popup_slot();
+    hud_probe_one_map();
+    hud_probe_limits();
+    hud_probe_memory_start();
+    hud_probe_g_series();
+    calls.clear();
+}
+
 int main()
 {
     incident_lines();
@@ -5207,6 +6285,7 @@ int main()
     preload_unmap_table();
     preload_stalls_no_reconnect();
     hud_auto();
+    hud_probe();
     {
         /* The HUD's media pop-up (0x322): the HUD map gives way while it shows */
         TargetSpec hud2;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* The service's settings beyond the shared Config's own (cluster-render.conf
  * documents each), the targets they declare, and the drop-ins: files a
  * tool installs beside the settings to add iDrive 8 targets of its own, a
@@ -57,6 +58,14 @@ const size_t kMaxPreview = 1024 * 1024;
 /* Every key this service reads beyond the shared Config's, with its
  * built-in default, and the id8_<name>_<field> family (above). */
 void define_keys(cld::Config *cfg);
+
+/* scene_ids_allowed (id8_scene_ids_allowed on generation 8) as numbers. */
+std::vector<uint64_t> scene_ids_allowed(const cld::Config &cfg, int generation);
+
+/* hud_probe (cluster-render.conf, README.md "Probing the HUD's slots"):
+ * true for 1; 0 is off, and any other value off with *warn saying so, so a
+ * typo turns probes off, never on. */
+bool hud_probe_on(const cld::Config &cfg, std::string *warn);
 
 /* Generation 7's targets, or 8's from the id8_ keys: a category in place
  * of the slot, a content, no content class and no take-over. False, with

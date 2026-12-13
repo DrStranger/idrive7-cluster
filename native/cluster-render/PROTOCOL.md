@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0
-     Copyright (C) 2026 Robert Nisipeanu -->
+     Copyright (C) 2026 Robert Nisipeanu
+     Modified 2026-12-13 by DrStranger: the HUD slot probe ("Probing the HUD's slots"). -->
 
 # cluster-render protocol, version 1
 
@@ -57,6 +58,8 @@ lacks.
 | `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)) |
 | `unhost` | `ref` or `into`, `target`: that host of `target` ends; to a service whose hello has `host_layers` 1 |
 | `cutout` | `target`, `id` (0-255, default 0), `x`, `y`, `w`, `h`: none of the service's layers on the target draw inside the rect ([below](#cut-outs)); the same `id` again moves it; without `w` and `h`, or either 0, it goes; to a service whose hello has `cutout` 1 |
+| `hud_probe` | `slot`, `scene` (default: the HUD's own), `ms` (1000-15000), `id` (optional), `parked` (must be 1): target `hud` shown for at most `ms` in another slot of the car's HUD, or with another allowed scene id, then back in its own slot by itself, on a parked car only ([below](#probing-the-huds-slots)); to a service whose hello has `hud_probe` 1 |
+| `hud_probe_end` | `id` (optional): this client's running probe ends now, with `id` only if its probe has that `id`; none running or another `id`: nothing ([below](#probing-the-huds-slots)) |
 | `drop` | `ref`: a layer, a scene, an asset no layer samples and no font is over (else refused: `asset in use`), a font no text layer draws from (else refused: `font in use`), a canvas nothing draws in or samples (else refused: `canvas in use`), or a value (its links undone) |
 | `repeat` | `ref` (a video layer): a frame whose atlas is the layer's last frame's, byte for byte, in place of that frame; to a service whose hello has `repeat` 1 |
 | `shm` | `ref` (a video layer), `slots` (1-4), with a descriptor passed on the message (SCM_RIGHTS): the layer's [shared frame buffer](#shared-frames); answered by a `shm` event; to a service whose hello has `shm_frames` 1 |
@@ -1121,13 +1124,140 @@ that tests no depth is not cut). Refused with `this display can't cut
 layers` on iDrive 8, whose hello has `cutout` 0. An error names the target
 when it is unknown.
 
+### Probing the HUD's slots
+
+On iDrive 7 the KOMBI draws some of its own HUD content, the speed readout
+and the speed-limit sign on the F Series HUD, over the `hud` target's scene,
+and lays its HUD out by the content it shows. A `hud_probe` lets an app find
+out, on a parked car, whether another of the car's HUD slots lies above that
+readout, or another allowed scene id makes the KOMBI drop or move it: target
+`hud` is shown in slot `slot` (S) with scene id `scene` (Z) for at most `ms`,
+everything included, and then back in its own slot and with its own id by
+itself. The app draws its test picture on `hud` as always; nothing else
+changes: no client is closed, the size stays, the other clients' layers on
+`hud` move with it. The driver looks.
+
+**Only parked.** The service cannot see the gear or the speed: `parked` 1
+says the app checked gear P and speed 0, and it ends the probe
+(`hud_probe_end`) as soon as either changes. A KOMBI that does not know a
+slot or scene id may restart the cluster and the HUD (scene ids 7702 and
+7703 did): an app asks the driver once before its first probe. Probes are
+on by default in this fork (DrStranger/idrive7-cluster); the car's owner
+turns them off with `hud_probe = 0` in the local conf (README.md "Probing
+the HUD's slots").
+
+**Taken** only on iDrive 7, with the setting `hud_probe` 1, from a client
+with a visible layer on `hud`, while `hud` is shown in its own slot since
+3000 ms at least, not giving way to a stock pop-up, its slot decided
+(`hud_slot = auto` moved or ended), 10000 ms at least after the last probe
+ended and after the heartbeat replies last stopped, at most 30 probes since
+cluster-render started, S within the HUD's slots (`hud_probe_range`) and in
+the latest slot table with no content but ours mapped there, Z in
+`scene_ids_allowed`, no other target's id in use and never one the KOMBI
+refused as unknown, not the HUD's own pair, the pair not remembered as
+denied, and one probe at a time (any client). Else an `error` event (`op`
+`hud_probe`) with one of these reasons, and nothing moves.
+
+- For now (the same probe may be taken later; an app waits and asks
+  again): `a probe of <app> runs`, `the display service is not up`, `target
+  hud is not shown (<state>)`, `target hud gives way to a stock pop-up`,
+  `target hud is shown since less than 3000 ms`, `target hud is still
+  finding its slot (hud_slot = auto)`, `the last hud probe ended less than
+  10000 ms ago`, `heartbeat replies stopped less than 10000 ms ago`, `slot
+  0xS shows 0xC (stock): not probed while it does`, `scene 0xZ is target
+  <t>'s, which is in use`, `the client has no visible layer on hud`.
+- For this slot or id (another candidate may be taken): `slot 0xS is
+  outside the HUD's slots 0x350-0x37f`, `slot 0xS is not in the latest slot
+  table` (right after the display service came up, before its first table:
+  for now), `scene 0xZ is not in scene_ids_allowed`, `scene 0xZ was refused
+  as unknown by the display (...)`, `slot 0xS and scene 0xZ are hud's own`,
+  `denied: <entry> (hud-probe.txt)`.
+- Not at all on this connection (the hello's `hud_probe` is 0 for the next
+  one too): `hud probes are iDrive 7's`, `hud_probe is 0 in the settings`,
+  `no hud target`, `no HUD slots to probe`, `target hud takes slots over
+  from the stock HMI`, `target hud's slot 0xS is in no HUD's slots`, `hud
+  probes are off until cluster-render restarts: <why>` (after a display
+  loss, or `30 since it started`), `the probe memory has no file`, `the
+  probe memory cannot be read: <why>`, `the probe memory cannot be written:
+  <why>`.
+- The message itself: `parked must be 1`, `ms is a whole number from 1000
+  to 15000`, `slot is a whole number from 1 to 4095 (0x1-0xfff)`, `scene is
+  a whole number (...)`, `id is a whole number from 0 to 4294967295`.
+
+**Steps**, each a `hud_probe` event to the client that asked (the others
+see the usual `target` and `layer` events: `hud` waiting while it moves,
+then shown):
+
+1. `moving`: `hud` is out of its own slot at once (no linger, no fade-out).
+   S is asked for only once a slot table the KOMBI reports after that has S
+   enabled (status 1 or 2) with nothing else mapped there, within 3000 ms;
+   the F Series HUD's KOMBI disables 0x350-0x352 while `hud` is in 0x371 or
+   0x373. Not so: `ended`, `not_shown`, nothing asked for in S.
+2. `asking`: one request into S, never another (not even the map again
+   that the service otherwise repeats while a starting display shows
+   nothing). Refused, parked behind other content, no answer within 5000
+   ms, accepted and not shown within 3000 ms, the slot locked, a pop-up:
+   `ended`, `not_shown`.
+3. `shown`: the KOMBI shows it in S; `rendering` as in the `target` event.
+4. `ended`: `result` `shown` (its time is over: the driver judges),
+   `not_shown`, `cut_short` (shown, then ended early: a pop-up in its own
+   pop-up slots, content mapped in S, S disabled, not rendered, the layers
+   on `hud` gone or hidden, another target wanting Z, `hud_probe_end`, the
+   client gone, the heartbeat replies stopping, the service stopping, any
+   loss), or `display_gone` (the display service went away: take it as a
+   KOMBI restart); `reason` says why, in words such as `its 12000 ms are
+   over`, `ended by the client`, `the client is gone`, `heartbeat replies
+   stopped`, `refused: E_DCSM_SLOTID_UNKNOWN`, `parked behind stock`, `not
+   shown 5000 ms after the request`, `slot 0x352 not enabled within 3000 ms
+   (status 0)`, `asked for again` (the list is not exhaustive); `shown_ms`
+   how long it was shown in S.
+5. `back`: `hud` shown in its own slot again. None comes when nothing wants
+   `hud` any more.
+
+A KOMBI that restarts goes silent first (the heartbeat replies stop, which
+ends a running probe `cut_short`) and its display service goes away some
+seconds later. So the display service going away within 10000 ms of the
+latest of the probe's request into S, its end, and the heartbeat replies
+stopping meanwhile counts as the probe's too: a second `ended` comes then,
+`result` `display_gone`, after the first `ended` or after `back`. An app
+takes its next step after `back` (or an `ended` with no `back` to come),
+stops its run at the first `display_gone`, and asks the driver whether the
+cluster or the HUD blinked before going on.
+
+`left_ms` is how long the probe has left, 0 once ended; `rows` the slot
+table's rows of every listed slot in the HUD's range, `slot 0x352 status 1:
+0x0 class 0 map 0; slot 0x373 status 2: 0x1000400 class 0 map 1; ...`, as
+the status's slot lines. The service never takes a slot over for a probe and
+gives way to everything: a layer's `contend` and `yield` 0 count for nothing
+meanwhile.
+
+`hud_probe_end` ends this client's running probe; with `id`, only if its
+probe has that `id` (a late end of an earlier step ends nothing). None
+running, or another `id`: nothing, no answer.
+
+**Remembered.** A slot the KOMBI refuses as unknown is never probed again,
+with any scene id; a scene id it refuses as unknown never again, in any
+slot; a slot and scene id pair after which the display service went away
+(during the probe, or within the 10000 ms above) never again, and no probe
+at all until cluster-render restarts. The status lists them (`hud probe
+denied: ...`), and has a line `hud probe: on, slots 0x350-0x37f` while
+probes are taken, or `hud probe: off: <why>`; README.md "Probing the HUD's
+slots" says where they are kept and how they are forgotten.
+
+The clients never keep a probe: one is sent once, and never again after a
+reconnect; a connection that goes during a probe (or before its first step
+or refusal came) ends it (the service brings `hud` back), and the C++ and
+Node clients tell their app with a step `ended`, `cut_short`, `reason`
+`disconnected`, made locally (`local` 1). Another probe refused while one
+runs leaves the running one followed.
+
 ## Service to client
 
 Every JSON message has `ev`.
 
 | ev | Fields | When |
 |---|---|---|
-| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
+| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`), `hud_probe` (1: takes [`hud_probe`](#probing-the-huds-slots): iDrive 7, a `hud` target, the setting `hud_probe` 1, probes not turned off; 0: known but not available (iDrive 8, `hud_probe = 0` (on by default in this fork), no `hud` target, turned off until cluster-render restarts after the display service went away during a probe or after 30 probes, or the probe memory unusable); absent from older services, which answer `unknown op`), `hud_probe_range` (the slots a probe may try, `0x350-0x37f` with the F Series HUD, `0x300-0x33f` with the standard one; empty until the HUD's slot is decided, `hud_slot = auto`, and while `hud_probe` is 0. Both are the hello's: a client that connected before the HUD's slot was decided, which the auto move does not close when it has nothing on `hud`, finds the range in the status line `hud probe: on, slots ...` or in a refusal's `outside the HUD's slots ...`, or connects again) | after the client's hello |
 | `layer` | `ref`, `state`, `reason` | the layer's state changed |
 | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
 | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
@@ -1136,6 +1266,7 @@ Every JSON message has `ev`.
 | `shm` | `ref`, `ok` (1: the layer's frames may go through its shared buffer), `reason` (why not, with 0) | the answer to `shm` |
 | `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host`, and `into` for one with `into` | a message was refused, or an edit line changed nothing |
 | `status` | `text` | after a status request; among its lines, one for each slot the KOMBI's latest reports name: `slot 0x203 status 2: 0x1000400 class 0 map 1, ...` (each row's content, class and map status) |
+| `hud_probe` | `id`, `slot`, `scene`, `from` (the HUD's own slot), `state` (`moving`, `asking`, `shown`, `ended`, `back`), `left_ms`, `rendering` (with `shown` and `ended`: as the `target` event's), `result` (with `ended`: `shown`, `not_shown`, `cut_short`, `display_gone`), `reason` and `shown_ms` (with `ended`), `rows` (the slot table's rows of every listed slot in the HUD's range) | to the client whose probe it is, at each step ([below](#probing-the-huds-slots)) |
 | `hosting` | `target`, `into`, `state` (`live` or `waiting`), `reason` (waiting: why), `by` (the client whose host from layers is live in its place; else empty) | to a client with a host from layers, when its state or reason changes ([above](#hosting-from-layers)) |
 | `host` | `target`, `into` (the hosting scene's or layers' target; empty: `target` is not hosted any more), `shown`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h` | after the client's hello for each hosted target, and to every client when a host comes, changes or ends ([above](#hosting-another-target)); the same for a scene's host and a host from layers |
 

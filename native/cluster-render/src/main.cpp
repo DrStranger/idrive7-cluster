@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* cluster-render: the one process that draws on the instrument cluster and
  * the HUD for every app (README.md). It is the RAMSES participant and the
  * display client (Dcsm2 on iDrive 7, RAMSES 27's DCSM on iDrive 8); apps and
@@ -23,6 +24,7 @@
 #include "cluster_render/protocol.h"
 #include "config.h"
 #include "head_unit.h"
+#include "holds.h"
 #include "log.h"
 #include "refused.h"
 #include "settings.h"
@@ -134,6 +136,16 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.socket_group = cfg.str("socket_group");
     sc.status_path = cfg.str("status_path");
     sc.backend = generation == 8 ? "id8" : "id7";
+    /* The HUD probe (README.md "Probing the HUD's slots"): iDrive 7 only,
+     * its denial memory beside the remembered ceiling. */
+    std::string probe_warn;
+    sc.hud_probe.idrive7 = generation == 7;
+    sc.hud_probe.enabled = hud_probe_on(cfg, &probe_warn);
+    if (!probe_warn.empty())
+        cld::log('W', "%s", probe_warn.c_str());
+    sc.hud_probe.allowed = scene_ids_allowed(cfg, generation);
+    sc.hud_probe.memory_path = "/var/opt/cluster-render/state/hud-probe.txt";
+    sc.hud_probe.range = hud_probe_range;
     sc.ceiling.path = "/var/opt/cluster-render/state/upload-ceiling";
     sc.ceiling.user_set = ceiling_set;
     sc.ceiling.firmware = firmware_id("/etc");

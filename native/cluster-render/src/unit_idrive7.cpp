@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* cluster-render-idrive7: the service on iDrive 7, the RAMSES 19
  * participant and the Dcsm2 client (README.md). */
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -76,6 +78,11 @@ int start(const cld::Config &cfg, char **)
     std::vector<uint64_t> scenes;
     for (const TargetSpec &t : sc.targets)
         scenes.push_back(t.scene_id);
+    /* and every allowed id: a HUD probe's scene id is one (slots.h) */
+    if (sc.hud_probe.enabled)
+        for (uint64_t id : sc.hud_probe.allowed)
+            if (std::find(scenes.begin(), scenes.end(), id) == scenes.end())
+                scenes.push_back(id);
     RamsesConsole console(scenes);
     if (!console.start(&err))
         log_warn("ramses: console not read (%s): renderer subscription not observable", err.c_str());

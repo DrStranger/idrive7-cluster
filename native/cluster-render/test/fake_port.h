@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* A display port for host runs (slots.h) that keeps a slot table the way the
  * KOMBI does (../dcsm/DCSM.md "Slots: one shown, the rest parked"): one row
  * per mapping, the first content mapped into a slot shown, later ones parked
@@ -11,7 +12,9 @@
  * each arbitration. A release is confirmed confirm_ms after it (the car:
  * about 35 ms). A load (preload) is fetched after grant_ms and kept
  * unmapped; an unmap keeps the fetch; a remap maps a kept fetch after
- * grant_ms. */
+ * grant_ms. A request into a slot of refuse_slot, or of a scene id of
+ * refuse_scene, is refused as the KOMBI refuses an unknown one
+ * (E_DCSM_SLOTID_UNKNOWN, E_DCSM_CONTENTID_UNKNOWN); none by default. */
 #ifndef CRS_FAKE_PORT_H
 #define CRS_FAKE_PORT_H
 
@@ -40,6 +43,7 @@ public:
     std::vector<uint64_t> promoted;        /* scenes of ours shown since, told at the next tick */
     std::map<uint64_t, uint64_t> slot_of;  /* scene -> the slot it was asked for */
     std::vector<SlotInfo> table;           /* one row per mapping, oldest first */
+    std::set<uint64_t> refuse_slot, refuse_scene;
 
     bool available() const override { return up; }
     /* Like the KOMBI's (Dcsm2Port): the first request after the display
@@ -126,6 +130,14 @@ public:
             if (t >= it->second) {
                 const uint64_t scene = it->first;
                 it = pending.erase(it);
+                if (refuse_slot.count(slot_of[scene])) {
+                    m->on_refused(scene, Refusal::NoSlot, "E_DCSM_SLOTID_UNKNOWN", t);
+                    continue;
+                }
+                if (refuse_scene.count(scene)) {
+                    m->on_refused(scene, Refusal::UnknownContent, "E_DCSM_CONTENTID_UNKNOWN", t);
+                    continue;
+                }
                 const bool shown = map(slot_of[scene], scene);
                 report();
                 if (shown)

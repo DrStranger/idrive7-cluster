@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* Host test of the whole service over its socket (service.h, server.h,
  * PROTOCOL.md) with the C++ client (cluster_render/client.h), on fake
  * display backends: the hello; a video layer stalled until its first frame,
@@ -69,7 +70,8 @@
  * (its scene kept or published again) bringing a burst at most at the
  * next, a shown mesh's new parts and an exclusive
  * layer waiting their turns, the exclusive one suspending nothing until
- * shown, shared ones and pacing 0 at once (shader_pacing). */
+ * shown, shared ones and pacing 0 at once (shader_pacing). The HUD probe
+ * over the socket (hud_probe_over_socket). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -93,6 +95,7 @@
 #include <vector>
 
 #include "../kit/yuv_atlas.h"
+#include "../src/holds.h"
 #include "../src/log.h"
 #include "../src/service.h"
 #include "cluster_render/client.h"
@@ -4860,6 +4863,207 @@ static void idle_cadence_and_status_file()
     rmdir(dir.c_str());
 }
 
+/* The HUD probe over the socket (PROTOCOL.md "Probing the HUD's slots") on
+ * a fake display with the F Series HUD (hud in 0x373, moved there by
+ * hud_slot = auto), 0x351 and 0x352 listed: the hello's hud_probe 1 and
+ * range; a client with a layer on hud probes 0x352 for 6 s and gets its
+ * steps moving, asking, shown, ended (shown), back, each with the rows;
+ * its layer shown in 0x352 and back in 0x373, no client closed; the
+ * status's target line names S, the own slot and the probe; refusals as
+ * error events (no layer on hud, parked 0, ms 999, the cool-down); an
+ * unknown slot ends it not_shown and is remembered; hud_probe_end with
+ * another id leaves it, with its id ends it; its owner closing brings hud
+ * back, the other client's layer untouched; a second probe refused while
+ * one runs; the service stopping mid-probe ends it, hud back in its own
+ * spec; the client told of the connection going mid-probe by a local
+ * ended step of the probe that ran. */
+static std::string probe_states(const std::vector<cr::HudProbeStep> &v)
+{
+    std::string s;
+    for (const cr::HudProbeStep &x : v)
+        s += (s.empty() ? "" : ",") + x.state;
+    return s;
+}
+
+static void hud_probe_over_socket()
+{
+    Rig r;
+    TargetSpec h;
+    h.name = "hud"; h.slot = 0x373; h.scene_id = 0x01000400; h.width = 480; h.height = 240; h.linger_ms = 3000;
+    h.yield_slots = {0x371, 0x372};
+    h.alt_from = 0x323;
+    h.share = true;
+    r.sc.targets.push_back(h);
+    const std::string memory = "/tmp/crs-service-test-probe-" + std::to_string(getpid()) + ".txt";
+    unlink(memory.c_str());
+    r.sc.hud_probe.idrive7 = true;
+    r.sc.hud_probe.enabled = true;
+    r.sc.hud_probe.allowed = {0x010004f0, 0x01000400, 0x010004f1, 0x010004f8};
+    r.sc.hud_probe.memory_path = memory;
+    r.sc.hud_probe.range = hud_probe_range;
+    r.start();
+    for (uint64_t slot : {0x351, 0x352}) {
+        TargetSpec s;
+        s.slot = slot;
+        r.port.free_slot(s);   /* listed, available */
+    }
+    std::unique_ptr<cr::Client> a(new cr::Client("cat-clusters", r.path));
+    cr::Client b("waze", r.path), c("maps", r.path);
+    Events ea, eb, ec;
+    ea.wire(*a);
+    eb.wire(b);
+    ec.wire(c);
+    std::vector<cr::HudProbeStep> steps;
+    a->on_hud_probe = [&steps](const cr::HudProbeStep &s) { steps.push_back(s); };
+    r.clients = {a.get(), &b, &c};
+    r.pump(50);
+    ok("probe: the hello takes hud_probe, its range 0x350-0x37f",
+       a->takes_hud_probe() && a->hud_probe_range == "0x350-0x37f" && a->targets.find("hud:480x240") != std::string::npos);
+    ok("probe: the status: on, its slots",
+       r.svc->server().status_text(r.now).find("hud probe: on, slots 0x350-0x37f\n") != std::string::npos);
+    const cr::EffectOptions white{"#version 100\nvoid main(){gl_FragColor=vec4(1.0);}", "", 0};
+    cr::LayerOptions lo;
+    lo.target = "hud";
+    const uint32_t pattern = a->effect(lo, white);
+    lo.target = "hud";
+    const uint32_t other = b.effect(lo, white);
+    lo.target = "map";
+    c.effect(lo, white);
+    r.pump(4000);
+    ok("probe: hud shown in 0x373", ea.target["hud"] == "shown" && r.port.row(0x373, 0x01000400) &&
+                                        ea.layer[pattern] == "shown");
+    cr::HudProbeOptions po;
+    po.slot = 0x352;
+    po.ms = 6000;
+    po.id = 5;
+    po.parked = true;
+    ok("probe: sent", a->hud_probe(po));
+    bool waited = false;
+    for (int k = 0; k < 60; k++) {
+        r.pump(10);
+        waited = waited || ea.layer[pattern] == "waiting";
+    }
+    ok("probe: moving, asking, shown, each with the rows",
+       probe_states(steps) == "moving,asking,shown" && steps[0].id == 5 && steps[0].slot == 0x352 &&
+           steps[0].from == 0x373 && steps[0].rows.find("slot 0x352 status") != std::string::npos);
+    ok("probe: its layer waiting while hud moves, then shown in 0x352",
+       waited && ea.layer[pattern] == "shown" && r.port.row(0x352, 0x01000400) && !r.port.row(0x373, 0x01000400));
+    const std::string st = r.svc->server().status_text(r.now);
+    ok("probe: the status's target line names 0x352 and its own slot, and the probe's line",
+       st.find("target hud: slot 0x352 scene 0x1000400 480x240: shown") != std::string::npos &&
+           st.find("(probe 1: own slot 0x373, ends in ") != std::string::npos &&
+           st.find("hud probe 1: slot 0x352 scene 0x1000400 for client ") != std::string::npos);
+    r.pump(6000);
+    ok("probe: ended shown at 6 s, then back in 0x373",
+       probe_states(steps) == "moving,asking,shown,ended,back" && steps[3].result == "shown" &&
+           steps[3].reason == "its 6000 ms are over" && steps[3].shown_ms > 4000 && r.port.row(0x373, 0x01000400) &&
+           !r.port.row(0x352, 0x01000400));
+    ok("probe: no client closed, the layers shown again",
+       ea.ready == 1 && eb.ready == 1 && ec.ready == 1 && ea.layer[pattern] == "shown" && eb.layer[other] == "shown");
+    ok("probe: the other client got no probe step", ea.errors.empty() && eb.errors.empty());
+
+    ok("probe: the cool-down refused", a->hud_probe(po) && (r.pump(100), true) &&
+                                           !ea.errors.empty() &&
+                                           ea.errors.back() == "hud_probe: the last hud probe ended less than 10000 ms ago");
+    ok("probe: a client with no layer on hud refused", c.hud_probe(po) && (r.pump(100), true) && !ec.errors.empty() &&
+                                                           ec.errors.back() == "hud_probe: the client has no visible layer on hud");
+    {
+        Raw raw(r.path);
+        raw.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
+        raw.send("{\"op\":\"hud_probe\",\"slot\":850,\"ms\":6000,\"parked\":0}");
+        raw.send("{\"op\":\"hud_probe\",\"slot\":850,\"ms\":999,\"parked\":1}");
+        raw.send("{\"op\":\"hud_probe_end\"}");
+        raw.send("{\"op\":\"hud_probe_end\",\"id\":3}");
+        r.pump(100);
+        const std::string got = raw.events();
+        ok("probe: parked 0 and ms 999 refused; an end with none running answered with nothing",
+           got.find("\"reason\":\"parked must be 1\"") != std::string::npos &&
+               got.find("\"reason\":\"ms is a whole number from 1000 to 15000\"") != std::string::npos &&
+               got.find("hud_probe_end") == std::string::npos);
+        raw.send("{\"op\":\"hud_probe_end\",\"id\":-1}");
+        r.pump(100);
+        ok("probe: an end with an id not a whole number refused",
+           raw.events().find("\"op\":\"hud_probe_end\"") != std::string::npos);
+    }
+
+    r.pump(10000);
+    steps.clear();
+    r.port.refuse_slot.insert(0x351);
+    po.slot = 0x351;
+    a->hud_probe(po);
+    r.pump(1500);
+    ok("probe: an unknown slot: ended not_shown, refused, back",
+       steps.size() >= 2 && steps[steps.size() - 2].state == "ended" && steps[steps.size() - 2].result == "not_shown" &&
+           steps[steps.size() - 2].reason == "refused: E_DCSM_SLOTID_UNKNOWN" && steps.back().state == "back");
+    std::ifstream in(memory);
+    std::stringstream mem;
+    mem << in.rdbuf();
+    ok("probe: the slot remembered as denied", mem.str().find("deny slot=0x351 scene=* ") == 0);
+    ok("probe: the status lists the denial",
+       r.svc->server().status_text(r.now).find("hud probe denied: deny slot=0x351 scene=*") != std::string::npos);
+
+    r.pump(10000);
+    steps.clear();
+    po.slot = 0x352;
+    a->hud_probe(po);
+    r.pump(400);
+    a->hud_probe_end(4);
+    r.pump(100);
+    ok("probe: hud_probe_end with another id: it goes on", probe_states(steps) == "moving,asking,shown" &&
+                                                                 r.port.row(0x352, 0x01000400));
+    a->hud_probe_end(5);
+    r.pump(1500);
+    ok("probe: hud_probe_end with its id: ended cut_short, back",
+       probe_states(steps) == "moving,asking,shown,ended,back" && steps[3].result == "cut_short" &&
+           steps[3].reason == "ended by the client" && r.port.row(0x373, 0x01000400));
+
+    r.pump(10000);
+    steps.clear();
+    a->hud_probe(po);
+    r.pump(400);
+    ok("probe: shown in 0x352 again", r.port.row(0x352, 0x01000400) != nullptr);
+    r.clients = {&b, &c};
+    a.reset();   /* its owner goes */
+    r.pump(1500);
+    ok("probe: its owner gone: hud back in 0x373, the other client's layer shown, no one else closed",
+       r.port.row(0x373, 0x01000400) && !r.port.row(0x352, 0x01000400) && eb.layer[other] == "shown" &&
+           eb.ready == 1 && ec.ready == 1);
+
+    r.pump(10000);
+    cr::Client d("cat-clusters", r.path);
+    Events ed;
+    ed.wire(d);
+    std::vector<cr::HudProbeStep> dsteps;
+    d.on_hud_probe = [&dsteps](const cr::HudProbeStep &s) { dsteps.push_back(s); };
+    r.clients = {&b, &c, &d};
+    r.pump(50);
+    lo.target = "hud";
+    d.effect(lo, white);
+    r.pump(200);
+    ok("probe: another probe taken", d.hud_probe(po));
+    r.pump(400);
+    const int k = r.svc->slots().index("hud");
+    ok("probe: shown in 0x352 before the stop", r.port.row(0x352, 0x01000400) && r.svc->slots().targets()[k].slot == 0x352);
+    ok("probe: a second probe refused while it runs", d.hud_probe(po) && (r.pump(50), true) && !ed.errors.empty() &&
+                                                          ed.errors.back() == "hud_probe: a probe of cat-clusters runs");
+    r.svc->shutdown(r.now);
+    std::ifstream in2(memory);
+    std::stringstream mem2;
+    mem2 << in2.rdbuf();
+    ok("probe: the service stopping ends it: released in 0x352, hud's own slot back in its spec, no run line",
+       !r.port.row(0x352, 0x01000400) && r.svc->slots().targets()[k].slot == 0x373 &&
+           mem2.str().find("run ") == std::string::npos);
+    r.svc.reset();   /* the service gone under d, its probe last shown */
+    for (int n = 0; n < 10; n++)
+        d.poll(r.now += 10);
+    ok("probe: the connection gone during the probe, a second one refused meanwhile: a local ended step of the "
+       "first, cut_short, disconnected",
+       !dsteps.empty() && dsteps.back().state == "ended" && dsteps.back().local && dsteps.back().result == "cut_short" &&
+           dsteps.back().reason == "disconnected" && dsteps.back().id == 5);
+    r.clients.clear();
+    unlink(memory.c_str());
+}
+
 int main()
 {
     signal(SIGPIPE, SIG_IGN);
@@ -5406,6 +5610,7 @@ int main()
     text_held();
     over_band();
     idle_cadence_and_status_file();
+    hud_probe_over_socket();
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

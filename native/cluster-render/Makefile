@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Robert Nisipeanu
+# Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
 
 # cluster-render: the one service that draws on the instrument cluster and
 # the HUD for every app (README.md), and kit/, the pixel path it shares with
@@ -64,7 +65,7 @@ CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/
            src/video_composite.cpp src/mesh_layer.cpp src/occlusion.cpp src/asset.cpp src/canvas.cpp src/curves.cpp src/compositor.cpp src/scene_file.cpp \
            src/scene_edit.cpp src/text_layer.cpp \
            src/server.cpp src/service.cpp src/dcsm2_port.cpp src/dcsm27_port.cpp src/ramses_console.cpp \
-           src/ceiling_memory.cpp src/link_trace.cpp src/loss_guard.cpp client/protocol.cpp src/log.cpp
+           src/ceiling_memory.cpp src/link_trace.cpp src/loss_guard.cpp client/protocol.cpp src/log.cpp src/hud_probe.cpp
 CORE_H   = $(wildcard src/*.h kit/*.h include/cluster_render/*.h)
 UNIT_SRC = src/main.cpp src/settings.cpp src/head_unit.cpp src/refused.cpp src/holds.cpp src/unit_idrive7.cpp src/ramses_dlt.cpp src/graph_ramses19.cpp src/dcsm2_link.cpp src/config.cpp dcsm/dcsm_client.cpp
 UNIT8_SRC = src/main.cpp src/settings.cpp src/head_unit.cpp src/refused.cpp src/holds.cpp src/unit_idrive8.cpp src/graph_ramses27.cpp src/config.cpp
@@ -170,7 +171,7 @@ $(KO)/%.o: %.cpp
 $(H)/log_test: $(O)/test/log_test.o $(O)/src/log.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
-$(H)/slots_test: $(O)/test/slots_test.o $(O)/src/slots.o $(O)/src/governor.o $(O)/src/log.o
+$(H)/slots_test: $(O)/test/slots_test.o $(O)/src/slots.o $(O)/src/hud_probe.o $(O)/src/governor.o $(O)/src/log.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
 $(H)/ramses_console_test: $(O)/test/ramses_console_test.o $(O)/src/ramses_console.o $(O)/src/log.o
@@ -195,11 +196,11 @@ $(H)/video_composite_test: $(O)/test/video_composite_test.o $(CORE_OBJ)
 $(H)/occlusion_test: $(O)/test/occlusion_test.o $(CORE_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
-$(H)/dcsm2_port_test: $(O)/test/dcsm2_port_test.o $(O)/src/dcsm2_port.o $(O)/src/slots.o $(O)/src/governor.o \
+$(H)/dcsm2_port_test: $(O)/test/dcsm2_port_test.o $(O)/src/dcsm2_port.o $(O)/src/slots.o $(O)/src/hud_probe.o $(O)/src/governor.o \
 		$(O)/src/log.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
-$(H)/dcsm27_port_test: $(O)/test/dcsm27_port_test.o $(O)/src/dcsm27_port.o $(O)/src/slots.o $(O)/src/governor.o \
+$(H)/dcsm27_port_test: $(O)/test/dcsm27_port_test.o $(O)/src/dcsm27_port.o $(O)/src/slots.o $(O)/src/hud_probe.o $(O)/src/governor.o \
 		$(O)/src/log.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
@@ -236,7 +237,7 @@ $(H)/settings_test: $(O)/test/settings_test.o $(O)/src/settings.o $(O)/src/confi
 $(H)/text_gl_check: $(O)/test/text_gl_check.o $(CORE_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
 
-$(H)/service_test: $(O)/test/service_test.o $(CORE_OBJ) $(O)/client/client.o $(O)/client/text.o
+$(H)/service_test: $(O)/test/service_test.o $(CORE_OBJ) $(O)/src/holds.o $(O)/client/client.o $(O)/client/text.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
 $(H)/idle_memory_test: $(O)/test/idle_memory_test.o $(CORE_OBJ) $(O)/client/client.o $(O)/client/text.o

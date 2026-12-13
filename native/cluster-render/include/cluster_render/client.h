@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* A client of the cluster render service, for native producers (PROTOCOL.md).
  *
  *   cr::Client c("my-app");
@@ -291,6 +292,32 @@ struct AnimationOptions {
     bool step = false;      /* else linear */
 };
 
+/* A HUD probe (PROTOCOL.md "Probing the HUD's slots", iDrive 7): target
+ * hud shown for at most ms in another slot of the car's HUD, or with
+ * another allowed scene id, then back in its own by itself. Only on a
+ * parked car: parked true says the app checked gear P and speed 0. */
+struct HudProbeOptions {
+    uint64_t slot = 0;      /* e.g. 0x352 */
+    uint64_t scene = 0;     /* 0: hud's own */
+    unsigned ms = 0;        /* 1000-15000, the whole probe */
+    uint32_t id = 0;        /* echoed in every step */
+    bool parked = false;
+};
+
+/* A step of the client's HUD probe (the hud_probe event). */
+struct HudProbeStep {
+    uint32_t id = 0;
+    uint64_t slot = 0, scene = 0, from = 0;
+    std::string state;      /* moving, asking, shown, ended, back */
+    int64_t left_ms = 0;
+    std::string rendering;  /* with shown, ended */
+    std::string result;     /* with ended: shown, not_shown, cut_short, display_gone */
+    std::string reason;     /* with ended */
+    int64_t shown_ms = 0;   /* with ended */
+    std::string rows;       /* the slot table's rows of the HUD's slots */
+    bool local = false;     /* made here: the connection went during the probe */
+};
+
 class Client {
 public:
     explicit Client(const std::string &app, const std::string &socket_path = kDefaultSocket);
@@ -498,6 +525,20 @@ public:
     std::string quarantine;
     std::function<void(const std::string &reason)> on_quarantine;
     void request_status();
+    /* A HUD probe (HudProbeOptions): sent at once, never kept or sent again
+     * after a reconnect. False, nothing sent, while not connected or when
+     * the hello has no hud_probe 1 (takes_hud_probe()). Its steps come to
+     * on_hud_probe, a refusal to on_error (op hud_probe); the connection
+     * going during it is a local ended step, cut_short, "disconnected". */
+    bool hud_probe(const HudProbeOptions &o);
+    /* The running probe of this client ends now; id not negative: only if
+     * it is the probe numbered so (HudProbeOptions::id). */
+    void hud_probe_end(int64_t id = -1);
+    std::function<void(const HudProbeStep &s)> on_hud_probe;
+    /* The service's hello takes hud_probe (an iDrive 7 HUD, probes on). */
+    bool takes_hud_probe() const { return hud_probe_; }
+    /* The HUD's slots a probe may try ("0x350-0x37f"); empty: none yet. */
+    std::string hud_probe_range;
     /* The service's hello: its backend ("id7", "id8") and targets ("map:1088x480,..."). */
     std::string backend, targets;
     /* The service's hello takes a video layer's always_packed (VideoOptions). */
@@ -702,6 +743,11 @@ private:
     bool scene_anim_ = false;       /* and a scene file's animation sequences played */
     bool text_ = false;             /* and fonts and text layers */
     bool over_order_ = false;       /* and a scene's over_order (overlay and alert layers above the file) */
+    bool hud_probe_ = false;        /* and HUD probes */
+    /* This connection's probe as its last step told, until its back (or
+     * ended with no back to come); probe_.state empty: none. probe_ask_: a
+     * hud_probe sent and not yet answered (a step moving, or a refusal). */
+    HudProbeStep probe_, probe_ask_;
     uint64_t parts_made_ = 0;
 };
 

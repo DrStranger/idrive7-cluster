@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* The rules the service adds to iDrive 7's targets: the guide hold's
  * settings, the HUD's and the panel's fallback.
  *
@@ -63,6 +64,12 @@ void hud_auto(TargetSpec *t);
  * share of the budget. False,
  * with *why, for any other slot or a take-over: the HUD is left out. */
 bool hud_rules(TargetSpec *t, std::string *why);
+
+/* The slots a HUD probe may try (slots.h "HUD probe"), by the HUD the car
+ * has, from hud's own slot: HUD_Mid1.5's 0x350-0x37f for a slot in it
+ * (0x373, the F Series HUD), HUD_High3's 0x300-0x33f for one in it (0x323).
+ * False for any other slot: no probe. */
+bool hud_probe_range(uint64_t hud_slot, uint64_t *first, uint64_t *last);
 
 /* The panel target t's rules (README.md "Scene ids"): its fallback scene
  * id, as written (panel_fallback_scene_id), a number in allowed, becomes

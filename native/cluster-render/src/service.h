@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* One pass of the render loop, the same for the unit's binary (main.cpp) and
  * the host harness (test/host_service.cpp); only the backends differ.
  *
@@ -64,6 +65,8 @@ struct ServiceConfig {
     /* Shader pacing (Compositor::set_shader_pace_ms); pace 0: none. */
     int shader_pace_ms = 125;
     int shader_burst = 16;
+    /* The HUD probe (slots.h "HUD probe"); off unless set. */
+    HudProbeConfig hud_probe;
 };
 
 class Service {
@@ -86,7 +89,7 @@ public:
     /* Steps 2-6 (README.md "The render loop"). */
     void after_poll(const std::vector<pollfd> &fds, size_t first, int64_t now_ms);
     /* Takes everything off the display and unpublishes the scenes, for a
-     * clean exit. */
+     * clean exit; a HUD probe ends first, its slot released. */
     void shutdown(int64_t now_ms);
 
     /* Called kTrimMs after the last requested target was released: gives

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Robert Nisipeanu
+// Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
 /**
  * Node 8 client for the cluster render service (../PROTOCOL.md): an app's
  * layers on the instrument cluster and the HUD. Copy this file into an app's
@@ -36,6 +37,8 @@
  *   cr.host('panel', { target: 'map', x: 600, y: 120, w: 720, h: 480, shown: false, hide: true });   // hidden, not on its own slot
  *   cr.on('host', (target, ev) => { ... });   // ev.into: where target is drawn now ('' : its own slot)
  *   cr.on('hosting', (target, ev) => { ... });   // this app's host: ev.state 'live' or 'waiting', ev.reason
+ *   if (cr.hudProbes) cr.hudProbe({ slot: 0x352, ms: 12000, id: 1, parked: 1 });   // parked only (PROTOCOL.md)
+ *   cr.on('hud_probe', (ev) => { ... });   // ev.state moving, asking, shown, ended (ev.result, ev.reason), back
  *   cr.close();
  *
  * Nothing blocks and nothing queues without bound. The client reconnects
@@ -210,6 +213,10 @@ class ClusterRender extends EventEmitter {
         this.hostHide = false;
         this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { into, msg } */
         this.cutouts = new Map();   /* this app's cut-outs: target and id -> message */
+        this.hudProbes = false;     /* the hello takes hud_probe (hudProbe()) */
+        this.hudProbeRange = '';    /* the HUD's slots a probe may try ('0x350-0x37f'); '': none yet */
+        this.probe = null;          /* this connection's probe as its last step told, until its back */
+        this.probeAsk = null;       /* a hud_probe sent and not yet answered (a step moving, or a refusal) */
     }
 
     connect() {
@@ -226,6 +233,7 @@ class ClusterRender extends EventEmitter {
         this.ready = false;
         this._releaseFpsCap();
         this._releaseQuarantine();
+        this._releaseProbe();
     }
 
     _open() {
@@ -255,6 +263,7 @@ class ClusterRender extends EventEmitter {
             this.pendingFrames.clear();
             this._releaseFpsCap();
             this._releaseQuarantine();
+            this._releaseProbe();
             if (wasReady) this.emit('disconnected');
             if (this.closed) return;
             const ms = BACKOFF_MS[Math.min(this.backoff, BACKOFF_MS.length - 1)];
@@ -347,6 +356,8 @@ class ClusterRender extends EventEmitter {
             this.texts = ev.text === 1;   /* takes fonts and text layers (font(), text()) */
             this.overOrder = ev.over_order === 1;   /* takes a scene's over_order */
             this.cuts = ev.cutout === 1;   /* takes cut-outs (cutout()) */
+            this.hudProbes = ev.hud_probe === 1;   /* takes hud_probe (hudProbe()) */
+            this.hudProbeRange = ev.hud_probe_range || '';
             this.ready = true;
             this.backoff = 0;
             /* after the layers, which went at connect */
@@ -368,7 +379,16 @@ class ClusterRender extends EventEmitter {
             this.fpsCap = ev.fps || 0;
             this.fpsCapApp = this.fpsCap ? ev.app || '' : '';
             this.emit('fps_cap', this.fpsCap, this.fpsCapApp);
+        } else if (ev.ev === 'hud_probe') {
+            /* a probe taken starts with moving; followed until its back, or
+             * an end with no back to come */
+            if (ev.state === 'moving') this.probeAsk = null;
+            this.probe = ev.state === 'back' ? null : ev;
+            this.emit('hud_probe', ev);
         } else if (ev.ev === 'error') {
+            /* a probe refused at the start: that ask is answered; a probe
+             * already running (another ask refused while it runs) stays */
+            if (ev.op === 'hud_probe') this.probeAsk = null;
             /* a host refused is not sent again after a reconnect */
             const l = ev.op === 'host' && !ev.into ? this.layers.get(ev.ref) : null;
             if (l && l.hosts) l.hosts.delete(ev.target);
@@ -392,6 +412,46 @@ class ClusterRender extends EventEmitter {
         this.fpsCap = 0;
         this.fpsCapApp = '';
         this.emit('fps_cap', 0, '');
+    }
+
+    /* The connection gone during a HUD probe (running, or asked for and
+     * not answered): the service ends it, and it is never sent again; told
+     * as a local ended step. */
+    _releaseProbe() {
+        const p = this.probe && this.probe.state !== 'ended' ? this.probe : this.probeAsk;
+        this.probe = null;
+        this.probeAsk = null;
+        this.hudProbes = false;
+        this.hudProbeRange = '';
+        if (!p) return;
+        this.emit('hud_probe', { ev: 'hud_probe', id: p.id, slot: p.slot, scene: p.scene, from: p.from || 0,
+            state: 'ended', left_ms: 0, result: 'cut_short', reason: 'disconnected', shown_ms: 0, rows: '', local: 1 });
+    }
+
+    /* Target hud shown for at most opts.ms (1000-15000) in slot opts.slot of
+     * the car's HUD, or with scene id opts.scene (none: hud's own), then back
+     * in its own slot by itself (PROTOCOL.md "Probing the HUD's slots",
+     * iDrive 7). Only on a parked car: opts.parked 1 says the app checked
+     * gear P and speed 0. opts.id is echoed in every step ('hud_probe'
+     * events). Sent at once, never kept or sent again after a reconnect;
+     * false, nothing sent, while not ready or when the hello has no
+     * hud_probe 1. A refusal comes as 'refused' with op hud_probe. */
+    hudProbe(opts) {
+        if (!this.ready || !this.hudProbes || !opts) return false;
+        const m = { op: 'hud_probe', slot: opts.slot, ms: opts.ms, parked: opts.parked ? 1 : 0, id: opts.id || 0 };
+        if (opts.scene) m.scene = opts.scene;
+        this._send(m);
+        this.probeAsk = { id: m.id, slot: m.slot, scene: m.scene || 0, state: 'asked' };
+        return true;
+    }
+
+    /* This app's running HUD probe ends now; with id, only if it is the
+     * probe this app numbered so. */
+    hudProbeEnd(id) {
+        if (!this.ready || !this.hudProbes) return;
+        const m = { op: 'hud_probe_end' };
+        if (id !== undefined && id !== null) m.id = id;
+        this._send(m);
     }
 
     /* The connection gone: the quarantine it told of goes with it. */

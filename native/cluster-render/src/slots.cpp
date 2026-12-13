@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 #include "slots.h"
 
 #include <algorithm>
@@ -234,8 +235,12 @@ bool SlotManager::popup_blocks(int i, int64_t now_ms)
         auto rows = slots_.find(slot);
         if (rows == slots_.end())
             continue;
+        /* A HUD probe in one of its pop-up slots, returning: its own row
+         * there is no pop-up (the table drops it after the release). */
+        const bool probed = probe_.phase == ProbePhase::Returning && probe_.target == i && probe_.slot == slot;
         for (const SlotInfo &r : rows->second)
-            shown = shown || (r.content != 0 && !is_guidance(r.content) && (r.map_status == 1 || r.map_status == 2));
+            shown = shown || (r.content != 0 && !is_guidance(r.content) && (r.map_status == 1 || r.map_status == 2) &&
+                              !(probed && r.content == probe_.scene));
     }
     if (shown) {
         if (t.popup_ms < 0)
@@ -285,6 +290,7 @@ bool SlotManager::fall_back(int i, const std::string &why, int64_t now_ms)
     take_down(i, now_ms);
     drop_scene(i);
     released_.erase(specs_[i].scene_id);
+    unknown_ids_.insert(specs_[i].scene_id);   /* never a HUD probe's scene id */
     specs_[i].scene_id = specs_[i].fallback_scene_id;
     specs_[i].fallback_scene_id = 0;
     t.ladder = 0;
@@ -610,7 +616,7 @@ void SlotManager::set(int i, TargetState s, Holder h, const std::string &reason,
 {
     Target &t = t_[i];
     TargetStatus &st = t.status;
-    if (specs_[i].follows.empty()) {
+    if (specs_[i].follows.empty() && !quiet_) {
         if (st.state == TargetState::Shown && s != TargetState::Shown && s != TargetState::Lingering && t.wanted) {
             t.incident_ms = now_ms;
             t.incident_shown_ms = now_ms - t.shown_ms;
@@ -853,6 +859,11 @@ void SlotManager::acquire(int i, int64_t now_ms)
 {
     Target &t = t_[i];
     const TargetSpec &spec = specs_[i];
+    if (probe_on(i) && probe_.requests > 0) {
+        /* One request per probe: never asked for again in S. */
+        probe_end(probe_.shown_at_ms >= 0 ? "cut_short" : "not_shown", "asked for again", now_ms);
+        return;
+    }
     if (scene_busy(i)) {
         set(i, TargetState::Waiting, Holder::None, "scene id in use by another target", now_ms, now_ms);
         return;
@@ -877,6 +888,11 @@ void SlotManager::acquire(int i, int64_t now_ms)
     t.watch_ms = now_ms;
     port_->request(spec);
     set(i, TargetState::Acquiring, Holder::None, "", now_ms);
+    if (probe_on(i)) {
+        probe_.request_ms = now_ms;
+        probe_.requests++;
+        status_gen_++;
+    }
 }
 
 void SlotManager::load(int i, int64_t now_ms)
@@ -1022,6 +1038,8 @@ bool SlotManager::keep(int i, int64_t now_ms)
 {
     Target &t = t_[i];
     const TargetSpec &spec = specs_[i];
+    if (probe_on(i))
+        return false;   /* a probe keeps nothing through a lock: released, it ends */
     if (!t.requested || !port_->keep(spec))
         return false;
     log_info("target %s: slot 0x%llx locked: the display unmapped scene 0x%llx and keeps it fetched; it is mapped "
@@ -1108,6 +1126,22 @@ bool SlotManager::remap_due(int i, int64_t now_ms)
 
 void SlotManager::drop_kept(const char *why, int64_t now_ms)
 {
+    /* HUD probe: a KOMBI that restarts goes silent before Dcsm2 goes away.
+     * The probe ends, a display loss within kHudProbeLossMs of this still
+     * counts as its, and no probe starts for as long (slots.h). */
+    silent_ms_ = now_ms;
+    silent_why_ = why;
+    status_gen_++;
+    if (probe_running()) {
+        probe_.silent_ms = now_ms;
+        probe_end(probe_.shown_at_ms >= 0 ? "cut_short" : "not_shown", why, now_ms);
+    } else if (now_ms <= probe_loss_until()) {
+        probe_.silent_ms = now_ms;
+        log_info("hud probe %llu: %s %lld ms after it ended: the display service going away within %lld ms counts as "
+                 "its",
+                 (unsigned long long)probe_.seq, why, (long long)(now_ms - probe_.ended_ms),
+                 (long long)kHudProbeLossMs);
+    }
     for (size_t k = 0; k < t_.size(); k++) {
         const int i = (int)k;
         if (t_[i].loaded) {
@@ -1130,9 +1164,12 @@ void SlotManager::on_availability(bool up, int64_t now_ms)
 {
     if (on_display)
         on_display(up, now_ms);
+    if (!up)
+        probe_display_gone(now_ms);
     if (!slots_.empty())
         status_gen_++;
     slots_.clear();
+    slot_seq_.clear();
     away_.clear();
     disabled_.clear();
     for (Target &t : t_)
@@ -1210,6 +1247,16 @@ void SlotManager::on_shown(uint64_t scene_id, int64_t now_ms)
     t.removed_ms = -1;
     t.no_fetch = t.stuck = 0;
     verify(i, now_ms);
+    if (probe_on(i) && probe_.phase == ProbePhase::Asking && t.status.state == TargetState::Shown) {
+        probe_.phase = ProbePhase::Shown;
+        probe_.shown_at_ms = now_ms;
+        probe_.rendering = t.status.rendering;
+        probe_.verified = t.status.rendering == Rendering::Verified;
+        log_info("hud probe %llu: shown in slot 0x%llx after %lld ms; %s", (unsigned long long)probe_.seq,
+                 (unsigned long long)probe_.slot, (long long)(now_ms - probe_.start_ms), probe_rows().c_str());
+        status_gen_++;
+        probe_event("shown", now_ms);
+    }
 }
 
 void SlotManager::on_fetched(uint64_t scene_id, int64_t now_ms)
@@ -1361,6 +1408,12 @@ void SlotManager::on_refused(uint64_t scene_id, Refusal r, const std::string &wh
     /* Who holds the slot, read while our scene still counts as ours. */
     Target &t = t_[i];
     const bool loading = t.status.state == TargetState::Loading;
+    if (probe_on(i)) {
+        /* An unknown slot or scene id is remembered (hud_probe.h). */
+        probe_.refusal = r;
+        probe_.refusal_why = why;
+        probe_.refused = r == Refusal::NoSlot || r == Refusal::UnknownContent;
+    }
     /* A map refused with the slot locked: the fetch is kept for the unlock. */
     if (r != Refusal::Busy && lock_trusted(i, now_ms) && keep(i, now_ms))
         return;
@@ -1645,6 +1698,8 @@ void SlotManager::on_slots(const std::vector<SlotInfo> &slots, int64_t now_ms)
     for (const auto &kv : disabled)
         disabled_[kv.first] = kv.second;
     slots_seq_++;
+    for (const auto &kv : rows)
+        slot_seq_[kv.first] = slots_seq_;
     /* Accepted, not mapped: a parked, shown or lingering target's own row
      * unmapped, none of its rows mapped. A report without its row says
      * nothing. */
@@ -1769,6 +1824,9 @@ void SlotManager::tick(int64_t now_ms)
         check_alt(i, now_ms);
         Target &t = t_[i];
         const TargetSpec &spec = specs_[i];
+        /* HUD probe (above): moving to its slot, nothing else of the target's tick. */
+        if (probe_.target == i && probe_.phase != ProbePhase::None && probe_tick(i, up, now_ms))
+            continue;
         if (!t.wanted)
             t.stuck = 0;
         if (!t.wanted && !loads(i))
@@ -1919,8 +1977,8 @@ void SlotManager::tick(int64_t now_ms)
                     stalled_fetch(i, stall_text(accepted), now_ms);
                 wait(i, Holder::None, true, accepted ? "fetch accepted, never completed" : "no answer from the display",
                      now_ms);
-            } else {
-                port_->remind(spec, now_ms);
+            } else if (!probe_on(i)) {
+                port_->remind(spec, now_ms);   /* a HUD probe asks S once: no map again (slots.h) */
             }
             break;
         case TargetState::Parked:
@@ -2030,6 +2088,17 @@ int64_t SlotManager::wake_in_ms(int64_t now_ms) const
         if (boot_hold_)
             at(available_since_ms_ + kBootHoldMs);
     }
+    if (probe_running()) {
+        at(probe_.end_at_ms);
+        if (probe_.phase == ProbePhase::Moving) {
+            at(probe_.start_ms + kHudProbeEnableMs);
+            at(probe_.poll_ms);
+        } else if (probe_.phase == ProbePhase::Asking) {
+            at(probe_.asking_ms + kHudProbeEnableMs);
+            if (probe_.request_ms >= 0)
+                at(probe_.request_ms + kStartTimeoutMs);
+        }
+    }
     for (size_t i = 0; i < specs_.size(); i++) {
         const Target &t = t_[i];
         if (t.kept) {
@@ -2088,6 +2157,8 @@ int64_t SlotManager::wake_in_ms(int64_t now_ms) const
 
 bool SlotManager::at_rest() const
 {
+    if (probe_.phase != ProbePhase::None)
+        return false;
     for (size_t i = 0; i < specs_.size(); i++) {
         const Target &t = t_[i];
         if (t.status.state != TargetState::Idle || t.wanted || loads((int)i) || t.requested || t.loaded || t.kept ||
@@ -2341,6 +2412,637 @@ std::string SlotManager::renderer_state(int64_t now_ms) const
     if (console_live_since)
         s += console_live_since(now_ms) < 0 ? "|quiet" : "|live";
     return s + "\n";
+}
+
+
+/* ---- HUD probe (slots.h) ---- */
+
+namespace {
+
+std::string hex(uint64_t v)
+{
+    char b[24];
+    std::snprintf(b, sizeof b, "0x%llx", (unsigned long long)v);
+    return b;
+}
+
+const char *phase_name(int phase)
+{
+    static const char *const names[] = {"none", "moving", "asking", "shown", "returning"};
+    return phase >= 0 && phase < 5 ? names[phase] : "?";
+}
+
+}  // namespace
+
+void SlotManager::set_hud_probe(const HudProbeConfig &cfg)
+{
+    probe_cfg_ = cfg;
+    status_gen_++;
+    if (!cfg.idrive7 || index("hud") < 0)
+        return;
+    if (!cfg.enabled) {
+        log_info("hud probe: off (hud_probe 0 in the settings)");
+        return;
+    }
+    std::vector<HudProbeEntry> unfinished;
+    probe_mem_.load(cfg.memory_path, &unfinished);
+    for (const HudProbeEntry &e : unfinished)
+        log_warn("hud probe: denied from now on: %s", e.text().c_str());
+    size_t denials = 0;
+    for (const HudProbeEntry &e : probe_mem_.entries())
+        denials += !e.run;
+    if (probe_mem_.broken().empty())
+        log_info("hud probe: on; %s: %zu denied", cfg.memory_path.c_str(), denials);
+}
+
+std::string SlotManager::hud_probe_off() const
+{
+    if (!probe_cfg_.idrive7)
+        return "hud probes are iDrive 7's";
+    if (!probe_cfg_.enabled)
+        return "hud_probe is 0 in the settings";
+    if (index("hud") < 0)
+        return "no hud target";
+    if (!probe_cfg_.range)
+        return "no HUD slots to probe";
+    if (!probe_off_.empty())
+        return "hud probes are off until cluster-render restarts: " + probe_off_;
+    if (probes_ >= kHudProbeMaxPerStart)
+        return "hud probes are off until cluster-render restarts: " + std::to_string(kHudProbeMaxPerStart) +
+               " since it started";
+    return probe_mem_.broken();
+}
+
+std::string SlotManager::hud_probe_range_text() const
+{
+    const int i = index("hud");
+    if (i < 0 || !probe_cfg_.range || specs_[i].alt_slot || !hud_probe_off().empty())
+        return "";
+    uint64_t first = 0, last = 0;
+    if (!probe_cfg_.range(probe_on(i) ? probe_.own_slot : specs_[i].slot, &first, &last))
+        return "";
+    return hex(first) + "-" + hex(last);
+}
+
+const SlotInfo *SlotManager::probe_other_row(uint64_t slot) const
+{
+    auto it = slots_.find(slot);
+    if (it == slots_.end())
+        return nullptr;
+    for (const SlotInfo &r : it->second)
+        if (r.content && r.map_status >= 1 && r.map_status <= 3 && holder_of(r.content, r.slot) != Holder::Us)
+            return &r;
+    return nullptr;
+}
+
+int SlotManager::probe_scene_user(int i, uint64_t scene_id) const
+{
+    for (size_t j = 0; j < specs_.size(); j++)
+        if ((int)j != i && specs_[j].scene_id == scene_id &&
+            (t_[j].wanted || t_[j].requested || t_[j].kept || t_[j].loaded))
+            return (int)j;
+    return -1;
+}
+
+std::string SlotManager::probe_rows() const
+{
+    std::string s;
+    for (const auto &kv : slots_) {
+        if (kv.first < probe_.first || kv.first > probe_.last || kv.second.empty())
+            continue;
+        s += (s.empty() ? "" : "; ") + std::string("slot ") + hex(kv.first) + " " + rows_text(kv.first);
+    }
+    return s.empty() ? "no slot of " + hex(probe_.first) + "-" + hex(probe_.last) + " reported" : s;
+}
+
+void SlotManager::probe_clear(int i)
+{
+    Target &t = t_[i];
+    t.verdict = false;
+    t.removed_ms = -1;
+    t.not_ready = 0;
+    t.slot_away = t.lock_away = t.lock_seen = t.lost_parked = false;
+    t.ahead.clear();
+    t.fresh_retry = false;
+    t.unmapped_ms = -1;
+    t.ladder = 0;
+}
+
+bool SlotManager::start_hud_probe(const HudProbeAsk &ask, int64_t now_ms, std::string *why)
+{
+    char b[300];
+    const std::string off = hud_probe_off();
+    if (!off.empty()) {
+        *why = off;
+        return false;
+    }
+    if (probe_running()) {
+        *why = "a probe of " + (probe_.app.empty() ? std::string("?") : probe_.app) + " runs";
+        return false;
+    }
+    if (ask.ms < kHudProbeMinMs || ask.ms > kHudProbeMaxMs) {
+        *why = "ms is a whole number from 1000 to 15000";
+        return false;
+    }
+    if (!port_->available()) {
+        *why = "the display service is not up";
+        return false;
+    }
+    /* A display loss counts as the last probe's for kHudProbeLossMs after
+     * it (probe_loss_until): never two probes in that window. */
+    if (probe_.ended_ms >= 0 && now_ms - probe_.ended_ms < kHudProbeLossMs) {
+        *why = "the last hud probe ended less than " + std::to_string((long long)kHudProbeLossMs) + " ms ago";
+        return false;
+    }
+    if (silent_ms_ >= 0 && now_ms - silent_ms_ < kHudProbeLossMs) {
+        *why = silent_why_ + " less than " + std::to_string((long long)kHudProbeLossMs) + " ms ago";
+        return false;
+    }
+    const int i = index("hud");
+    Target &t = t_[i];
+    TargetSpec &spec = specs_[i];
+    const TargetState st = t.status.state;
+    if (st != TargetState::Shown) {
+        *why = std::string("target hud is not shown (") + target_state_name(st) + ")";
+        return false;
+    }
+    if (t.popup_ms >= 0) {
+        *why = "target hud gives way to a stock pop-up";
+        return false;
+    }
+    if (now_ms - t.since_ms < kHudProbeSettleMs) {
+        *why = "target hud is shown since less than " + std::to_string((long long)kHudProbeSettleMs) + " ms";
+        return false;
+    }
+    if (spec.alt_slot) {
+        *why = "target hud is still finding its slot (hud_slot = auto)";
+        return false;
+    }
+    if (spec.take_over_stock || !spec.follows.empty()) {
+        *why = "target hud takes slots over from the stock HMI";
+        return false;
+    }
+    uint64_t first = 0, last = 0;
+    if (!probe_cfg_.range(spec.slot, &first, &last)) {
+        *why = "target hud's slot " + hex(spec.slot) + " is in no HUD's slots";
+        return false;
+    }
+    const uint64_t S = ask.slot, Z = ask.scene ? ask.scene : spec.scene_id;
+    if (S < first || S > last) {
+        *why = "slot " + hex(S) + " is outside the HUD's slots " + hex(first) + "-" + hex(last);
+        return false;
+    }
+    auto listed = slots_.find(S);
+    if (listed == slots_.end() || listed->second.empty()) {
+        *why = "slot " + hex(S) + " is not in the latest slot table";
+        return false;
+    }
+    if (const SlotInfo *r = probe_other_row(S)) {
+        std::snprintf(b, sizeof b, "slot 0x%llx shows 0x%llx (%s): not probed while it does", (unsigned long long)S,
+                      (unsigned long long)r->content, holder_name(holder_of(r->content, r->slot)));
+        *why = b;
+        return false;
+    }
+    if (std::find(probe_cfg_.allowed.begin(), probe_cfg_.allowed.end(), Z) == probe_cfg_.allowed.end()) {
+        *why = "scene " + hex(Z) + " is not in scene_ids_allowed";
+        return false;
+    }
+    const int user = probe_scene_user(i, Z);
+    if (user >= 0) {
+        *why = "scene " + hex(Z) + " is target " + specs_[user].name + "'s, which is in use";
+        return false;
+    }
+    if (unknown_ids_.count(Z)) {
+        *why = "scene " + hex(Z) + " was refused as unknown by the display (a target fell back from it)";
+        return false;
+    }
+    if (S == spec.slot && Z == spec.scene_id) {
+        *why = "slot " + hex(S) + " and scene " + hex(Z) + " are hud's own";
+        return false;
+    }
+    if (const HudProbeEntry *e = probe_mem_.denied(S, Z)) {
+        *why = "denied: " + e->text() + " (hud-probe.txt)";
+        return false;
+    }
+    if (!probe_mem_.run(S, Z)) {
+        *why = probe_mem_.broken();
+        return false;
+    }
+
+    HudProbe p;
+    p.phase = ProbePhase::Moving;
+    p.seq = ++probe_seq_;
+    p.target = i;
+    p.owner = ask.owner;
+    p.id = ask.id;
+    p.app = ask.app;
+    p.slot = S;
+    p.scene = Z;
+    p.own_slot = spec.slot;
+    p.own_scene = spec.scene_id;
+    p.own_yield = spec.yield_slots;
+    p.first = first;
+    p.last = last;
+    p.ms = ask.ms;
+    p.start_ms = now_ms;
+    p.end_at_ms = now_ms + ask.ms;
+    probe_ = p;
+    probes_++;
+    log_info("hud probe %llu: client %llu (%s): slot 0x%llx scene 0x%llx for %lld ms, from slot 0x%llx scene 0x%llx; %s",
+             (unsigned long long)p.seq, (unsigned long long)p.owner, p.app.empty() ? "?" : p.app.c_str(),
+             (unsigned long long)S, (unsigned long long)Z, (long long)ask.ms, (unsigned long long)p.own_slot,
+             (unsigned long long)p.own_scene, probe_rows().c_str());
+    /* Out of its own slot at once: no linger, no fade (the compositor sees
+     * it not on screen). The scene goes when its id changes. */
+    quiet_ = true;
+    take_down(i, now_ms);
+    if (Z != p.own_scene)
+        drop_scene(i);
+    spec.slot = S;
+    spec.scene_id = Z;
+    spec.yield_slots.clear();
+    for (uint64_t y : p.own_yield)
+        if (y != S)
+            spec.yield_slots.push_back(y);
+    probe_clear(i);
+    set(i, TargetState::Waiting, Holder::None, "probe: waiting for slot " + hex(S), now_ms, -1);
+    quiet_ = false;
+    probe_.release_seq = slots_seq_;
+    probe_.poll_ms = now_ms + kHudProbePollMs;
+    status_gen_++;
+    port_->refresh_slots();
+    probe_event("moving", now_ms);
+    return true;
+}
+
+void SlotManager::end_hud_probe(const std::string &why, int64_t now_ms, uint64_t owner, int64_t id)
+{
+    if (!probe_running() || (owner && owner != probe_.owner) || (id >= 0 && (uint64_t)id != probe_.id))
+        return;
+    probe_end(probe_.shown_at_ms >= 0 ? "cut_short" : "not_shown", why, now_ms);
+}
+
+bool SlotManager::probe_tick(int i, bool up, int64_t now_ms)
+{
+    HudProbe &p = probe_;
+    Target &t = t_[i];
+    const TargetSpec &spec = specs_[i];
+    const TargetState s = t.status.state;
+    char b[300];
+    if (p.phase == ProbePhase::Returning) {
+        if (s == TargetState::Shown && spec.slot == p.own_slot) {
+            log_info("hud probe %llu: back in slot 0x%llx after %lld ms", (unsigned long long)p.seq,
+                     (unsigned long long)p.own_slot, (long long)(now_ms - p.ended_ms));
+            probe_event("back", now_ms);
+            p.phase = ProbePhase::None;
+            status_gen_++;
+        } else if (!t.wanted && (s == TargetState::Idle || s == TargetState::Unavailable)) {
+            log_info("hud probe %llu: not back in slot 0x%llx: no layer wants target hud", (unsigned long long)p.seq,
+                     (unsigned long long)p.own_slot);
+            p.phase = ProbePhase::None;
+            status_gen_++;
+        }
+        return false;
+    }
+    if (!up) {
+        probe_display_gone(now_ms);
+        return false;
+    }
+    /* The probe always gives way: no contend, no yield 0. */
+    t.contend = false;
+    t.yield = true;
+    const bool shown = p.shown_at_ms >= 0;
+    const char *cut = shown ? "cut_short" : "not_shown";
+    if (p.phase == ProbePhase::Shown && s == TargetState::Shown) {
+        p.shown_ms = now_ms - p.shown_at_ms;
+        if (t.status.rendering != Rendering::None)
+            p.rendering = t.status.rendering;
+        p.verified = p.verified || t.status.rendering == Rendering::Verified;
+    }
+    if (!t.wanted) {
+        probe_end(cut, "no layer wants target hud any more", now_ms);
+        return false;
+    }
+    if (now_ms >= p.end_at_ms) {
+        std::snprintf(b, sizeof b, "its %lld ms are over", (long long)p.ms);
+        probe_end(p.phase == ProbePhase::Shown && s == TargetState::Shown ? "shown" : cut, b, now_ms);
+        return false;
+    }
+    const int user = probe_scene_user(i, p.scene);
+    if (user >= 0) {
+        probe_end(cut, "scene " + hex(p.scene) + " is wanted by target " + specs_[user].name, now_ms);
+        return false;
+    }
+    /* Content not ours in S, while it moves (from a report since hud's
+     * release: an older one may still list hud's own row there) or is
+     * shown; while it is asked for, the display's answer says it
+     * (parked, refused). */
+    auto seq = slot_seq_.find(p.slot);
+    const bool fresh = seq != slot_seq_.end() && seq->second > p.release_seq;
+    if ((p.phase == ProbePhase::Moving && fresh) || p.phase == ProbePhase::Shown)
+        if (const SlotInfo *r = probe_other_row(p.slot)) {
+            std::snprintf(b, sizeof b, "slot 0x%llx shows 0x%llx (%s)", (unsigned long long)p.slot,
+                          (unsigned long long)r->content, holder_name(holder_of(r->content, r->slot)));
+            probe_end(cut, b, now_ms);
+            return false;
+        }
+    switch (p.phase) {
+    case ProbePhase::Moving: {
+        if (popup_blocks(i, now_ms)) {
+            probe_end("not_shown", "target hud gives way to a stock pop-up", now_ms);
+            return false;
+        }
+        const int st = slot_status(p.slot);
+        /* hud's own release settled too (its scene id may differ from Z) */
+        TargetSpec own = spec;
+        own.slot = p.own_slot;
+        own.scene_id = p.own_scene;
+        auto rel = released_.find(p.own_scene);
+        const bool own_settled = rel == released_.end() || now_ms - rel->second >= kConfirmMs ||
+                                 (port_->confirmed(own) && !subscribed(p.own_scene));
+        if (fresh && (st == 1 || st == 2) && own_settled && settled(i, now_ms)) {
+            p.phase = ProbePhase::Asking;
+            p.asking_ms = now_ms;
+            log_info("hud probe %llu: slot 0x%llx reported status %d after %lld ms: asking", (unsigned long long)p.seq,
+                     (unsigned long long)p.slot, st, (long long)(now_ms - p.start_ms));
+            quiet_ = true;
+            set(i, TargetState::Idle, Holder::None, "", now_ms);
+            quiet_ = false;
+            status_gen_++;
+            probe_event("asking", now_ms);
+            return false;   /* the usual Idle path asks for it */
+        }
+        if (now_ms - p.start_ms >= kHudProbeEnableMs) {
+            if (fresh)
+                std::snprintf(b, sizeof b, "slot 0x%llx not enabled within %lld ms (status %d)", (unsigned long long)p.slot,
+                              (long long)kHudProbeEnableMs, st);
+            else
+                std::snprintf(b, sizeof b, "slot 0x%llx not enabled within %lld ms (no slot table since the release)",
+                              (unsigned long long)p.slot, (long long)kHudProbeEnableMs);
+            probe_end("not_shown", b, now_ms);
+            return false;
+        }
+        if (now_ms >= p.poll_ms) {
+            port_->refresh_slots();
+            p.poll_ms = now_ms + kHudProbePollMs;
+        }
+        return true;
+    }
+    case ProbePhase::Asking:
+        if (s == TargetState::Acquiring) {
+            if (p.request_ms >= 0 && now_ms - p.request_ms >= kStartTimeoutMs) {
+                std::snprintf(b, sizeof b, "not shown %lld ms after the request", (long long)kStartTimeoutMs);
+                probe_end("not_shown", b, now_ms);
+            }
+            return false;
+        }
+        if (s == TargetState::Idle && p.request_ms < 0) {
+            if (now_ms - p.asking_ms >= kHudProbeEnableMs) {
+                std::snprintf(b, sizeof b, "not asked for within %lld ms", (long long)kHudProbeEnableMs);
+                probe_end("not_shown", b, now_ms);
+            }
+            return false;
+        }
+        if (s == TargetState::Shown)
+            return false;
+        break;
+    case ProbePhase::Shown:
+        if (s == TargetState::Shown) {
+            if (slot_status(p.slot) == 0) {
+                probe_end("cut_short", "slot " + hex(p.slot) + " reported disabled", now_ms);
+                return false;
+            }
+            return false;
+        }
+        break;
+    default:
+        return false;
+    }
+    /* Asked for or shown, and then anything but Acquiring or Shown: the
+     * probe ends with the state's reason (refused, parked, no answer,
+     * slot locked, given way, not rendered). */
+    std::string why = t.status.reason;
+    if (why == kPopupReason)
+        why = "target hud gives way to a stock pop-up";
+    else if (why.empty())
+        why = s == TargetState::Idle ? std::string("released") : std::string(target_state_name(s));
+    probe_end(cut, why, now_ms);
+    return false;
+}
+
+void SlotManager::probe_end(const char *result, const std::string &why, int64_t now_ms)
+{
+    HudProbe &p = probe_;
+    const int i = p.target;
+    Target &t = t_[i];
+    TargetSpec &spec = specs_[i];
+    if (p.phase == ProbePhase::Shown && t.status.state == TargetState::Shown) {
+        p.shown_ms = now_ms - p.shown_at_ms;
+        p.verified = p.verified || t.status.rendering == Rendering::Verified;
+        if (t.status.rendering != Rendering::None)
+            p.rendering = t.status.rendering;
+    }
+    /* A loss in S whose line waited for the table's verdict: logged now. */
+    if (t.verdict && t.incident_ms >= 0 && !t.incident_logged)
+        log_incident(i, t.status.state, t.status.holder, t.status.reason);
+    quiet_ = true;
+    if (t.requested || t.kept || t.loaded)
+        take_down(i, now_ms);
+    if (spec.scene_id != p.own_scene)
+        drop_scene(i);
+    spec.slot = p.own_slot;
+    spec.scene_id = p.own_scene;
+    spec.yield_slots = p.own_yield;
+    probe_clear(i);
+    t.status.rendering = Rendering::None;
+    set(i, TargetState::Idle, Holder::None, "", now_ms);
+    quiet_ = false;
+    std::vector<HudProbeEntry> deny;
+    if (p.refused) {
+        HudProbeEntry e;
+        e.slot = p.refusal == Refusal::NoSlot ? p.slot : 0;
+        e.scene = p.refusal == Refusal::UnknownContent ? p.scene : 0;
+        e.why = std::string(p.refusal == Refusal::NoSlot ? "the display does not know slot " + hex(p.slot)
+                                                          : "the display does not know scene " + hex(p.scene)) +
+                ": " + p.refusal_why;
+        deny.push_back(e);
+        log_warn("hud probe %llu: denied from now on: %s", (unsigned long long)p.seq, e.text().c_str());
+        p.refused = false;   /* remembered once (probe_display_gone after the end) */
+    }
+    probe_mem_.finish(deny);
+    p.phase = ProbePhase::Returning;
+    p.result = result;
+    p.reason = why;
+    p.ended_ms = now_ms;
+    status_gen_++;
+    port_->refresh_slots();
+    log_info("hud probe %llu: ended (%s): %s; shown %lld ms; back to slot 0x%llx scene 0x%llx; %s",
+             (unsigned long long)p.seq, result, why.c_str(), (long long)p.shown_ms, (unsigned long long)p.own_slot,
+             (unsigned long long)p.own_scene, probe_rows().c_str());
+    probe_event("ended", now_ms);
+}
+
+int64_t SlotManager::probe_loss_until() const
+{
+    const HudProbe &p = probe_;
+    if (!p.seq || p.gone || p.request_ms < 0)
+        return -1;
+    return std::max(p.request_ms, std::max(p.ended_ms, p.silent_ms)) + kHudProbeLossMs;
+}
+
+void SlotManager::probe_display_gone(int64_t now_ms)
+{
+    HudProbe &p = probe_;
+    const bool running = probe_running();
+    if (!p.seq || p.gone || (!running && now_ms > probe_loss_until()))
+        return;
+    char b[300];
+    int n = 0;
+    if (p.request_ms >= 0)
+        n = std::snprintf(b, sizeof b, "display service gone %lld ms after asking for slot 0x%llx scene 0x%llx",
+                          (long long)(now_ms - p.request_ms), (unsigned long long)p.slot, (unsigned long long)p.scene);
+    else
+        n = std::snprintf(b, sizeof b,
+                          "display service gone %lld ms after the probe began, before asking for slot 0x%llx scene 0x%llx",
+                          (long long)(now_ms - p.start_ms), (unsigned long long)p.slot, (unsigned long long)p.scene);
+    if (!running && n > 0 && n < (int)sizeof b)
+        n += std::snprintf(b + n, sizeof b - n, ", %lld ms after it ended", (long long)(now_ms - p.ended_ms));
+    if (p.silent_ms >= 0 && n > 0 && n < (int)sizeof b)
+        std::snprintf(b + n, sizeof b - n, ", %lld ms after the heartbeat replies stopped",
+                      (long long)(now_ms - p.silent_ms));
+    log_warn("INCIDENT hud probe %llu: %s; denied; hud probes off until cluster-render restarts",
+             (unsigned long long)p.seq, b);
+    probe_off_ = "hud probe " + std::to_string((unsigned long long)p.seq) + ": " + b;
+    std::vector<HudProbeEntry> deny;
+    HudProbeEntry e;
+    e.slot = p.slot;
+    e.scene = p.scene;
+    e.why = b;
+    deny.push_back(e);
+    if (p.refused) {
+        HudProbeEntry r;
+        r.slot = p.refusal == Refusal::NoSlot ? p.slot : 0;
+        r.scene = p.refusal == Refusal::UnknownContent ? p.scene : 0;
+        r.why = "refused: " + p.refusal_why;
+        deny.push_back(r);
+        p.refused = false;
+    }
+    for (const HudProbeEntry &d : deny)
+        log_warn("hud probe %llu: denied from now on: %s", (unsigned long long)p.seq, d.text().c_str());
+    if (running) {
+        /* Nothing to send: the display is gone, with every mapping. */
+        const int i = p.target;
+        Target &t = t_[i];
+        TargetSpec &spec = specs_[i];
+        if (p.phase == ProbePhase::Shown && t.status.state == TargetState::Shown)
+            p.shown_ms = now_ms - p.shown_at_ms;
+        if (spec.scene_id != p.own_scene)
+            drop_scene(i);
+        spec.slot = p.own_slot;
+        spec.scene_id = p.own_scene;
+        spec.yield_slots = p.own_yield;
+        probe_clear(i);
+        p.phase = ProbePhase::Returning;
+        p.result = "display_gone";
+        p.reason = b;
+        p.ended_ms = now_ms;
+        log_info("hud probe %llu: ended (display_gone): %s; shown %lld ms; back to slot 0x%llx scene 0x%llx",
+                 (unsigned long long)p.seq, b, (long long)p.shown_ms, (unsigned long long)p.own_slot,
+                 (unsigned long long)p.own_scene);
+        probe_event("ended", now_ms);
+    } else {
+        /* It had ended (its own ended step told): the owner is told again,
+         * display_gone, so an app stops its run (PROTOCOL.md). */
+        log_info("hud probe %llu: ended (display_gone): %s; it had ended (%s): %s", (unsigned long long)p.seq, b,
+                 p.result.c_str(), p.reason.c_str());
+        p.result = "display_gone";
+        p.reason = b;
+        probe_event("ended", now_ms);
+    }
+    probe_mem_.finish(deny);
+    p.gone = true;   /* one loss, counted once */
+    status_gen_++;
+}
+
+void SlotManager::probe_event(const char *state, int64_t now_ms)
+{
+    const HudProbe &p = probe_;
+    HudProbeEvent e;
+    e.owner = p.owner;
+    e.id = p.id;
+    e.seq = p.seq;
+    e.slot = p.slot;
+    e.scene = p.scene;
+    e.from = p.own_slot;
+    e.state = state;
+    e.left_ms = probe_running() ? std::max<int64_t>(0, p.end_at_ms - now_ms) : 0;
+    const std::string st = state;
+    if (st == "shown")
+        e.rendering = p.rendering;
+    if (st == "ended") {
+        e.rendering = p.verified ? Rendering::Verified : p.rendering;
+        e.result = p.result;
+        e.reason = p.reason;
+        e.shown_ms = p.shown_ms;
+    }
+    e.rows = probe_rows();
+    if (probe_events_.size() < 64)
+        probe_events_.push_back(e);
+}
+
+std::vector<HudProbeEvent> SlotManager::take_hud_probe_events()
+{
+    std::vector<HudProbeEvent> out;
+    out.swap(probe_events_);
+    return out;
+}
+
+std::string SlotManager::hud_probe_note(int target, int64_t now_ms, bool live) const
+{
+    if (!probe_on(target))
+        return "";
+    char b[96];
+    if (live)
+        std::snprintf(b, sizeof b, " (probe %llu: own slot 0x%llx, ends in %.1f s)", (unsigned long long)probe_.seq,
+                      (unsigned long long)probe_.own_slot, std::max<int64_t>(0, probe_.end_at_ms - now_ms) / 1000.0);
+    else
+        std::snprintf(b, sizeof b, " (probe %llu: own slot 0x%llx)", (unsigned long long)probe_.seq,
+                      (unsigned long long)probe_.own_slot);
+    return b;
+}
+
+std::string SlotManager::hud_probe_text(int64_t now_ms, bool live) const
+{
+    std::string s;
+    if (!probe_cfg_.idrive7 || index("hud") < 0)
+        return s;
+    const std::string off = hud_probe_off();
+    const std::string range = hud_probe_range_text();
+    if (!off.empty())
+        s += "hud probe: off: " + off + "\n";
+    else if (!range.empty())
+        s += "hud probe: on, slots " + range + "\n";   /* the hello's hud_probe_range, live */
+    const HudProbe &p = probe_;
+    char b[512];
+    if (probe_running()) {
+        char left[40] = "";
+        if (live)
+            std::snprintf(left, sizeof left, ", ends in %.1f s", std::max<int64_t>(0, p.end_at_ms - now_ms) / 1000.0);
+        std::snprintf(b, sizeof b, "hud probe %llu: slot 0x%llx scene 0x%llx for client %llu (%s), %s%s\n",
+                      (unsigned long long)p.seq, (unsigned long long)p.slot, (unsigned long long)p.scene,
+                      (unsigned long long)p.owner, p.app.empty() ? "?" : p.app.c_str(), phase_name((int)p.phase), left);
+        s += b;
+    } else if (p.seq) {
+        std::snprintf(b, sizeof b, "hud probe %llu: ended (%s): %.200s; shown %lld ms in slot 0x%llx scene 0x%llx%s\n",
+                      (unsigned long long)p.seq, p.result.c_str(), p.reason.c_str(), (long long)p.shown_ms,
+                      (unsigned long long)p.slot, (unsigned long long)p.scene,
+                      p.phase == ProbePhase::Returning ? "; returning" : "");
+        s += b;
+    }
+    for (const HudProbeEntry &e : probe_mem_.entries())
+        if (!e.run)
+            s += "hud probe denied: " + e.text() + "\n";
+    return s;
 }
 
 }  // namespace crs

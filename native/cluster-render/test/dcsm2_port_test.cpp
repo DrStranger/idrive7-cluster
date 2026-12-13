@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* Host test for the iDrive 7 port (dcsm2_port.h) under the slot manager:
  * fetch, then map once FETCHED, shown at MAPPED_FOREGROUND or BACKGROUND;
  * release unmaps only what a map went out for; replies are matched to the
@@ -28,7 +29,10 @@
  * loaded fetch the KOMBI removes is released and fetched again on the
  * ladder; with no preload layer, the usual unmap and unfetch. Another
  * content unmapped after its failed fetch in the shown map's slot: the map
- * unmapped with no unfetch and mapped again with no fetch.
+ * unmapped with no unfetch and mapped again with no fetch. A HUD probe:
+ * hud's scene unmapped and unfetched in 0x373, then, once the REMOVED
+ * confirmed that and a table has 0x352 enabled, fetched again and mapped
+ * naming 0x352; at its end the same back into 0x373.
  *
  * The field-log diagnostics: an undecoded notification is logged with its
  * start in hex at most every 10 s per event id, with the number not logged
@@ -37,6 +41,7 @@
  * last slot table, or that none came; the status text carries the counts,
  * the availability and the subscription; slot rows are logged for every
  * slot, used by a target or not, when new or changed. */
+#include <cerrno>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -881,6 +886,111 @@ static void hidden_slot()
     ok("and shown", r.m.status(0).state == TargetState::Shown);
 }
 
+/* Every call but the table's polls. */
+static bool calls_but_polls_are(const std::string &want)
+{
+    std::vector<std::string> kept;
+    for (auto &c : calls)
+        if (c != "slots?")
+            kept.push_back(c);
+    calls = kept;
+    return calls_are(want);
+}
+
+static void hud_probe_port()
+{
+    Wire wire;
+    Scenes0 scenes;
+    Dcsm2Port port{&wire};
+    SlotManager m{&port, &scenes};
+    TargetSpec h;
+    h.name = "hud"; h.slot = 0x373; h.scene_id = kPanel; h.width = 480; h.height = 240; h.linger_ms = 3000;
+    h.yield_slots = {0x371, 0x372};
+    m.add(h);
+    port.set_manager(&m);
+    m.hud_probe_memory().files.read = [](const std::string &, std::string *, int *e) {
+        *e = ENOENT;
+        return false;
+    };
+    m.hud_probe_memory().files.write = [](const std::string &, const std::string &, int *) { return true; };
+    HudProbeConfig cfg;
+    cfg.idrive7 = cfg.enabled = true;
+    cfg.allowed = {kPanel};
+    cfg.memory_path = "/state/hud-probe.txt";
+    cfg.range = [](uint64_t own, uint64_t *first, uint64_t *last) {
+        *first = 0x350;
+        *last = 0x37f;
+        return own >= 0x350 && own <= 0x37f;
+    };
+    m.set_hud_probe(cfg);
+    int64_t now = 10000;
+    port.on_availability(true, now);
+    now += SlotManager::kBootHoldMs;
+    const auto table = [&](uint32_t s352, uint32_t s373, uint64_t ours, uint32_t map) {
+        SlotInfo a, b;
+        a.slot = 0x352;
+        a.status = s352;
+        b.slot = 0x373;
+        b.status = s373;
+        (ours == 0x352 ? a : b).content = ours ? kPanel : 0;
+        (ours == 0x352 ? a : b).map_status = ours ? map : 0;
+        port.on_slots({a, b}, now);
+    };
+    const auto run = [&](int64_t ms) {
+        for (int64_t t = 0; t < ms; t += 10) {
+            m.want(0, true, false);
+            m.tick(now += 10);
+        }
+    };
+    /* shown in 0x373 */
+    run(10);
+    port.on_reply(dcsm::kReqFetchContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_fetch_status(kPanel, dcsm::E_FETCH_STATUS_FETCHED, now);
+    port.on_reply(dcsm::kReqMapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_map_status(kPanel, 0, dcsm::E_MAP_STATUS_MAPPED_FOREGROUND, now);
+    table(0, 2, 0x373, 1);
+    run(3500);
+    ok("probe port: hud shown in 0x373", m.status(0).state == TargetState::Shown &&
+                                             calls_but_polls_are("fetch 0x1000400; map 0x1000400 class 0 slot 0x373"));
+    HudProbeAsk ask;
+    ask.owner = 1;
+    ask.slot = 0x352;
+    ask.ms = 12000;
+    std::string why;
+    ok("probe port: taken", m.start_hud_probe(ask, now, &why));
+    ok("probe port: unmapped and unfetched in 0x373 at once, the table asked for",
+       calls_are("unmap 0x1000400; unfetch 0x1000400; slots?"));
+    table(1, 1, 0, 0);
+    run(300);
+    ok("probe port: 0x352 reported enabled, the release not confirmed: nothing asked for", calls_but_polls_are(""));
+    port.on_reply(dcsm::kReqUnmapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_reply(dcsm::kReqUnfetchContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_map_status(kPanel, 1, 0, now);
+    port.on_fetch_status(kPanel, dcsm::E_FETCH_STATUS_REMOVED, now);
+    run(10);
+    ok("probe port: after the REMOVED, the same scene fetched again", calls_but_polls_are("fetch 0x1000400"));
+    port.on_reply(dcsm::kReqFetchContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_fetch_status(kPanel, dcsm::E_FETCH_STATUS_FETCHED, now);
+    ok("probe port: mapped naming 0x352", calls_but_polls_are("map 0x1000400 class 0 slot 0x352"));
+    port.on_reply(dcsm::kReqMapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_map_status(kPanel, 0, dcsm::E_MAP_STATUS_MAPPED_FOREGROUND, now);
+    table(1, 1, 0x352, 1);
+    run(10);
+    ok("probe port: shown in 0x352", m.status(0).state == TargetState::Shown && m.targets()[0].slot == 0x352);
+    run(12000);
+    ok("probe port: at its end unmapped and unfetched in 0x352", calls_but_polls_are("unmap 0x1000400; unfetch 0x1000400"));
+    port.on_reply(dcsm::kReqUnmapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_reply(dcsm::kReqUnfetchContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_map_status(kPanel, 1, 0, now);
+    port.on_fetch_status(kPanel, dcsm::E_FETCH_STATUS_REMOVED, now);
+    table(1, 1, 0, 0);
+    run(1100);
+    port.on_reply(dcsm::kReqFetchContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK", now);
+    port.on_fetch_status(kPanel, dcsm::E_FETCH_STATUS_FETCHED, now);
+    ok("probe port: then fetched again and mapped naming 0x373",
+       calls_but_polls_are("fetch 0x1000400; map 0x1000400 class 0 slot 0x373") && m.targets()[0].slot == 0x373);
+}
+
 int main()
 {
     basics();
@@ -894,6 +1004,7 @@ int main()
     stalled_fetch();
     preload();
     hidden_slot();
+    hud_probe_port();
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

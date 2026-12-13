@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 #include "holds.h"
 
 #include <algorithm>
@@ -148,6 +149,19 @@ bool hud_rules(TargetSpec *t, std::string *why)
     }
     t->share = true;
     return true;
+}
+
+bool hud_probe_range(uint64_t hud_slot, uint64_t *first, uint64_t *last)
+{
+    /* HUD_Mid1.5 (0x35x-0x37x) and HUD_High3 (0x30x-0x33x), holds.h */
+    static const uint64_t kRanges[][2] = {{0x350, 0x37f}, {0x300, 0x33f}};
+    for (const auto &r : kRanges)
+        if (hud_slot >= r[0] && hud_slot <= r[1]) {
+            *first = r[0];
+            *last = r[1];
+            return true;
+        }
+    return false;
 }
 
 bool fallback_rules(TargetSpec *t, const std::string &fallback, const std::vector<uint64_t> &allowed,

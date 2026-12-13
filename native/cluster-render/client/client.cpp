@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 #include "cluster_render/client.h"
 
 #include <algorithm>
@@ -174,6 +175,24 @@ void Client::disconnect(int64_t now_ms)
     for (auto &kv : layers_)
         kv.second.sent = false;
     repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
+    hud_probe_ = false;
+    hud_probe_range.clear();
+    /* A probe running on the connection, or asked for and not answered:
+     * the service ends it as the connection goes; told here, it is not
+     * sent again. */
+    const HudProbeStep &gone = !probe_.state.empty() && probe_.state != "ended" ? probe_ : probe_ask_;
+    if (!gone.state.empty()) {
+        HudProbeStep s = gone;
+        s.state = "ended";
+        s.left_ms = 0;
+        s.result = "cut_short";
+        s.reason = "disconnected";
+        s.local = true;
+        probe_ = probe_ask_ = HudProbeStep();
+        if (on_hud_probe)
+            on_hud_probe(s);
+    }
+    probe_ = probe_ask_ = HudProbeStep();
     shm_.clear();
     shm_due_.clear();
     if (cur_fd_ >= 0)
@@ -286,6 +305,8 @@ void Client::read_events()
             scene_anim_ = j["scene_anim"] == "1";
             text_ = j["text"] == "1";
             over_order_ = j["over_order"] == "1";
+            hud_probe_ = j["hud_probe"] == "1";
+            hud_probe_range = j["hud_probe_range"];
             ready_ = true;
             backoff_ = 0;
             /* after the layers, which went at connect */
@@ -312,6 +333,10 @@ void Client::read_events()
                 on_target(j["target"], j["state"], j["holder"], j["reason"]);
         } else if (ev == "error") {
             const uint32_t ref = (uint32_t)std::strtoul(j["ref"].c_str(), nullptr, 10);
+            /* a probe refused at the start: that ask is answered; a probe
+             * already running (another ask refused while it runs) stays */
+            if (j["op"] == "hud_probe")
+                probe_ask_ = HudProbeStep();
             /* A layer the service refused or lost: its next frame goes whole,
              * which the service answers at most once. */
             auto l = layers_.find(ref);
@@ -342,6 +367,26 @@ void Client::read_events()
             fps_cap_app = fps_cap ? j["app"] : std::string();
             if (on_fps_cap)
                 on_fps_cap(fps_cap, fps_cap_app);
+        } else if (ev == "hud_probe") {
+            HudProbeStep s;
+            s.id = (uint32_t)std::strtoul(j["id"].c_str(), nullptr, 10);
+            s.slot = std::strtoull(j["slot"].c_str(), nullptr, 10);
+            s.scene = std::strtoull(j["scene"].c_str(), nullptr, 10);
+            s.from = std::strtoull(j["from"].c_str(), nullptr, 10);
+            s.state = j["state"];
+            s.left_ms = std::strtoll(j["left_ms"].c_str(), nullptr, 10);
+            s.rendering = j["rendering"];
+            s.result = j["result"];
+            s.reason = j["reason"];
+            s.shown_ms = std::strtoll(j["shown_ms"].c_str(), nullptr, 10);
+            s.rows = j["rows"];
+            /* a probe taken starts with moving; followed until its back,
+             * or an end with no back to come */
+            if (s.state == "moving")
+                probe_ask_ = HudProbeStep();
+            probe_ = s.state == "back" ? HudProbeStep() : s;
+            if (on_hud_probe)
+                on_hud_probe(s);
         } else if (ev == "status" && on_status) {
             on_status(j["text"]);
         } else if (ev == "hosting") {
@@ -1381,6 +1426,38 @@ bool Client::link(uint32_t ref, const std::string &uniform, uint32_t value, uint
     queue_for(ref, m);
     send_now();
     return true;
+}
+
+bool Client::hud_probe(const HudProbeOptions &o)
+{
+    if (fd_ < 0 || !ready_ || !hud_probe_)
+        return false;
+    std::vector<std::pair<std::string, std::string>> kv = {{"op", json_quote("hud_probe")},
+                                                           {"slot", std::to_string((unsigned long long)o.slot)},
+                                                           {"ms", std::to_string(o.ms)},
+                                                           {"id", std::to_string(o.id)},
+                                                           {"parked", o.parked ? "1" : "0"}};
+    if (o.scene)
+        kv.push_back({"scene", std::to_string((unsigned long long)o.scene)});
+    queue(json_object(kv));
+    probe_ask_ = HudProbeStep();
+    probe_ask_.id = o.id;
+    probe_ask_.slot = o.slot;
+    probe_ask_.scene = o.scene;
+    probe_ask_.state = "asked";
+    write_out();
+    return true;
+}
+
+void Client::hud_probe_end(int64_t id)
+{
+    if (fd_ < 0 || !ready_ || !hud_probe_)
+        return;
+    std::vector<std::pair<std::string, std::string>> kv = {{"op", json_quote("hud_probe_end")}};
+    if (id >= 0)
+        kv.push_back({"id", std::to_string((long long)id)});
+    queue(json_object(kv));
+    write_out();
 }
 
 void Client::request_status()

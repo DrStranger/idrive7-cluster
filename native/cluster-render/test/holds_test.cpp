@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* Host test for the guide hold's settings (holds.h): on as shipped
  * (cluster-render.conf), its slot from the slot table (guide_slots = auto)
  * and its scene id in the shipped scene_ids_allowed, and with 1, off with
@@ -15,7 +16,9 @@
  * slot. The panel: its fallback scene id another allowed id, none when empty or its own id,
  * anything else refused. The HUD: 0x323 or 0x373 with its scene, no take-over; hud_slot = auto
  * as shipped, 0x323 with the F Series HUD's 0x373 its alternate at 480x240 with 0x371,0x372;
- * with a size or yield slots of the owner's, 0x323 and no alternate. */
+ * with a size or yield slots of the owner's, 0x323 and no alternate. The
+ * HUD probe's slots by hud's own: 0x350-0x37f from 0x373 or 0x371,
+ * 0x300-0x33f from 0x323, none from the map's 0x100 or 0x34f. */
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -268,6 +271,16 @@ int main()
     ok("no map to follow: refused",
        !load_holds(HoldSettings{"1", "0x105", "0x010004f1", "0", "0x01000310"}, kAllowed, &none, &err) &&
                                        err.find("no map target") != std::string::npos);
+
+    uint64_t first = 0, last = 0;
+    ok("hud probe: from 0x373 (the F Series HUD), HUD_Mid1.5's 0x350-0x37f",
+       hud_probe_range(0x373, &first, &last) && first == 0x350 && last == 0x37f);
+    ok("hud probe: from 0x371 too", hud_probe_range(0x371, &first, &last) && first == 0x350 && last == 0x37f);
+    ok("hud probe: from 0x323 (the standard HUD), HUD_High3's 0x300-0x33f",
+       hud_probe_range(0x323, &first, &last) && first == 0x300 && last == 0x33f);
+    first = last = 7;
+    ok("hud probe: from the map's 0x100, or 0x34f, none, nothing set",
+       !hud_probe_range(0x100, &first, &last) && !hud_probe_range(0x34f, &first, &last) && first == 7 && last == 7);
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

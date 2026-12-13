@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 #include "settings.h"
 
 #include <cerrno>
@@ -201,6 +202,12 @@ void define_keys(cld::Config *cfg)
     cfg->define("map_scene_files", "0");
     cfg->define("panel_scene_files", "0");
     cfg->define("hud_scene_files", "0");
+    /* an app may probe the HUD's slots on a parked car (iDrive 7). On in
+     * this fork (DrStranger, 2026-12-13): its owners install it from the
+     * Store and cannot edit the local conf; hud_probe = 0 turns it off. A
+     * probe may restart the cluster and the HUD, which the probe memory and
+     * the limits below keep to one try per pair. */
+    cfg->define("hud_probe", "1");
     cfg->define("dcsm_hmi_client_handle", "1");
     cfg->define("guide_hold", "1");
     cfg->define("guide_slots", "auto");
@@ -283,17 +290,32 @@ void define_keys(cld::Config *cfg)
     cfg->set_pair("hud_slot=auto", &err);
 }
 
+std::vector<uint64_t> scene_ids_allowed(const cld::Config &cfg, int generation)
+{
+    std::vector<uint64_t> allowed;
+    std::stringstream ss(cfg.str(generation == 8 ? "id8_scene_ids_allowed" : "scene_ids_allowed"));
+    std::string id;
+    while (std::getline(ss, id, ','))
+        allowed.push_back(std::strtoull(id.c_str(), nullptr, 0));
+    return allowed;
+}
+
+bool hud_probe_on(const cld::Config &cfg, std::string *warn)
+{
+    warn->clear();
+    const std::string v = cfg.str("hud_probe");
+    if (v == "1")
+        return true;
+    if (v != "0")
+        *warn = "hud_probe must be 0 or 1, not \"" + v + "\": taken as 0, no HUD probe";
+    return false;
+}
+
 bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec> *out, std::string *err)
 {
     const std::string g = generation == 8 ? "id8_" : "";
     const std::string slot = generation == 8 ? "category" : "slot";
-    std::vector<uint64_t> allowed;
-    {
-        std::stringstream ss(cfg.str((g + "scene_ids_allowed").c_str()));
-        std::string id;
-        while (std::getline(ss, id, ','))
-            allowed.push_back(std::strtoull(id.c_str(), nullptr, 0));
-    }
+    const std::vector<uint64_t> allowed = scene_ids_allowed(cfg, generation);
     std::stringstream ss(cfg.str((g + "targets").c_str()));
     std::string name;
     while (std::getline(ss, name, ',')) {

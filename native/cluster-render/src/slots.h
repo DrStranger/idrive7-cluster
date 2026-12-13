@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* Slot arbitration: when each display target's scene is published and shown
  * in its slot, for every client of the service at once (README.md
  * "Arbitration").
@@ -300,6 +301,43 @@
  *   accepted but never completed ..." (a failed one: "... stalled: fetch failed ..."); a reconnect:
  *   "INCIDENT target <name> reconnecting the RAMSES framework: <why>". The wording stays: log
  *   exports grep for it.
+ * - HUD probe (README.md "Probing the HUD's slots", iDrive 7 only): a
+ *   client with a visible layer on the hud target, the car parked, has hud
+ *   shown for at most kHudProbeMaxMs in another slot S of the car's HUD
+ *   (hud_probe_range), or with another allowed scene id Z, and back in its
+ *   own by itself. Only while hud is Shown in its own slot since
+ *   kHudProbeSettleMs, not giving way to a pop-up, its slot decided
+ *   (alt_slot 0), S listed in the latest table showing no content not
+ *   ours, Z allowed and no other target's in use, the pair not denied
+ *   (hud_probe.h), one probe at a time, kHudProbeLossMs at least after
+ *   the last one ended and after the heartbeat replies last stopped, at
+ *   most kHudProbeMaxPerStart since the service started. The probe changes only the
+ *   target's slot, scene id and yield slots (its own minus S), as
+ *   move_hold and fall_back do, and restores them: no client is closed,
+ *   no on_retarget. Moving: taken out of its own slot at once (no linger,
+ *   its scene unpublished when Z differs), and S asked for only once a
+ *   report newer than that release has S at status 1 or 2 with nothing
+ *   else mapped, within kHudProbeEnableMs; Asking: one request, by the
+ *   usual Idle path, never reminded (Port::remind); any state then but
+ *   Acquiring and Shown (refused, parked, no answer, locked, yielded, not
+ *   rendered) ends it; Shown:
+ *   until its time is over. A pop-up in its own yield slots, content not
+ *   ours mapped in S, S reported disabled, no layer wanting hud, another
+ *   target wanting Z, the owner ending it or going, the heartbeat replies
+ *   stopping, the service stopping end it at once; the probe always gives
+ *   way (contend and yield 0 count for nothing), takes nothing over, keeps
+ *   nothing through a lock. The end releases S, restores the spec and asks
+ *   for the own slot by the usual path. Its own releases are no loss (no
+ *   INCIDENT line); a loss in S is one. While it returns, its own row
+ *   left in S is no pop-up (popup_blocks). The display refusing S
+ *   (Refusal::NoSlot) or Z (UnknownContent), and the display service
+ *   going away during a probe or within kHudProbeLossMs of the latest of
+ *   its request, its end and the heartbeat replies stopping meanwhile (a
+ *   KOMBI that restarts goes silent first: drop_kept), are remembered as
+ *   denials; the last also turns probes off until the service restarts and
+ *   is told to the owner as an ended step, display_gone, even after the
+ *   probe's own ended. Each step goes to the owner (take_hud_probe_events)
+ *   and to the log ("hud probe N: ...").
  *
  * Everything here is host-testable: the display's placement service (Port)
  * and the scenes (Scenes) are interfaces. */
@@ -314,6 +352,7 @@
 #include <vector>
 
 #include "governor.h"
+#include "hud_probe.h"
 
 namespace crs {
 
@@ -495,6 +534,38 @@ struct TargetStatus {
     Rendering rendering = Rendering::None;
 };
 
+/* HUD probe (above): its settings (ServiceConfig::hud_probe). */
+struct HudProbeConfig {
+    bool idrive7 = false;              /* the iDrive 7 KOMBI (Dcsm2): probes possible at all */
+    bool enabled = false;              /* hud_probe = 1 */
+    std::vector<uint64_t> allowed;     /* scene_ids_allowed */
+    std::string memory_path;           /* the denial memory (hud_probe.h); empty: every probe refused */
+    /* The slots a probe may try from hud's own slot (holds.h hud_probe_range). */
+    std::function<bool(uint64_t own, uint64_t *first, uint64_t *last)> range;
+};
+
+/* A probe asked for (the server's op hud_probe). */
+struct HudProbeAsk {
+    uint64_t owner = 0;   /* the client */
+    std::string app;
+    uint64_t id = 0;      /* the client's number, echoed */
+    uint64_t slot = 0;    /* S */
+    uint64_t scene = 0;   /* Z; 0: hud's own */
+    int64_t ms = 0;       /* the whole probe */
+};
+
+/* A step of a probe, for its owner (the event hud_probe, PROTOCOL.md). */
+struct HudProbeEvent {
+    uint64_t owner = 0, id = 0, seq = 0;
+    uint64_t slot = 0, scene = 0, from = 0;
+    std::string state;     /* moving, asking, shown, ended, back */
+    int64_t left_ms = 0;
+    Rendering rendering = Rendering::None;   /* with shown, ended */
+    std::string result, reason;              /* with ended */
+    int64_t shown_ms = 0;                    /* with ended */
+    std::string rows;      /* every listed slot of the HUD's range */
+};
+
 class SlotManager {
 public:
     static const int64_t kStartTimeoutMs = 5000;
@@ -620,7 +691,8 @@ public:
     void on_slots(const std::vector<SlotInfo> &slots, int64_t now_ms);
     /* The display may drop what it keeps (heartbeat replies stopped): every
      * kept target released (Kept through a lock), every loaded one released
-     * and loaded again on the ladder (Preload). */
+     * and loaded again on the ladder (Preload). A HUD probe ends, and a
+     * display loss within kHudProbeLossMs counts as its (HUD probe above). */
     void drop_kept(const char *why, int64_t now_ms);
 
     void tick(int64_t now_ms);
@@ -732,6 +804,50 @@ public:
     /* Every target stays in its own slot from now on (the service
      * stopping: its last ticks move nothing). */
     void end_alts(const char *why);
+
+    /* HUD probe (above). */
+    static const int64_t kHudProbeMinMs = 1000, kHudProbeMaxMs = 15000;
+    /* hud shown this long in its own slot before a probe, and after one. */
+    static const int64_t kHudProbeSettleMs = 3000;
+    /* S reported enabled within this long of hud's release, or no request. */
+    static const int64_t kHudProbeEnableMs = 3000;
+    /* The display service gone this long after the latest of a probe's
+     * request, its end and the heartbeat replies stopping meanwhile:
+     * denied. Also the pause after a probe's end, and after the heartbeat
+     * replies stopped, before the next probe. */
+    static const int64_t kHudProbeLossMs = 10000;
+    static const int64_t kHudProbePollMs = 500;
+    /* Probes since the service started; then none until it restarts. */
+    static const int kHudProbeMaxPerStart = 30;
+    /* The settings and the memory, before the first tick; logs what it
+     * read. */
+    void set_hud_probe(const HudProbeConfig &cfg);
+    HudProbeMemory &hud_probe_memory() { return probe_mem_; }
+    /* Why no probe can be asked for at all (iDrive 7, the setting, a hud
+     * target, the memory, off until restart, kHudProbeMaxPerStart reached);
+     * empty: the op is taken. */
+    std::string hud_probe_off() const;
+    /* "0x350-0x37f" once hud's slot is decided; empty: none (yet), or
+     * probes off (hud_probe_off). */
+    std::string hud_probe_range_text() const;
+    /* Starts a probe, or false with *why (PROTOCOL.md's reasons) and
+     * nothing changed. */
+    bool start_hud_probe(const HudProbeAsk &ask, int64_t now_ms, std::string *why);
+    /* The running probe ends (why), hud back to its own slot; owner not 0:
+     * only that client's; id not negative: only the probe the client
+     * numbered so. Nothing when none runs. */
+    void end_hud_probe(const std::string &why, int64_t now_ms, uint64_t owner = 0, int64_t id = -1);
+    /* A probe moves, asks or is shown. */
+    bool hud_probing() const { return probe_running(); }
+    /* Its steps since the last call, oldest first. */
+    std::vector<HudProbeEvent> take_hud_probe_events();
+    /* Status lines: probes on (with the HUD's slots, the hello's range
+     * live) or off and why, the running probe or the last, the denials;
+     * stable (live false: no ticking times) for change detection. */
+    std::string hud_probe_text(int64_t now_ms, bool live) const;
+    /* The target line's note while target is probing: " (probe N: own slot
+     * 0x373, ends in 6.2 s)"; empty: none. */
+    std::string hud_probe_note(int target, int64_t now_ms, bool live) const;
 
 private:
     struct Target {
@@ -847,6 +963,68 @@ private:
          * not now). */
         int64_t alt_since_ms = -1;
     };
+
+    /* HUD probe (above). */
+    enum class ProbePhase { None, Moving, Asking, Shown, Returning };
+    struct HudProbe {
+        ProbePhase phase = ProbePhase::None;
+        uint64_t seq = 0;         /* N, the log's */
+        int target = -1;
+        uint64_t owner = 0, id = 0;
+        std::string app;
+        uint64_t slot = 0, scene = 0;            /* S, Z */
+        uint64_t own_slot = 0, own_scene = 0;    /* hud's own */
+        std::vector<uint64_t> own_yield;
+        uint64_t first = 0, last = 0;            /* the HUD's range */
+        int64_t ms = 0;
+        int64_t start_ms = -1, end_at_ms = -1;   /* asked for; its time over */
+        uint64_t release_seq = 0;                /* slots_seq_ at hud's release */
+        int64_t poll_ms = 0;                     /* the next table asked for while moving */
+        int64_t asking_ms = -1, request_ms = -1, shown_at_ms = -1;
+        int64_t ended_ms = -1;
+        /* The heartbeat replies stopped during it or within its loss
+         * window (drop_kept): the window runs from then too. */
+        int64_t silent_ms = -1;
+        bool gone = false;                       /* its display loss counted (probe_display_gone) */
+        int requests = 0;
+        bool refused = false;                    /* a refusal to remember */
+        Refusal refusal = Refusal::Transient;
+        std::string refusal_why;
+        bool verified = false;                   /* rendered at some time in S */
+        Rendering rendering = Rendering::None;   /* the last while shown in S */
+        std::string result, reason;
+        int64_t shown_ms = 0;
+    };
+    bool probe_running() const
+    {
+        return probe_.phase == ProbePhase::Moving || probe_.phase == ProbePhase::Asking ||
+               probe_.phase == ProbePhase::Shown;
+    }
+    /* Target i is the one probing (moving, asking or shown). */
+    bool probe_on(int i) const { return probe_running() && probe_.target == i; }
+    /* At the top of target i's tick while it probes or returns: true skips
+     * the rest of its tick. */
+    bool probe_tick(int i, bool up, int64_t now_ms);
+    /* The probe ends (result shown, not_shown, cut_short): S released, the
+     * spec restored, the own slot asked for by the usual path. */
+    void probe_end(const char *result, const std::string &why, int64_t now_ms);
+    /* The display service went away (on_availability, tick). */
+    void probe_display_gone(int64_t now_ms);
+    /* Until when a display loss counts as the last probe's, once it has
+     * ended: kHudProbeLossMs after the latest of its request, its end and
+     * the heartbeat replies stopping meanwhile; -1: never (nothing asked
+     * for in S, or its loss counted). */
+    int64_t probe_loss_until() const;
+    void probe_event(const char *state, int64_t now_ms);
+    /* The rows of every listed slot of the probe's range. */
+    std::string probe_rows() const;
+    /* A row mapped in slot (map status 1, 2 or 3) of content not ours; null: none. */
+    const SlotInfo *probe_other_row(uint64_t slot) const;
+    /* Another target than i with scene_id wanted, requested, kept or
+     * loaded; -1: none. */
+    int probe_scene_user(int i, uint64_t scene_id) const;
+    /* The probe's target fields that belong to a slot, cleared (as move_hold). */
+    void probe_clear(int i);
 
     /* The renderers subscribed to one of our scenes since it was published:
      * guid -> since when, and whether it requested resources since. */
@@ -1026,6 +1204,21 @@ private:
     /* An incident logged as the display service gone (on_display_gone). */
     bool gone_logged_ = false;
     uint64_t status_gen_ = 0;
+    /* Per slot: slots_seq_ after the latest report naming it. */
+    std::map<uint64_t, uint64_t> slot_seq_;
+    /* HUD probe (above). */
+    HudProbeConfig probe_cfg_;
+    HudProbeMemory probe_mem_;
+    HudProbe probe_;
+    uint64_t probe_seq_ = 0;
+    std::string probe_off_;                   /* off until restart: why */
+    int probes_ = 0;                          /* probes started since the service did */
+    int64_t silent_ms_ = -1;                  /* the heartbeat replies last stopped (drop_kept) */
+    std::string silent_why_;
+    std::vector<HudProbeEvent> probe_events_;
+    std::set<uint64_t> unknown_ids_;           /* scene ids the display refused as unknown (fall_back) */
+    /* The probe's own state changes: no incident opened or closed. */
+    bool quiet_ = false;
 };
 
 }  // namespace crs

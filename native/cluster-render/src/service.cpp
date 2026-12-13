@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 #include "service.h"
 
 #include <fcntl.h>
@@ -19,6 +20,7 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
 {
     for (const TargetSpec &t : cfg_.targets)
         slots_.add(t);
+    slots_.set_hud_probe(cfg_.hud_probe);
     CeilingSettings cs = cfg_.ceiling;
     cs.max_kb = cfg_.budget.max_bps / 1024;
     cs.floor_kb = cfg_.budget.floor_bps / 1024;
@@ -308,6 +310,7 @@ void Service::log_minute(int64_t now_ms)
 
 void Service::shutdown(int64_t now_ms)
 {
+    slots_.end_hud_probe("the service stops", now_ms);
     for (size_t i = 0; i < slots_.targets().size(); i++)
         slots_.want((int)i, false, false);
     slots_.end_alts("the service stops");

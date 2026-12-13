@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
 /* The Node client (../cluster_render_client.js) against the service on the
  * host with fake display backends (test/host_service.cpp): hello; a video
  * layer stalled until its first frame, then shown; an image overlay of a
@@ -35,7 +36,12 @@
  * and text layers drawn by the service, a line of 64 glyphs one message of
  * its string; a quarantine told in place of the hello, nothing sent while it
  * holds, ended by close() with connect() saying hello again; close() and
- * connect() in one tick making one connection. */
+ * connect() in one tick making one connection. A HUD probe: not sent to the
+ * host service (hello hud_probe 0) nor before a hello with hud_probe 1;
+ * sent to one, its steps told, a refusal clearing the ask; a second one
+ * refused while one runs leaving the first followed; the connection going
+ * during it a local ended step of the one that ran, cut_short, and never
+ * sent again after the reconnect; hudProbeEnd with and without an id. */
 'use strict';
 
 const assert = require('assert');
@@ -752,6 +758,88 @@ async function main() {
         show.close();
         ok('showcase: the geometry page draws 16 instances where the hello says the service draws them',
             asked && seen.some((m) => m.op === 'part' && m.instances === 16));
+    }
+
+    {
+        /* The HUD probe (PROTOCOL.md "Probing the HUD's slots"). */
+        ok('hud probe: the host service\'s hello says hud_probe 0: not sent',
+            waze.hudProbes === false && waze.hudProbe({ slot: 0x352, ms: 5000, parked: 1 }) === false);
+        const pgot = [];
+        let ppeer = null;
+        const ps = net.createServer((s) => {
+            ppeer = s;
+            let buf = Buffer.alloc(0);
+            s.on('data', (d) => {
+                buf = Buffer.concat([buf, d]);
+                while (buf.length >= 5 && buf.length >= 4 + buf.readUInt32LE(0)) {
+                    const len = buf.readUInt32LE(0);
+                    if (buf[4] === 0x4a) pgot.push(JSON.parse(buf.slice(5, 4 + len).toString('utf8')));
+                    buf = buf.slice(4 + len);
+                }
+            });
+            s.on('error', () => {});
+        });
+        const tell = (ev) => {
+            const body = Buffer.from(JSON.stringify(ev));
+            const head = Buffer.alloc(5);
+            head.writeUInt32LE(body.length + 1, 0);
+            head[4] = 0x4a;
+            ppeer.write(Buffer.concat([head, body]));
+        };
+        const pSock = sock + '.p';
+        await new Promise((r) => ps.listen(pSock, r));
+        const pc = new ClusterRender('cat-clusters', pSock);
+        const steps = [];
+        pc.on('hud_probe', (ev) => steps.push(ev));
+        pc.connect();
+        await until(() => ppeer !== null && pgot.some((m) => m.op === 'hello'), 2000);
+        tell({ ev: 'hello', proto: 1, backend: 'id7', targets: 'hud:480x240' });
+        await until(() => pc.ready, 2000);
+        ok('hud probe: a hello without hud_probe: not sent', pc.hudProbe({ slot: 0x352, ms: 5000, parked: 1 }) === false &&
+            !pgot.some((m) => m.op === 'hud_probe'));
+        tell({ ev: 'hello', proto: 1, backend: 'id7', targets: 'hud:480x240', hud_probe: 1, hud_probe_range: '0x350-0x37f' });
+        await until(() => pc.hudProbes, 2000);
+        ok('hud probe: a hello with hud_probe 1: its range', pc.hudProbes === true && pc.hudProbeRange === '0x350-0x37f');
+        ok('hud probe: sent', pc.hudProbe({ slot: 0x352, scene: 0x010004f1, ms: 12000, id: 3, parked: 1 }) === true &&
+            await until(() => pgot.some((m) => m.op === 'hud_probe'), 2000));
+        const sentProbe = pgot.filter((m) => m.op === 'hud_probe')[0];
+        ok('hud probe: its fields', sentProbe.slot === 0x352 && sentProbe.scene === 0x010004f1 && sentProbe.ms === 12000 &&
+            sentProbe.id === 3 && sentProbe.parked === 1);
+        ok('hud probe: asked, not yet answered', pc.probeAsk !== null && pc.probeAsk.id === 3 && pc.probe === null);
+        tell({ ev: 'error', op: 'hud_probe', ref: 0, reason: 'target hud is shown since less than 3000 ms' });
+        await until(() => pc.probeAsk === null, 2000);
+        ok('hud probe: a refusal at the start: nothing runs', pc.probe === null && pc.probeAsk === null);
+        pc.hudProbe({ slot: 0x352, ms: 12000, id: 4, parked: 1 });
+        tell({ ev: 'hud_probe', id: 4, slot: 0x352, scene: 0x01000400, from: 0x373, state: 'moving', left_ms: 12000, rows: 'slot 0x352 status 1: 0x0 class 0 map 0' });
+        tell({ ev: 'hud_probe', id: 4, slot: 0x352, scene: 0x01000400, from: 0x373, state: 'shown', left_ms: 10000, rendering: 'verified', rows: '' });
+        ok('hud probe: its steps told', await until(() => steps.length === 2, 2000) && steps[0].state === 'moving' &&
+            steps[1].state === 'shown' && pc.probe && pc.probe.state === 'shown' && pc.probeAsk === null);
+        pc.hudProbe({ slot: 0x351, ms: 12000, id: 5, parked: 1 });
+        tell({ ev: 'error', op: 'hud_probe', ref: 0, reason: 'a probe of cat-clusters runs' });
+        await until(() => pc.probeAsk === null, 2000);
+        ok('hud probe: a second one refused while it runs: the first still followed',
+            pc.probeAsk === null && pc.probe && pc.probe.state === 'shown' && pc.probe.id === 4);
+        const before = pgot.filter((m) => m.op === 'hud_probe').length;
+        ppeer.destroy();
+        ok('hud probe: the connection gone during it: a local ended step, cut_short, disconnected',
+            await until(() => steps.length === 3, 2000) && steps[2].state === 'ended' && steps[2].result === 'cut_short' &&
+            steps[2].reason === 'disconnected' && steps[2].local === 1 && steps[2].id === 4 && pc.probe === null &&
+            pc.hudProbes === false);
+        ppeer = null;
+        await until(() => ppeer !== null, 3000);
+        await until(() => pgot.filter((m) => m.op === 'hello').length === 2, 2000);
+        tell({ ev: 'hello', proto: 1, backend: 'id7', targets: 'hud:480x240', hud_probe: 1, hud_probe_range: '0x350-0x37f' });
+        await until(() => pc.hudProbes, 2000);
+        await sleep(100);
+        ok('hud probe: never sent again after the reconnect', pgot.filter((m) => m.op === 'hud_probe').length === before);
+        pc.hudProbeEnd();
+        ok('hud probe: hudProbeEnd sent', await until(() => pgot.some((m) => m.op === 'hud_probe_end'), 2000) &&
+            pgot.filter((m) => m.op === 'hud_probe_end')[0].id === undefined);
+        pc.hudProbeEnd(7);
+        ok('hud probe: hudProbeEnd(id) sends the id',
+            await until(() => pgot.some((m) => m.op === 'hud_probe_end' && m.id === 7), 2000));
+        pc.close();
+        ps.close();
     }
 
     {

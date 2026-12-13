@@ -116,6 +116,77 @@ What is set in the local conf is taken as it is, with no move: a
 not be in the local conf (it is the default); there, a cluster-render from
 before it would leave the HUD out.
 
+**Probing the HUD's slots.** The KOMBI draws BMW's own speed readout and
+speed-limit sign over `hud`'s scene on the F Series HUD, and lays the HUD out
+by the content it shows. To find a slot whose layer lies above that readout,
+or a scene id that makes the KOMBI drop it, an app may show `hud` for at most
+15 s in another of the car's HUD slots (0x350-0x37f with the F Series HUD,
+0x300-0x33f with the standard one), or with another id of
+`scene_ids_allowed`, and the driver looks; `hud` then comes back to its own
+slot and id by itself (PROTOCOL.md "Probing the HUD's slots"). iDrive 7
+only, on a parked car only (the app checks gear P and speed 0, the service
+cannot), and only while `hud_probe` is 1: on by default in this fork
+(DrStranger/idrive7-cluster), whose users install from the Store and cannot
+edit the local conf; `hud_probe = 0` in
+`/var/opt/cluster-render/cluster-render.local.conf` (then restart
+cluster-render) turns it off. A probe may restart the cluster and the HUD
+(below). The service takes a probe only while `hud` has been shown in
+its own slot for 3 s, its slot decided, 10 s at least after the last probe
+ended and after the heartbeat replies last stopped, at most 30 since
+cluster-render started, from a client with a visible layer on `hud`, one at
+a time, into a slot the latest slot table lists with nothing else mapped
+there and asks for it only once the KOMBI reports it enabled after `hud`
+left its own (on the F40 0x350-0x352 are disabled while `hud` is in 0x373),
+once, never taking anything over, and gives way to everything: a pop-up,
+other content in that slot, a lock, a refusal, no answer, the app ending it
+or going, the heartbeat replies stopping, the service stopping all end it
+at once. Nothing else changes: same size, no
+client closed. The log has each step:
+
+- `hud probe N: client C (app): slot 0x352 scene 0x1000400 for 12000 ms,
+  from slot 0x373 scene 0x1000400; slot 0x350 status 0: ...` (the rows of
+  every listed HUD slot);
+- `hud probe N: slot 0x352 reported status 1 after 420 ms: asking`;
+- `hud probe N: shown in slot 0x352 after 1310 ms; ...`;
+- `hud probe N: ended (shown): its 12000 ms are over; shown 10400 ms; back
+  to slot 0x373 scene 0x1000400; ...` (or `not_shown`, `cut_short`,
+  `display_gone`, and why);
+- `hud probe N: back in slot 0x373 after 1180 ms`.
+
+The status's `hud` line shows the slot and id being probed, with `(probe N:
+own slot 0x373, ends in 6.2 s)`, a line `hud probe: on, slots 0x350-0x37f`
+(or `hud probe: off: <why>`), and a `hud probe` line the running probe or
+the last one's result. For a first test before an app has a page for it,
+`js/hud_probe.js`, copied beside `cluster_render_client.js` on the head unit,
+runs one probe from a shell with a test pattern over the HUD (green, black,
+then transparent, a white frame throughout) and prints each step: `node
+hud_probe.js --parked 0x352` (`--reference`: the pattern in the HUD's own
+slot, no probe).
+
+A KOMBI that does not know a slot or scene id may restart the cluster and
+the HUD. So the service remembers, in
+`/var/opt/cluster-render/state/hud-probe.txt`: a slot the KOMBI refused as
+unknown (never probed again, with any id), a scene id it refused as unknown
+(never again, in any slot), and a slot and scene id pair after which the
+display service went away during the probe or within 10 s of the latest of
+its request, its end and the heartbeat replies stopping meanwhile (a KOMBI
+that restarts goes silent first; `INCIDENT hud probe N: display service gone
+... ms after asking for slot 0x352 scene 0x10004f0, ... ms after it ended,
+... ms after the heartbeat replies stopped; denied; hud probes off until
+cluster-render restarts`): that pair never again, and no probe at all until
+cluster-render restarts; the app is told `display_gone`. A probe that was
+running when cluster-render stopped without ending it (a crash, a power
+loss) is denied too, at the next start. Each denial is logged (`hud probe
+N: denied from now on: ...`) and listed in the status (`hud probe denied:
+...`). A file that cannot be read or written refuses every probe. The
+service reads the file when it starts: to forget every denial, root deletes
+it and restarts cluster-render:
+
+```
+rm /var/opt/cluster-render/state/hud-probe.txt
+systemctl restart cluster-render
+```
+
 iDrive 8's targets are in "iDrive 8". The service's `hello` event names the
 targets and their sizes.
 

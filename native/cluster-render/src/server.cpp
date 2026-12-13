@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 #include "server.h"
 
 #include "curves.h"
@@ -575,7 +576,7 @@ void Server::handle(const std::vector<pollfd> &fds, size_t first, int64_t now_ms
     }
     for (size_t i = clients_.size(); i-- > 0;)
         if (clients_[i].closing)
-            drop_client(i);
+            drop_client(i, now_ms);
     if (fds.size() > first && (fds[first].revents & POLLIN))
         accept_client(now_ms);
 }
@@ -621,12 +622,13 @@ void Server::close_clients_on(int target)
         }
 }
 
-void Server::drop_client(size_t i)
+void Server::drop_client(size_t i, int64_t now_ms)
 {
     Client &c = clients_[i];
     if (!c.app.empty() || !c.refs.empty())   /* not a status request */
         log_info("client %llu (%s) gone, %zu layers and %zu assets removed", (unsigned long long)c.id,
                  c.app.empty() ? "?" : c.app.c_str(), c.refs.size(), c.assets.size());
+    slots_->end_hud_probe("the client is gone", now_ms, c.id);
     comp_->remove_owner(c.id);
     for (auto &kv : c.shm)
         unmap(&kv.second);
@@ -1339,6 +1341,8 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"scene_anim", comp_->sequences() ? "1" : "0"},
                                  {"over_order", "1"},
                                  {"cutout", comp_->cutouts() ? "1" : "0"},
+                                 {"hud_probe", slots_->hud_probe_off().empty() ? "1" : "0"},
+                                 {"hud_probe_range", cr::json_quote(slots_->hud_probe_range_text())},
 #ifdef __linux__
                                  {"shm_frames", "1"},
                                  {"bin_slot", "1"},
@@ -1382,6 +1386,10 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
     }
     if (op == "cutout") {
         op_cutout(c, j);
+        return;
+    }
+    if (op == "hud_probe" || op == "hud_probe_end") {
+        op_hud_probe(c, j, now_ms);
         return;
     }
     double ref_d = 0;
@@ -1782,6 +1790,91 @@ void Server::op_cutout(Client &c, const cr::Json &j)
              on ? (std::to_string(r.x) + "," + std::to_string(r.y) + " " + std::to_string(r.w) + "x" +
                    std::to_string(r.h)).c_str()
                 : "off");
+}
+
+namespace {
+
+/* key as a whole number from lo to hi into *v; absent: def, or false when
+ * def < 0 (required). */
+bool whole(const cr::Json &j, const char *key, double lo, double hi, double def, double *v)
+{
+    auto it = j.find(key);
+    if (it == j.end()) {
+        *v = def;
+        return def >= 0;
+    }
+    char *end = nullptr;
+    const double d = std::strtod(it->second.c_str(), &end);
+    if (it->second.empty() || *end || !(d >= lo && d <= hi) || d != std::floor(d))
+        return false;
+    *v = d;
+    return true;
+}
+
+}  // namespace
+
+/* {op: "hud_probe", slot, scene, ms, id, parked}: target hud in another
+ * slot of the car's HUD, or with another allowed scene id, for ms at most,
+ * then back by itself; {op: "hud_probe_end", id}: this client's probe ends
+ * now, with id only the one it numbered so (none running: nothing). Steps
+ * go to the client as hud_probe events (report()); a refusal at the start
+ * is an error (PROTOCOL.md "Probing the HUD's slots"). */
+void Server::op_hud_probe(Client &c, const cr::Json &j, int64_t now_ms)
+{
+    if (str(j, "op") == "hud_probe_end") {
+        double id = -1;
+        if (!whole(j, "id", 0, 4294967295.0, 0, &id)) {
+            error(c, "hud_probe_end", 0, "id is a whole number from 0 to 4294967295");
+            return;
+        }
+        slots_->end_hud_probe("ended by the client", now_ms, c.id, j.count("id") ? (int64_t)id : -1);
+        return;
+    }
+    const std::string off = slots_->hud_probe_off();
+    if (!off.empty()) {
+        error(c, "hud_probe", 0, off);
+        return;
+    }
+    if (str(j, "parked") != "1") {
+        error(c, "hud_probe", 0, "parked must be 1");
+        return;
+    }
+    double ms = 0, slot = 0, scene = 0, id = 0;
+    if (!whole(j, "ms", (double)SlotManager::kHudProbeMinMs, (double)SlotManager::kHudProbeMaxMs, -1, &ms)) {
+        error(c, "hud_probe", 0, "ms is a whole number from 1000 to 15000");
+        return;
+    }
+    if (!whole(j, "slot", 1, 4095, -1, &slot)) {
+        error(c, "hud_probe", 0, "slot is a whole number from 1 to 4095 (0x1-0xfff)");
+        return;
+    }
+    if (!whole(j, "scene", 0, 281474976710655.0, 0, &scene)) {
+        error(c, "hud_probe", 0, "scene is a whole number (a scene id; 0 or none: hud's own)");
+        return;
+    }
+    if (!whole(j, "id", 0, 4294967295.0, 0, &id)) {
+        error(c, "hud_probe", 0, "id is a whole number from 0 to 4294967295");
+        return;
+    }
+    const int hud = slots_->index("hud");
+    const std::vector<int> drawn = targets_drawn(c);
+    if (hud < 0 || std::find(drawn.begin(), drawn.end(), hud) == drawn.end()) {
+        error(c, "hud_probe", 0, "the client has no visible layer on hud");
+        return;
+    }
+    HudProbeAsk ask;
+    ask.owner = c.id;
+    ask.app = c.app;
+    ask.id = (uint64_t)id;
+    ask.slot = (uint64_t)slot;
+    ask.scene = (uint64_t)scene;
+    ask.ms = (int64_t)ms;
+    std::string why;
+    if (!slots_->start_hud_probe(ask, now_ms, &why)) {
+        log_info("client %llu (%s): hud probe of slot 0x%llx scene 0x%llx refused: %s", (unsigned long long)c.id,
+                 c.app.c_str(), (unsigned long long)ask.slot, (unsigned long long)ask.scene, why.c_str());
+        error(c, "hud_probe", 0, why);
+    }
 }
 
 void Server::op_asset(Client &c, const cr::Json &j)
@@ -2381,9 +2474,32 @@ void Server::report(int64_t now_ms)
     const size_t ntargets = slots_->targets().size();
     const Governor &gov = comp_->governor();
     std::string reason;
+    /* A HUD probe's steps, to its owner only (PROTOCOL.md "Probing the HUD's slots"). */
+    const std::vector<HudProbeEvent> probe = slots_->take_hud_probe_events();
     for (Client &c : clients_) {
         if (c.closing || c.app.empty() || c.parked)
             continue;
+        for (const HudProbeEvent &e : probe) {
+            if (e.owner != c.id)
+                continue;
+            std::vector<std::pair<std::string, std::string>> kv = {
+                {"ev", cr::json_quote("hud_probe")},
+                {"id", std::to_string((unsigned long long)e.id)},
+                {"slot", std::to_string((unsigned long long)e.slot)},
+                {"scene", std::to_string((unsigned long long)e.scene)},
+                {"from", std::to_string((unsigned long long)e.from)},
+                {"state", cr::json_quote(e.state)},
+                {"left_ms", std::to_string((long long)e.left_ms)}};
+            if (e.state == "shown" || e.state == "ended")
+                kv.push_back({"rendering", cr::json_quote(rendering_name(e.rendering))});
+            if (e.state == "ended") {
+                kv.push_back({"result", cr::json_quote(e.result)});
+                kv.push_back({"reason", cr::json_quote(e.reason)});
+                kv.push_back({"shown_ms", std::to_string((long long)e.shown_ms)});
+            }
+            kv.push_back({"rows", cr::json_quote(e.rows)});
+            send(c, cr::json_object(kv));
+        }
         const Compositor::FpsRequest *by = nullptr;
         const uint32_t cap = comp_->fps_cap(c.id, &by);
         if (cap != c.fps_cap_sent) {
@@ -2492,7 +2608,7 @@ void Server::report(int64_t now_ms)
     }
     for (size_t i = clients_.size(); i-- > 0;)
         if (clients_[i].closing)
-            drop_client(i);
+            drop_client(i, now_ms);
 }
 
 std::string Server::app_of(uint64_t id) const
@@ -2541,12 +2657,14 @@ std::string Server::format_status(int64_t now_ms, bool live) const
                           (unsigned long long)spec.slot);
         else if (spec.alt_from)
             std::snprintf(alt, sizeof alt, " (auto: moved from 0x%llx)", (unsigned long long)spec.alt_from);
-        std::snprintf(line, sizeof line, "target %s: slot 0x%llx scene 0x%llx %ux%u: %s%s%s%s%s%s%s%s\n",
+        /* HUD probe: the spec is S and Z meanwhile; its own slot here. */
+        const std::string probe = slots_->hud_probe_note((int)t, now_ms, live);
+        std::snprintf(line, sizeof line, "target %s: slot 0x%llx scene 0x%llx %ux%u: %s%s%s%s%s%s%s%s%s\n",
                       spec.name.c_str(), (unsigned long long)spec.slot, (unsigned long long)spec.scene_id, spec.width,
                       spec.height, target_state_name(st.state), st.holder != Holder::None ? " (" : "",
                       st.holder != Holder::None ? holder_name(st.holder) : "", st.holder != Holder::None ? ")" : "",
-                      st.reason.empty() ? "" : (" " + st.reason).c_str(), alt, rendering.empty() ? "" : "; ",
-                      rendering.c_str());
+                      st.reason.empty() ? "" : (" " + st.reason).c_str(), alt, probe.c_str(),
+                      rendering.empty() ? "" : "; ", rendering.c_str());
         s += line;
         if (const CompositeVideo *cv = comp_->composite((int)t)) {
             std::snprintf(line, sizeof line, "  videos composed into one %ux%u at %d,%d: ", cv->video().w,
@@ -2554,6 +2672,7 @@ std::string Server::format_status(int64_t now_ms, bool live) const
             s += line + cv->stats() + "\n";
         }
     }
+    s += slots_->hud_probe_text(now_ms, live);
     for (const auto &kv : comp_->layer_hosts())
         s += app_of(kv.second.owner) + " " + layer_host_text(kv.first.first, kv.first.second) + "\n";
     for (const std::string &d : drop_ins_)

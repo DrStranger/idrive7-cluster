@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 IterioDev */
+ * Copyright (C) 2026 IterioDev
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* Host test for the settings (settings.h, config.h): the shipped
  * cluster-render.conf loads with every key known; instances on by default
  * on iDrive 7 and off on iDrive 8, as shipped too; the HUD's slot auto as
@@ -22,7 +23,9 @@
  * own, a scene id not ours, more than kMaxDropInTargets targets from
  * drop-ins, a symlink, writable by the group or others, another owner. A
  * widget's picture: read; a device, a pipe, a missing, empty or too large
- * file refused; a symlink to one followed.
+ * file refused; a symlink to one followed. hud_probe: 1 as shipped and by
+ * default in this fork, 0 off (the local conf), any other value off with a warning; scene_ids_allowed
+ * as numbers for either generation.
  *
  *   settings_test   (from cluster-render's folder) */
 #include <sys/stat.h>
@@ -196,6 +199,32 @@ int main()
         ok("hud_yield_slots of its own in the local conf: 0x323, no alternate, as before auto",
            hud(true, {"hud_yield_slots = 0x322"}, &h) && h.slot == 0x323 &&
                h.yield_slots == (std::vector<uint64_t>{0x322}) && !h.alt_slot);
+    }
+
+    {
+        /* The HUD probe's setting (README.md "Probing the HUD's slots"). */
+        const auto probe = [&err](bool shipped_conf, const std::string &pair, std::string *warn) {
+            cld::Config c;
+            define_keys(&c);
+            if (shipped_conf && !c.load("cluster-render.conf", &err))
+                return false;
+            if (!pair.empty() && !c.set_pair(pair, &err))
+                return false;
+            return hud_probe_on(c, warn);
+        };
+        std::string warn;
+        ok("hud_probe: 1 as shipped (this fork), no warning", probe(true, "", &warn) && warn.empty());
+        ok("hud_probe: 1 by default (this fork)", probe(false, "", &warn) && warn.empty());
+        ok("hud_probe = 1 (the local conf): on, no warning", probe(true, "hud_probe = 1", &warn) && warn.empty());
+        ok("hud_probe = 0: off, no warning", !probe(true, "hud_probe = 0", &warn) && warn.empty());
+        ok("hud_probe = yes: off, with a warning",
+           !probe(true, "hud_probe = yes", &warn) && warn == "hud_probe must be 0 or 1, not \"yes\": taken as 0, no HUD probe");
+        ok("hud_probe = 2: off, with a warning", !probe(true, "hud_probe = 2", &warn) && !warn.empty());
+        cld::Config c;
+        define_keys(&c);
+        ok("scene_ids_allowed as numbers: iDrive 7's and iDrive 8's",
+           scene_ids_allowed(c, 7) == std::vector<uint64_t>({0x010004f0, 0x01000400, 0x010004f1, 0x010004f8}) &&
+               scene_ids_allowed(c, 8).size() == 5 && scene_ids_allowed(c, 8)[0] == 0x4d4755000108ull);
     }
 
     {

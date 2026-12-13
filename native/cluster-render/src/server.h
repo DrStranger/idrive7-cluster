@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
 /* The service's socket: any number of clients (apps, native producers), each
  * owning the layers it makes, which go when it disconnects (PROTOCOL.md).
  *
@@ -147,7 +148,8 @@ private:
     void accept_client(int64_t now_ms);
     void read_client(Client &c, int64_t now_ms);
     void write_client(Client &c);
-    void drop_client(size_t i);
+    /* Its HUD probe ends with it (SlotManager::end_hud_probe). */
+    void drop_client(size_t i, int64_t now_ms);
     void on_json(Client &c, const std::string &body, int64_t now_ms);
     void on_frame(Client &c, const char *body, size_t n, int64_t now_ms);
     void on_mesh(Client &c, const char *body, size_t n, int64_t now_ms);
@@ -168,6 +170,9 @@ private:
     /* A scene file on a target (PROTOCOL.md "Scene files"), and its edits. */
     void op_scene(Client &c, const cr::Json &j);
     void op_cutout(Client &c, const cr::Json &j);
+    /* {op: "hud_probe", slot, scene, ms, id, parked} and {op:
+     * "hud_probe_end"} (PROTOCOL.md "Probing the HUD's slots"). */
+    void op_hud_probe(Client &c, const cr::Json &j, int64_t now_ms);
     void op_edit(Client &c, uint32_t ref, const cr::Json &j);
     /* The scene ref, or with into the client's layers there, hosts a target
      * (PROTOCOL.md "host", "Hosting from layers"). */
