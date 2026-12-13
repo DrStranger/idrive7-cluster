@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.3
+
 A simpler page: the first line says how the map is doing in a few words
 (`Cluster map: Working`, `Not connected to CarPlay — press Patch`,
 `Restart iDrive to finish`…), then Show on, Hide BMW's turn box, and

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.7
+
 On iDrive 7, with the setting `hud_probe` 1 (on by default in this fork; `hud_probe = 0` in the local conf turns it off), an app can show the HUD for up to 15 s in another of the car's HUD slots, or with another allowed scene id, to see on a parked car whether BMW's own speed readout can be covered; the HUD comes back to its slot by itself. A slot or scene id the cluster does not know, and a slot and scene id pair after which the cluster restarted, are never tried again; after such a restart no probe runs until cluster-render restarts (PROTOCOL.md "Probing the HUD's slots").
 
 ## 0.9.6
