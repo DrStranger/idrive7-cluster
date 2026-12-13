@@ -5,4 +5,7 @@ https://github.com/robertnisipeanu/idrive-apps, at the commit its release tag
 `robertn_waze_cluster@<version>` names (apps/robertn_waze_cluster). Licence: GPL-3.0-or-later (LICENSE); qrcodegen MIT (LICENSE-qrcodegen.txt).
 
 Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the package carries
-its licence texts and this file. Upstream's work is otherwise unchanged.
+its licence texts and this file. 2026-12-13, DrStranger: a simpler page (the main page,
+the new More page, Logs under More; rhmiData's application.xml and uiDescription.json,
+the words in locales/ and the RHMI text files; the code in javascript/). Upstream's work
+is otherwise unchanged.

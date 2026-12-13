@@ -7,7 +7,8 @@ iDrive 7. It can also show it on the head-up display (experimental).
 - **Android Auto:** Google Maps.
 
 Whether your car and its software are supported can differ for CarPlay and
-Android Auto. The app's **Status** for each tells you.
+Android Auto. The first line of the app's page says how the map is doing;
+**More** has a **Status** for each.
 
 ![The map on the cluster](../../docs/hud/cluster-map.jpg)
 
@@ -26,8 +27,8 @@ Android Auto. The app's **Status** for each tells you.
 
 - Installing the app turns the map on for CarPlay and for Android Auto,
   each where your car supports it. You don't need to press anything.
-- If a **Status** isn't `Patched` after the restart, see
-  [If the map doesn't show](#if-the-map-doesnt-show).
+- If the page's first line isn't `Cluster map: Working` while your phone
+  shows a route, see [If the map doesn't show](#if-the-map-doesnt-show).
 - Updates keep it on.
 - The map shows whenever your phone sends it. The app doesn't need to be
   open.
@@ -36,13 +37,18 @@ Android Auto. The app's **Status** for each tells you.
 
 No. Leave them alone unless something is wrong.
 
-- Press **Patch** when that phone type's **Status** says `Not patched`,
-  `Removed`, `Update needed`, `Removed — head unit kept restarting` or
+- **Patch** shows on the main page only when CarPlay needs it (`Cluster
+  map: Not connected to CarPlay — press Patch`): its Status is `Not
+  patched`, `Removed`, `Update needed`, `Removed — head unit kept
+  restarting` or `Failed — press Patch to try again`. Android Auto's is
+  under **More** › **Android Auto: show**, for the same Statuses and
   `Removed — Android Auto crashed`. For any other Status, see
   [If the map doesn't show](#if-the-map-doesnt-show).
-- **Remove patch** turns the map off for that phone type. Use it only if
-  you want the map off, or to troubleshoot. It stays off, also after
-  updates, until you press **Patch**.
+- **Remove patch** (under **More**) turns the map off for that phone type.
+  Use it only if you want the map off, or to troubleshoot. It takes a
+  second press within 5 seconds: the first only changes it to `Press
+  again — the map turns off`. It stays off, also after updates, until you
+  press **Patch**.
 - CarPlay and Android Auto are separate. If you only use CarPlay, leave
   Android Auto's buttons alone, and the other way round. Neither one
   affects the other.
@@ -53,11 +59,25 @@ No. Leave them alone unless something is wrong.
 
 The app is in the head unit's display language.
 
-**General**
+**The main page**
 
+- **Cluster map:** how the map is doing, in a few words: `Working`,
+  `Working on the HUD`, `Working inside the Cat Clusters theme`, `Not
+  connected to CarPlay — press Patch`, `Restart iDrive to finish`,
+  `Turned off in Show on` and the others in
+  [If the map doesn't show](#if-the-map-doesnt-show).
 - **Show on:** where the map shows: **Cluster** (the default), **HUD
   (experimental)**, **Cluster and HUD (experimental)** or **Off**. The
   change is immediate. **Off** shows BMW's own content on both.
+- **Hide BMW's turn box:** ticked (the default), BMW's turn-by-turn box on
+  the cluster is hidden while the map shows.
+- **Patch:** only when CarPlay needs it (see
+  [above](#do-i-need-to-press-patch-or-remove-patch)).
+- **Restart head unit:** only when a change needs a restart (see below).
+- **More: HUD, CarPlay, logs:** everything else.
+
+**More**
+
 - **Own settings for this driver:** ticked, the current driver profile
   keeps its own Show on, HUD size and HUD position.
   Show on and the HUD settings are greyed for a moment while the page loads
@@ -65,8 +85,6 @@ The app is in the head unit's display language.
   also greyed for a moment after a driver change and while this checkbox's
   change is saved, and if the driver profile can't be read, they stay
   greyed and the page says `Driver profile can't be read`.
-- **Hide BMW's turn box:** ticked (the default), BMW's turn-by-turn box on
-  the cluster is hidden while the map shows.
 - **Turn card:** the next manoeuvre (arrow, distance, road), the arrival
   time and the time left drawn over the cluster map during a route: **At the top** (the
   default), **Below the arrow** or **Off**. With CarPlay, your phone draws no
@@ -78,10 +96,10 @@ The app is in the head unit's display language.
   cluster, the cluster's central display area set to Off or Assisted
   Driving View leaves the card without manoeuvres; a line under these then
   says what to set: `Instrument cluster › Central display area: Map view or
-  Route preview`.
-- **Logs:** opens the Logs page (see below).
+  Route preview`. While a Cat Clusters theme shows the map, there is no
+  turn card: these rows are greyed and the line says so.
 
-**HUD**
+**HUD (experimental)**, shown only while **Show on** includes the HUD
 
 - **HUD map:** what the HUD map is doing.
 - **Keep HUD map over BMW's pop-ups:** unticked (the default), the map steps
@@ -92,10 +110,12 @@ The app is in the head unit's display language.
 - **Move left / Move right / Move up / Move down** and **Centre:** where the
   map sits on the HUD.
 
-**CarPlay** and **Android Auto**
+**CarPlay** and **Android Auto** (Android Auto's rows under **Android Auto:
+show**; none where Android Auto is not supported or built in, unless a
+patch from before is left for **Remove patch**)
 
 - **Status:** whether the map is on for that phone type.
-- **Patch** and **Remove patch:** see
+- **Patch** and **Remove patch**, each shown only when it can act: see
   [above](#do-i-need-to-press-patch-or-remove-patch).
 - **CarPlay Wi-Fi** (CarPlay only): the Wi-Fi band your iPhone uses.
 - **Zoom out / Zoom in** (Android Auto only): out shows more map, in shows
@@ -103,11 +123,35 @@ The app is in the head unit's display language.
 - **Hide phone's turn card** (Android Auto only): hides Google Maps' own
   turn card at the top of the map.
 
-**Restart head unit** shows when a change needs a restart. Press it to
-apply the change. Android Auto's changes all wait for it: set what you
-want first, then restart once.
+**For checks**
+
+- **Details:** what the map service says, word for word (frame rate and
+  all), for a report.
+- **Logs:** opens the Logs page (see below).
+
+**Restart head unit** shows, on the main page and under CarPlay in More,
+when a change needs a restart. Press it to apply the change. Android
+Auto's changes all wait for it: set what you want first, then restart
+once.
 
 ## If the map doesn't show
+
+On the main page:
+
+| If you see | Do this |
+|---|---|
+| `Cluster map: Not connected to CarPlay — press Patch` | Press **Patch**. |
+| `Cluster map: Restart iDrive to finish` | Press **Restart head unit**, or restart the head unit yourself. |
+| `Cluster map: Connects after a restart` | Restart the head unit. |
+| `Cluster map: Turned off in Show on` | Set **Show on** to **Cluster**. |
+| `Cluster map: Waiting for the map — open it in CarPlay` | Connect your phone and start navigation. |
+| `Cluster map: Picture frozen — reconnect the phone` | Unplug your phone, or turn its Wi-Fi off and on. |
+| `Cluster map: Waiting for iDrive to start` | Wait a minute after the head unit starts. |
+| `Cluster map: No link to Cluster renderer — update it in the Store` | Update **Cluster renderer** and **Maps on cluster** in the Store. |
+| `Cluster map: Not supported in this car` or `Built into this car` | See the Status under **More** below. |
+| `Cluster map: Something is wrong — see More › Logs` | Check the Status under **More** below, then [report it](#logs-and-reporting-a-problem). With **Show on** set to **HUD (experimental)** alone, the app can't tell a missing link to Cluster renderer from other HUD errors: update **Cluster renderer** and **Maps on cluster** in the Store first. |
+
+Under **More**:
 
 | If you see | Do this |
 |---|---|
@@ -125,18 +169,18 @@ want first, then restart once.
 | `Status: Unavailable` | If it stays once the head unit has fully started, [report it](#logs-and-reporting-a-problem). |
 | `Status: Failed — press Patch to try again` | Press **Patch**. If it fails again, [report it](#logs-and-reporting-a-problem). |
 | `Status: Failed`, `Partly patched` or `Changed by another tool` | [Report it](#logs-and-reporting-a-problem). |
-| `Cluster map: Off` | Check **Show on**: **Off** and **HUD (experimental)** keep the map off the cluster. Check that CarPlay's or Android Auto's Status is `Patched`. |
-| `Cluster map: Waiting for the phone` | Connect your phone. |
-| `Cluster map: Waiting for the phone's map` | Start navigation on your phone. |
-| `Cluster map: Frozen` or `Stream lost` | Reconnect your phone: unplug it, or turn its Wi-Fi off and on. This can happen after you change the cluster's Central display area. |
+| `Details: Off` | Check **Show on**: **Off** and **HUD (experimental)** keep the map off the cluster. Check that CarPlay's or Android Auto's Status is `Patched`. |
+| `Details: Waiting for the phone` | Connect your phone. |
+| `Details: Waiting for the phone's map` | Start navigation on your phone. |
+| `Details: Frozen` or `Stream lost` | Reconnect your phone: unplug it, or turn its Wi-Fi off and on. This can happen after you change the cluster's Central display area. |
 | The map never shows on the cluster | Set **Instrument cluster > Central display area** to **Map view**. With Route preview or Assisted Driving View the cluster's own content takes the centre. |
-| `Cluster map: Error` or `Unavailable` | [Report it](#logs-and-reporting-a-problem). |
+| `Details: Error` or `Unavailable` | [Report it](#logs-and-reporting-a-problem). |
 | `HUD map: Disabled after errors` | Update **Cluster renderer** in the Store. The cluster map keeps working. |
 | CarPlay audio cuts out and `CarPlay Wi-Fi: 2.4 GHz` | On your iPhone, turn Wi-Fi off and on. |
 
 ## Logs and reporting a problem
 
-1. Open **Logs** on the app's page.
+1. Open **More**, then **Logs**, on the app's page.
 2. Press **Save logs**.
 3. Turn on the car's Wi-Fi hotspot and connect your phone to it.
 4. Scan the QR code on the Logs page, or open the **Address** it shows, and
@@ -187,11 +231,15 @@ names those languages) and its words, each keyed by the English (`{0}`,
 ```
 
 `node tools/build.js` writes them into the app (`src/locales.js`) and into
-the RHMI text files, which hold the tile's name and the Logs page's title.
+the RHMI text files, which hold the tile's name and the More and Logs pages'
+titles.
 `node tools/test_i18n.js` checks that every language has every word with
 the same `{n}`, and every HMI language its text file.
 
 ### Screenshots
+
+These show the page before its simpler layout (2026-12-13): one list in
+four sections, Logs on the main page.
 
 | | |
 |---|---|
@@ -247,3 +295,7 @@ Enter starts or stops a fake CarPlay stream.
 ### License
 
 GPL-3.0-or-later (`LICENSE`). Third-party files keep their own licenses.
+
+Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler
+page (the main page, the More page, Logs under More), as `package/CHANGELOG.md`
+lists them.

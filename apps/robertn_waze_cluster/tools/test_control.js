@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the main page's line
+// (summary) by its table, canFix, hostedMap and aaOffered.
 'use strict';
 /**
  * Drives src/waze_cluster_control.js against tools/fakes.js.
@@ -38,6 +40,17 @@
  * on a failed save and on a render reconnect. CarPlay Wi-Fi: the band patchd reports, 5 GHz or 2.4 GHz, the
  * line under it on 2.4 GHz only, nothing while the band is unknown, from a
  * patchd before it, or with patchd gone.
+ * The main page's line, summary(), row by row of its table (a change
+ * waiting for the restart; CarPlay not supported, built in, not connected
+ * with Patch on the main page (canFix) for each state Patch puts right and
+ * for none else, connecting, disconnecting; Show on Off; the render not
+ * reachable just after the head unit started and later; a Cat Clusters
+ * theme hosting the map, which also takes the turn card; working on the
+ * cluster, the HUD or both; starting, frozen, an error, waiting; on the
+ * HUD alone a bare error, just after the start and later), the same
+ * while only frame rates change, the render's own words in detailText();
+ * Android Auto's section offered unless not supported or built in with no
+ * patch of ours left to remove.
  * The Logs page's client (src/logs_control.js): the socket absent before the
  * logs service runs, Save logs sending one save and the list, the address
  * and the status following the service, its errors, and closing.
@@ -1394,6 +1407,222 @@ test('render unreachable while patched', async (render, patch) => {
     patch.announce('patched', 'high', null);
     await until('map unavailable', () => c.statusText() === 'Status: Patched' && c.mapText() === 'Cluster map: Unavailable');
     assert.strictEqual(c.connectedRender(), false);
+    c.close();
+});
+
+/* ---- the main page's line (summary) ---- */
+
+/* A control whose head unit started `up()` seconds ago. */
+function controlUp(up) {
+    return new WazeClusterControl({ renderPath: RSOCK, patchPath: PSOCK, pendingPath: PENDING, retryMs: 100, uptime: up });
+}
+
+test('summary(): the main page\'s line, the first row of its table that holds; Patch on the main page only where it puts CarPlay right',
+    async (render, patch) => {
+        let up = 600;
+        const c = controlUp(() => up);
+        const line = (what, text, fix) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}` &&
+            (fix === undefined || c.canFix() === fix));
+        const status = (state, panel, reason, carplay) => patch.announce(state, panel || null, reason || null, carplay);
+        assert.strictEqual(c.summary(), 'Cluster map: Connecting…', 'not open: connecting');
+        c.open();
+        /* CarPlay's state, while Android Auto's patch is not in effect: each row and whether the main page offers Patch */
+        await line('not patched', 'Not connected to CarPlay — press Patch', true);
+        assert.strictEqual(c.statusText(), 'Status: Not patched');
+        const fixable = [
+            ['removed with Remove patch', () => { patch.removed = 'user'; status('original'); }, 'Status: Removed'],
+            ['an update needed', () => { patch.removed = undefined; status('patched', 'mid'); }, 'Status: Update needed'],
+            ['removed after failed starts', () => { patch.recovered = 3; status('original'); }, 'Status: Removed — head unit kept restarting'],
+            ['a failure Patch tries again', () => { patch.recovered = null; status('error', null, 'apply failed: write error'); },
+                'Status: Failed — press Patch to try again'],
+            ['a plan to make again', () => { patch.conflict = 'not applied in memory (the plan no longer matches)'; status('unknown'); },
+                'Status: Failed — press Patch to try again']
+        ];
+        for (const [what, set, text] of fixable) {
+            set();
+            await until(what, () => c.statusText() === text);
+            await line(what, 'Not connected to CarPlay — press Patch', true);
+        }
+        const notFixable = [
+            ['not supported', 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)', 'original',
+                'Status: Not supported — this cluster', 'Not supported in this car'],
+            ['a head unit that refuses it', 'not supported on this car (head unit: no vsomeip 3)', 'original',
+                'Status: Not supported on this head unit', 'Not supported in this car'],
+            ['not patchable', 'not patchable (edit sites not found)', 'original', 'Status: Not supported — this CarPlay version',
+                'Not supported in this car'],
+            ['built in', 'built in on this cluster (it streams the map itself)', 'original', 'Status: Built in', 'Built into this car'],
+            ['another tool\'s change', 'changed on disk since the install', 'original', 'Status: Changed by another tool',
+                'Something is wrong — see More › Logs'],
+            ['partly patched', null, 'unknown', 'Status: Partly patched', 'Something is wrong — see More › Logs']
+        ];
+        for (const [what, conflict, state, text, said] of notFixable) {
+            patch.conflict = conflict;
+            status(state);
+            await until(what, () => c.statusText() === text);
+            await line(what, said, false);
+        }
+        patch.conflict = null;
+        status('patched', 'high');
+        await line('patched, no stream', 'Waiting for the map — open it in CarPlay', false);
+        /* a change under way */
+        patch.busy = true;
+        patch._broadcast(patch._status());
+        await line('patching', 'Connecting to CarPlay…', false);
+        patch.busy = false;
+        status('patched', 'high');
+        await line('patched again', 'Waiting for the map — open it in CarPlay');
+        patch.mute = true;
+        c.disableMap();
+        await until('revert asked', () => patch.count('revert') === 1);
+        patch.busy = true;
+        patch._broadcast(patch._status());
+        await line('removing', 'Disconnecting from CarPlay…', false);
+        patch.mute = false;
+        patch.busy = false;
+        /* a change waiting for the restart comes first */
+        patch.pending = 'apply';
+        status('unknown', 'high', 'patch written; takes effect at the next head-unit start', 'deferred');
+        await line('waiting for a restart', 'Restart iDrive to finish', false);
+        patch.pending = null;
+        status('patched', 'high');
+        /* the render: its stream, Show on, its states */
+        render.stream(true);
+        await line('showing', 'Working');
+        assert.strictEqual(c.detailText(), `Details: Showing ${RENDER_PAGE} — ${RENDER_FPS}`, 'the render\'s own words on the More page');
+        assert.strictEqual(c.mapText(), `Cluster map: Showing ${RENDER_PAGE} — ${RENDER_FPS}`, 'mapText() as it was');
+        const summaries = new Set();
+        c.on('change', () => summaries.add(c.summary()));
+        ['24 frames/s (12 MB, 4521 frames)', '25 frames/s (12 MB, 4546 frames)'].forEach((r) => render._set('showing', 'sail', RENDER_PAGE, r));
+        await until('the frame rate changed', () => /4546/.test(c.detailText()));
+        assert.deepStrictEqual([...summaries], ['Cluster map: Working'], 'frame rates change the details, never the line');
+        c.showOn('both');
+        await line('both', 'Working on the cluster and the HUD');
+        c.showOn('hud');
+        await line('the HUD alone', 'Working on the HUD');
+        c.showOn('off');
+        await line('Show on Off', 'Turned off in Show on');
+        c.showOn('cluster');
+        await line('the cluster again', 'Working');
+        await until('the render and patchd done with Show on', () => render.cluster === 1 && render.hud === 0 &&
+            c.renderStatus.cluster === 1 && c.renderStatus.hud === 0 && patch.map.cluster === 1);
+        await sleep(100);
+        render._broadcast(Object.assign(render._status(), { hosted: 1 }));
+        await line('hosted by a theme', 'Working inside the Cat Clusters theme');
+        assert(c.hostedMap() && !c.canSetTurnCard() && !c.canShowTurnCardExample(), 'hosted: no turn card to set');
+        assert.strictEqual(c.turnCardHint(), 'No turn card inside a Cat Clusters theme');
+        render._broadcast(Object.assign(render._status(), { state: 'idle', reason: 'hidden by the app it is shown in', hosted: 1 }));
+        await line('hidden by the theme', 'Working inside the Cat Clusters theme');
+        render._set('showing', 'sail', RENDER_PAGE, RENDER_FPS);
+        await line('in its own slot again', 'Working');
+        assert(!c.hostedMap() && c.canSetTurnCard() && c.turnCardHint() === '', 'the turn card back');
+        render._set('starting', 'sail', null, null);
+        await line('starting', 'Starting…');
+        render._set('frozen', 'sail', null, 'the phone\'s cluster stream froze');
+        await line('frozen', 'Picture frozen — reconnect the phone');
+        render._set('error', 'sail', null, 'layer refused');
+        await line('error', 'Something is wrong — see More › Logs');
+        render._set('unsupported', null, null, 'the head unit refuses the tool');
+        await line('unsupported', 'Not supported in this car');
+        render._set('error', 'sail', null, 'cluster renderer not reachable');
+        await line('cluster-render down for a while', 'No link to Cluster renderer — update it in the Store');
+        up = 60;
+        await line('the same just after the head unit started', 'Waiting for iDrive to start');
+        render._set('starting', 'sail', null, 'waiting for the cluster renderer');
+        await line('cluster-render not yet up, just after the start', 'Waiting for iDrive to start');
+        up = 600;
+        await line('cluster-render not yet up, later', 'Starting…');
+        render._set('idle', 'sail', null, '');
+        await line('idle', 'Waiting for the map — open it in CarPlay');
+        /* the HUD alone: no cluster feed (state off) to give a reason, only the HUD feed's state */
+        c.showOn('hud');
+        await until('the HUD alone', () => render.cluster === 0 && render.hud === 1 && c.renderStatus.cluster === 0 &&
+            c.renderStatus.hud === 1 && patch.map.hud === 1 && patch.map.cluster === 0);
+        await sleep(100);
+        const hudAlone = (hudState, reason) => render._broadcast(Object.assign(render._status(),
+            { state: 'off', page: null, reason: reason || '', hud_state: hudState }));
+        hudAlone('error');
+        await line('the HUD alone, a bare error', 'Something is wrong — see More › Logs');
+        up = 60;
+        await line('the HUD alone, a bare error just after the start (cluster-render not yet up)', 'Waiting for iDrive to start');
+        hudAlone('error', 'layer refused');
+        await line('the HUD alone, an error with a reason, just after the start', 'Something is wrong — see More › Logs');
+        hudAlone('error', 'cluster renderer not reachable');
+        await line('a render that passes the HUD feed\'s reason, just after the start', 'Waiting for iDrive to start');
+        up = 600;
+        await line('a render that passes the HUD feed\'s reason, later', 'No link to Cluster renderer — update it in the Store');
+        hudAlone('starting');
+        await line('the HUD alone starting', 'Starting…');
+        hudAlone('showing');
+        await line('the HUD alone showing', 'Working on the HUD');
+        c.showOn('cluster');
+        await until('the cluster again', () => render.cluster === 1 && render.hud === 0 && c.renderStatus.cluster === 1 &&
+            c.renderStatus.hud === 0 && patch.map.cluster === 1 && patch.map.hud === 0);
+        await sleep(100);
+        render._set('idle', 'sail', null, '');
+        await line('idle on the cluster again', 'Waiting for the map — open it in CarPlay');
+        /* Android Auto's patch in effect: CarPlay's not supported does not hide the map */
+        patch.aa = { state: 'patched', dpi: 160, density: 160, densities: [150, 400, 10], removable: true };
+        patch.conflict = 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)';
+        status('original');
+        render.stream(true);
+        await line('Android Auto\'s map, CarPlay not supported', 'Working', false);
+        c.close();
+    });
+
+test('summary() without the daemon: the marker\'s pending change; the render not reachable, just after the head unit started and later',
+    async () => {
+        let up = 30;
+        const c = controlUp(() => up);
+        c.open();
+        await until('both absent', () => c.patch.link === 'absent' && c.render.link === 'absent');
+        assert.strictEqual(c.summary(), 'Cluster map: Waiting for iDrive to start');
+        up = 181;
+        assert.strictEqual(c.summary(), 'Cluster map: No link to Cluster renderer — update it in the Store');
+        fs.writeFileSync(PENDING, JSON.stringify({ action: 'apply' }) + '\n');
+        assert.strictEqual(c.summary(), 'Cluster map: Connects after a restart');
+        fs.writeFileSync(PENDING, JSON.stringify({ action: 'revert' }) + '\n');
+        assert.strictEqual(c.summary(), 'Cluster map: Restart iDrive to finish');
+        assert.strictEqual(c.canFix(), false, 'no daemon: no Patch');
+        fs.unlinkSync(PENDING);
+        c.close();
+    });
+
+test('Android Auto\'s section offered unless Android Auto is not supported or built in with nothing of ours to remove', async (render, patch) => {
+    const c = control();
+    assert.strictEqual(c.aaOffered(), true, 'nothing known: offered');
+    c.open();
+    await until('Android Auto known', () => c.aa() && c.aa().state === 'original');
+    assert.strictEqual(c.aaOffered(), true, 'not patched: offered');
+    const KI4 = 'not supported on this cluster (KI_KOMBI_VARIANT 4)';
+    /* [aa, offered, Remove patch can act]; removable absent: a patchd without it */
+    for (const [aa, offered, removable] of [[{ state: 'absent' }, false, false],
+        [{ state: 'original', conflict: 'no Android Auto on this head unit' }, false, false],
+        [{ state: 'original', conflict: KI4 }, false, false],
+        [{ state: 'original', conflict: 'built in on this cluster' }, false, false],
+        [{ state: 'original', conflict: 'not patchable (edit sites not found)' }, false, false],
+        [{ state: 'original', conflict: 'changed on disk since the install' }, true, false],
+        [{ state: 'patched', dpi: 160 }, true, true],
+        /* patched while the coding could not be read, refused since: Remove patch still takes it off */
+        [{ state: 'patched', dpi: 160, removable: true, conflict: KI4 }, true, true],
+        [{ state: 'original', removable: false, conflict: KI4 }, false, false],
+        [{ state: 'patched', dpi: 160, conflict: 'built in on this cluster' }, true, true],
+        [{ state: 'error', error: 'aapd failed to start', removable: true, conflict: 'built in on this cluster' }, true, true],
+        [{ state: 'unknown', pending: 'revert', aapd: 'deferred', removable: false, conflict: KI4 }, false, false]]) {
+        patch.aa = Object.assign({ density: 160, densities: [150, 400, 10] }, aa);
+        patch.announce('patched', 'high', null);
+        await until(JSON.stringify(aa), () => c.aa() && c.aa().state === aa.state && c.aa().conflict === aa.conflict &&
+            c.aa().removable === aa.removable);
+        assert.strictEqual(c.aaOffered(), offered, JSON.stringify(aa));
+        assert.strictEqual(c.canDisableAa(), removable, `Remove patch: ${JSON.stringify(aa)}`);
+    }
+    /* while another change runs: Remove patch waits, the section stays */
+    patch.aa = Object.assign({ density: 160, densities: [150, 400, 10] }, { state: 'patched', dpi: 160, removable: true, conflict: KI4 });
+    patch.busy = true;
+    patch.announce('patched', 'high', null);
+    await until('CarPlay busy', () => c.busy() && c.aa() && c.aa().conflict === KI4);
+    assert.strictEqual(c.canDisableAa(), false, 'busy: Remove patch waits');
+    assert.strictEqual(c.aaOffered(), true, 'busy: the section stays');
+    patch.busy = false;
     c.close();
 });
 

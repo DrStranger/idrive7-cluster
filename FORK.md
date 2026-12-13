@@ -13,5 +13,9 @@ source of the mgu Store (channel: releases), beside [DrStranger/idrive7-apps](ht
   is released from here with the next version.
 - Changes made here are listed in each component's CHANGELOG and, per GPLv3 section 5a, dated in the files they touch.
   First change (2026-12-13): the kits and the app package carry their licence texts and SOURCE.md.
+  2026-12-13: cluster-render's HUD slot probe (native/cluster-render/PROTOCOL.md "Probing the HUD's slots"), on by
+  default here (`hud_probe = 0` turns it off).
+  2026-12-13: Maps on cluster's simpler page: the main page, the More page, Logs under More
+  (apps/robertn_waze_cluster/package/CHANGELOG.md).
 
 All of it stays GPL-3.0-or-later (the client parts of cluster-render MPL-2.0), as upstream.

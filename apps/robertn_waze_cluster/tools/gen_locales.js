@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the More page's title (SID_WOC_MORE).
 'use strict';
 /**
  * Writes the app's languages from locales/<code>.json (one file per
@@ -16,8 +17,8 @@
  * package/locales/<code>.json (each language's compact word map, loaded on
  * demand), and the RHMI text files
  * (rhmiData/variantGroups/Common/texts of the staged tree): the string ids
- * the HMI shows itself (RHMI_TEXTS: the tile's name, the Logs page's
- * title), en_GB.json and en_US.json in English and those each language
+ * the HMI shows itself (RHMI_TEXTS: the tile's name, the More and Logs
+ * pages' titles), en_GB.json and en_US.json in English and those each language
  * names in its words, English where it has none.
  *
  *   node tools/gen_locales.js
@@ -35,6 +36,7 @@ const TEXTS = path.join(TREE, 'rhmiData', 'variantGroups', 'Common', 'texts');
 /* The string ids of application.json and uiDescription.json, in English. */
 const RHMI_TEXTS = {
     SID_WOC_TITLE: 'Maps on cluster',
+    SID_WOC_MORE: 'Maps on cluster: more',
     SID_WOC_LOGS: 'Logs'
 };
 

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: summary(), the main
+// page's line in plain words, canFix(), hostedMap(), detailText() and aaOffered() for the
+// simpler page; _carplay() sorts CarPlay's state for them.
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
  * sockets. No OAP runtime: the app opens both while one of its pages is
@@ -18,6 +21,7 @@
  *                    "target","page","reason","hide_bmw_guidance","guide_disabled","cluster","hud",
  *                    "hud_state","hud_width_pct","hud_x","hud_y","hud_keep_shown"}
  *                   (hud_keep_shown 0|1, absent from a tool before it)
+ *                   (hosted 1 while an app hosts the map in its own layout, absent otherwise)
  *                   (unsupported: the head unit refuses the tool, which stays idle)
  *                   (idle's reason: why a live stream shows no map; hide_bmw_guidance 0|1,
  *                    absent from a tool before the switch; guide_disabled 1: the cluster
@@ -91,6 +95,7 @@
 const EventEmitter = require('events');
 const fs = require('fs');
 const net = require('net');
+const os = require('os');
 const { t } = require('./i18n.js');
 
 const RENDER_PATH = '/dev/shm/waze-on-cluster/ctl.sock';
@@ -123,6 +128,13 @@ const HUD_MOVE_PX = 10, HUD_MOVE_MAX = 400, HUD_ASKED_MS = 300;
 /* how long a load waits for the render to show the stored settings */
 const STORED_MS = 1000;
 const MOVES = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+/* The render's reasons summary() reads: an app (a Cat Clusters theme) that hosts the
+ * map hides it, and the render's own link to cluster-render, down for a while or not yet. */
+const HOST_HIDDEN = 'hidden by the app it is shown in';
+const RENDERER_DOWN = 'cluster renderer not reachable';
+const RENDERER_WAIT = 'waiting for the cluster renderer';
+/* For this long after the head unit starts, a render not yet reachable is still starting. */
+const BOOT_WAIT_S = 180;
 
 /* One newline-delimited-JSON stream socket, reconnecting while open.
  * link: 'down' | 'up' | 'absent' (ENOENT) | 'refused' (ECONNREFUSED) | 'failed'.
@@ -339,6 +351,26 @@ function failedText(st, product, canPatch) {
     return canPatch ? t('Failed — press Patch to try again') : t('Failed');
 }
 
+/* conflictText's state as summary() sorts it: 'builtIn', 'unsupported',
+ * 'unavailable' (unreadable), 'fixable' (Patch plans again past it) or
+ * 'broken' (changed by another tool). */
+function conflictKind(conflict) {
+    return /^built in on this cluster/.test(conflict || '') ? 'builtIn' : unsupported(conflict) ? 'unsupported'
+        : /unreadable/.test(conflict || '') ? 'unavailable' : retryable(conflict) ? 'fixable' : 'broken';
+}
+
+/* failedText's state, sorted as conflictKind's. */
+function failedKind(st, canPatch) {
+    const why = st.error || st.reason;
+    if (st.conflict && why && why.indexOf(st.conflict) >= 0) {
+        return conflictKind(st.conflict);
+    }
+    if (why && /^(not supported|not patchable|built in)/.test(why)) {
+        return conflictKind(why);
+    }
+    return canPatch ? 'fixable' : 'broken';
+}
+
 /* Where a render status shows the map: 'cluster', 'hud', 'both', 'off'
  * (neither), or null while it has not said. */
 function shownOnOf(rs) {
@@ -384,6 +416,7 @@ class WazeClusterControl extends EventEmitter {
         super();
         const o = options || {};
         this._log = o.log || { info() {}, warn() {} };
+        this._uptime = o.uptime || (() => os.uptime());   /* seconds since the head unit started */
         this._pendingPath = o.pendingPath || PENDING_PATH;
         this._aaPendingPath = o.aaPendingPath || AA_PENDING_PATH;
         this._bootIdPath = o.bootIdPath || BOOT_ID_PATH;
@@ -842,38 +875,152 @@ class WazeClusterControl extends EventEmitter {
 
     /* CarPlay's patch, in the words both sections use. */
     _carplayState() {
+        return this._carplay().text;
+    }
+
+    /* CarPlay's patch: {kind, text}, the text in the words both sections
+     * use, the kind as summary() and canFix() sort it: 'connecting',
+     * 'unavailable', 'patchedAfterRestart', 'removedAfterRestart',
+     * 'patching', 'removing', 'unsupported', 'builtIn', 'fixable' (Patch
+     * puts it right), 'broken' or 'patched'. */
+    _carplay() {
+        const is = (kind, text) => ({ kind, text });
         const p = this.patch.link;
         if (p === 'down') {
-            return t('Connecting…');
+            return is('connecting', t('Connecting…'));
         }
         const pending = this.pending(), ps = this.patchStatus;
         if (pending === 'apply' && ps && unsupported(ps.conflict)) {
-            return conflictText(ps.conflict, 'CarPlay');
+            return is(conflictKind(ps.conflict), conflictText(ps.conflict, 'CarPlay'));
         }
         if (pending) {
-            return pending === 'revert' ? t('Removed after restart') : t('Patched after restart');
+            return pending === 'revert' ? is('removedAfterRestart', t('Removed after restart'))
+                : is('patchedAfterRestart', t('Patched after restart'));
         }
         if (p !== 'up' || !ps) {
-            return p === 'up' ? t('Connecting…') : t('Unavailable');
+            return p === 'up' ? is('connecting', t('Connecting…')) : is('unavailable', t('Unavailable'));
         }
         if (ps.state === 'busy' || ps.busy === 'carplay') {
-            return this._lastPatchCmd === 'revert' ? t('Removing patch…') : t('Patching…');
+            return this._lastPatchCmd === 'revert' ? is('removing', t('Removing patch…')) : is('patching', t('Patching…'));
         }
         if (ps.state === 'error') {
-            return unsupported(ps.conflict) ? conflictText(ps.conflict, 'CarPlay') : failedText(ps, 'CarPlay', this.canEnable());
+            const canPatch = this.canEnable();
+            return unsupported(ps.conflict) ? is(conflictKind(ps.conflict), conflictText(ps.conflict, 'CarPlay'))
+                : is(failedKind(ps, canPatch), failedText(ps, 'CarPlay', canPatch));
         }
         if (ps.recovered && ps.state !== 'patched' && !unsupported(ps.conflict)) {
-            return t('Removed — head unit kept restarting');
+            return is('fixable', t('Removed — head unit kept restarting'));
         }
         if (ps.conflict && (ps.state !== 'patched' || unsupported(ps.conflict))) {
-            return conflictText(ps.conflict, 'CarPlay');
+            return is(conflictKind(ps.conflict), conflictText(ps.conflict, 'CarPlay'));
         }
         if (ps.state === 'patched') {
-            return this._outdated(ps) ? t('Update needed') : t('Patched');
+            return this._outdated(ps) ? is('fixable', t('Update needed')) : is('patched', t('Patched'));
         }
         /* Not applied: turned off with Remove patch, or not yet (an install
          * that could not plan it, a car software update since). */
-        return ps.state === 'original' ? (ps.removed === 'user' ? t('Removed') : t('Not patched')) : t('Partly patched');
+        return ps.state === 'original' ? is('fixable', ps.removed === 'user' ? t('Removed') : t('Not patched'))
+            : is('broken', t('Partly patched'));
+    }
+
+    /* The main page's Patch: CarPlay's Patch while its state asks for it
+     * (Not patched, Removed, Update needed, removed after failed starts, a
+     * failure Patch tries again), not for one only Logs explain. */
+    canFix() {
+        return this.canEnable() && this._carplay().kind === 'fixable';
+    }
+
+    /* True while an app hosts the cluster map in its own layout (a Cat
+     * Clusters theme): the render says so, or that the app hides it. */
+    hostedMap() {
+        const rs = this.renderStatus;
+        return !!rs && (rs.hosted === 1 || rs.reason === HOST_HIDDEN);
+    }
+
+    /* The main page's line: the map in a few plain words, the same while
+     * nothing but numbers change (no frame rates); the render's own words
+     * go to detailText(). */
+    summary() {
+        return t('Cluster map: {0}', this._summary());
+    }
+
+    /* The first that holds: a change waiting for a restart; CarPlay's patch
+     * not there or under way (while Android Auto's is not in effect); Show
+     * on Off; the render not reachable; the map hosted, shown, starting,
+     * frozen or wrong; else waiting for the phone's map. */
+    _summary() {
+        if (this.restartNeeded()) {
+            return t('Restart iDrive to finish');
+        }
+        const cp = this._carplay().kind, viaAa = this._inEffect.androidAuto;
+        if (!viaAa && cp === 'unsupported') {
+            return t('Not supported in this car');
+        }
+        if (!viaAa && cp === 'builtIn') {
+            return t('Built into this car');
+        }
+        if (!viaAa && cp === 'fixable') {
+            return t('Not connected to CarPlay — press {0}', t('Patch'));
+        }
+        switch (cp) {
+        case 'patchedAfterRestart':
+            return t('Connects after a restart');
+        case 'removedAfterRestart':
+            return t('Restart iDrive to finish');
+        case 'patching':
+            return t('Connecting to CarPlay…');
+        case 'removing':
+            return t('Disconnecting from CarPlay…');
+        default:
+            break;
+        }
+        const on = this.shownOn();
+        if (on === 'off') {
+            return t('Turned off in {0}', t('Show on'));
+        }
+        const link = this.render.link, rs = this.renderStatus;
+        const early = this._uptime() < BOOT_WAIT_S;
+        if (link === 'down' || (link === 'up' && !rs)) {
+            return t('Connecting…');
+        }
+        if (link !== 'up' || rs.reason === RENDERER_DOWN) {
+            return early ? t('Waiting for iDrive to start') : t('No link to Cluster renderer — update it in the Store');
+        }
+        if (rs.reason === RENDERER_WAIT && early) {
+            return t('Waiting for iDrive to start');
+        }
+        /* On the HUD alone the render has no cluster feed to give a reason
+         * (state off) and passes on only the HUD feed's state, so a lost
+         * link to cluster-render reads as a bare error: just after the head
+         * unit started, most likely cluster-render not up yet; later it
+         * stays Something is wrong (README: If the map doesn't show). */
+        if (on === 'hud' && rs.state === 'off' && !rs.reason && rs.hud_state === 'error' && early) {
+            return t('Waiting for iDrive to start');
+        }
+        if (on !== 'hud' && this.hostedMap() && (rs.state === 'showing' || rs.reason === HOST_HIDDEN)) {
+            return t('Working inside the Cat Clusters theme');
+        }
+        switch (on === 'hud' ? rs.hud_state : rs.state) {
+        case 'showing':
+            return on === 'hud' ? t('Working on the HUD')
+                : on === 'both' && rs.hud_state === 'showing' ? t('Working on the cluster and the HUD') : t('Working');
+        case 'starting':
+            return t('Starting…');
+        case 'frozen':
+            return t('Picture frozen — reconnect the phone');
+        case 'unsupported':
+            return t('Not supported in this car');
+        case 'error':
+        case 'disabled':
+            return t('Something is wrong — see More › Logs');
+        default:
+            return cp === 'broken' ? t('Something is wrong — see More › Logs') : t('Waiting for the map — open it in CarPlay');
+        }
+    }
+
+    /* The More page's line for checks: the render's own words, frame rate and all. */
+    detailText() {
+        return t('Details: {0}', this._mapState());
     }
 
     /* The cluster map row: the shared render's map, while CarPlay's patch
@@ -936,14 +1083,18 @@ class WazeClusterControl extends EventEmitter {
      * or "assisted_driving_view"); '' otherwise, and with a tool that does
      * not report it. */
     turnCardHint() {
+        if (this.hostedMap()) {
+            return t('No turn card inside a Cat Clusters theme');
+        }
         const v = this.renderStatus && this.renderStatus.turn_card_blocked;
         return v === 'off' || v === 'assisted_driving_view'
             ? t('Instrument cluster › Central display area: Map view or Route preview') : '';
     }
 
-    /* The card follows the map on the cluster. */
+    /* The card follows the map on the cluster, in its own slot: none while
+     * an app hosts the map. */
     canSetTurnCard() {
-        return this.turnCard() !== null && this.clusterOn() !== false;
+        return this.turnCard() !== null && this.clusterOn() !== false && !this.hostedMap();
     }
 
     /* The next of off, below the arrow, at the top; the render's next
@@ -1004,11 +1155,6 @@ class WazeClusterControl extends EventEmitter {
         return this.connectedPatch() && ps && ps.aa ? ps.aa : null;
     }
 
-    _aaIdle() {
-        const aa = this.aa();
-        return !!aa && !this.busy() && !aa.pending;
-    }
-
     /* Nothing runs: a change may start, also while another one waits for
      * the next head-unit start (patchd then plans or turns off again, and
      * that start applies the last one). */
@@ -1040,12 +1186,19 @@ class WazeClusterControl extends EventEmitter {
         return this._aaFree() && (!this._aaBlocked() || retryable(aa.conflict)) && aa.pending !== 'apply' && ['original', 'unknown', 'error'].includes(aa.state);
     }
 
-    canDisableAa() {
+    /* A patch of ours on aapd that Remove patch would take off, while
+     * nothing runs or not: patchd's removable, else (a patchd without it)
+     * a patch state with nothing waiting. */
+    _aaRemovable() {
         const aa = this.aa();
-        if (!aa || this.busy()) {
+        if (!aa) {
             return false;
         }
-        return aa.removable !== undefined ? aa.removable : this._aaIdle() && ['patched', 'unknown', 'error'].includes(aa.state);
+        return aa.removable !== undefined ? aa.removable : !aa.pending && ['patched', 'unknown', 'error'].includes(aa.state);
+    }
+
+    canDisableAa() {
+        return !this.busy() && this._aaRemovable();
     }
 
     /* Zoom out shows more map: a lower density, from the planned one. */
@@ -1112,6 +1265,15 @@ class WazeClusterControl extends EventEmitter {
 
     aaStatusText() {
         return t('Status: {0}', this._aaState());
+    }
+
+    /* False where Android Auto's map cannot be (Not supported..., Built
+     * in) and nothing of ours is left to remove: its section stays away;
+     * true otherwise, also while unknown, and while a patch from before
+     * (made while the coding could not be read, say) waits for Remove patch. */
+    aaOffered() {
+        const aa = this.aa();
+        return !aa || this._aaRemovable() || !unsupported(aa.state === 'absent' ? aa.conflict || 'no Android Auto' : aa.conflict);
     }
 
     /* Android Auto's patch, in the words both sections use. */
@@ -1408,5 +1570,5 @@ class WazeClusterControl extends EventEmitter {
 module.exports = {
     WazeClusterControl, LineSocket,
     RENDER_PATH, PATCH_PATH, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
-    SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, renderCommands
+    SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, BOOT_WAIT_S, renderCommands
 };

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+A simpler page: the first line says how the map is doing in a few words
+(`Cluster map: Working`, `Not connected to CarPlay — press Patch`,
+`Restart iDrive to finish`…), then Show on, Hide BMW's turn box, and
+Patch and Restart head unit only when they are needed; everything else,
+Logs included, is under **More: HUD, CarPlay, logs**. **Remove patch**
+takes a second press within 5 seconds. In Russian the patch is «карта»
+(**Подключить карту**, **Отключить карту**) and the head unit iDrive.
+
 ## 0.7.2
 
 The package carries SOURCE.md, where its source is: this fork, DrStranger/idrive7-cluster.

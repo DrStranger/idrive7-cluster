@@ -1,42 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: a simpler main page (the
+// map's state in plain words, Show on, the turn box, Patch only when needed, the restart,
+// More) and the More page with the rest; Remove patch takes a second press.
 /**
  * robertn_waze_cluster - the control panel for the native
  * waze-on-cluster tool, which puts the CarPlay cluster map on the instrument
  * cluster. It drives the tool entirely from the HMI, so no shell is needed.
  *
- * The main page, one LT_State_Wide list in four sections, each under a
- * header row: General, HUD, CarPlay, Android Auto, then the restart's two
- * rows. General: Show on (a drop-down of Cluster, HUD, both and Off), the Own
- * settings for this driver checkbox (profile_sync.js; greyed while no driver
- * profile is detected), Cluster map (the shared render's map), the Hide
- * BMW's turn box checkbox (the render's setting; a press asks the render to
- * flip it), Logs. While any driver has own settings, Show on and the HUD's
- * checkbox, slider and position buttons are greyed until the driver profile
- * is settled (profile_sync.js), and the line under Own settings says when
- * it cannot be read. HUD: HUD map (the map
- * on the HUD), the Keep HUD map over BMW's pop-ups checkbox, the Size
- * slider, Position with Move left, Move right, Move up, Move down and
- * Centre; the checkbox, the slider and the position buttons are greyed
- * while the HUD is off or disabled after errors. CarPlay and Android Auto
- * have the same rows: Status, Patch, Remove patch; CarPlay adds CarPlay
- * Wi-Fi (the band, 5 GHz or 2.4 GHz) and, on 2.4 GHz, the line under it;
- * Android Auto adds Zoom with Zoom out and Zoom in, and the Hide phone's
- * turn card checkbox. Info rows read "Name: Value"; every on/off setting is
- * a checkbox. One that cannot act now is greyed, and while patchd runs any
- * operation every operation is. Every row stays on the page but six, the
- * only rows shown and hidden: the line under Own settings while the driver
- * profile cannot be read; the line under the turn card's rows while a
- * cluster setting keeps the card's manoeuvres away (it names the setting to
- * change); CarPlay Wi-Fi while CarPlay runs over Wi-Fi
- * and patchd knows the band, and its line on 2.4 GHz, CarPlay's last two
- * (only Android Auto's rows move); Restart head unit while a written change
- * waits for the next head-unit start, and the Restart row while it has
- * something to say, the page's last two (no row moves). Once patched, the
- * render puts the map on the cluster whenever the phone streams it, with no
- * button.
+ * The main page, one LT_State_Wide list, no section headers: Cluster map
+ * (the map in a few plain words, waze_cluster_control.js summary(); no
+ * focus), Show on (a drop-down of Cluster, HUD, both and Off; the first
+ * row the controller stops on), the Hide BMW's turn box checkbox (the
+ * render's setting; a press asks the render to flip it), Patch (CarPlay's,
+ * shown only while its state asks for it: canFix), Restart head unit and
+ * the Restart row, the line to turn the iPhone's Wi-Fi off and on (2.4
+ * GHz), and More: HUD, CarPlay, logs, which opens the More page.
  *
- * The Logs page (logs_control.js): Start capture and the Capture row, Save
+ * The More page (a child of the main page): General with the turn card's
+ * rows and the line under them (what to change while a cluster setting
+ * keeps the card's manoeuvres away; that there is no card while a Cat
+ * Clusters theme hosts the map, which greys the card's rows) and Own
+ * settings for this driver (profile_sync.js) with its line; CarPlay:
+ * Status, Patch (shown only while it can act), Remove patch (shown while
+ * it can act; the first press only asks for a second within ARM_MS),
+ * CarPlay Wi-Fi, and the restart's two rows again; HUD (experimental):
+ * HUD map, Keep HUD map over BMW's pop-ups, the Size slider, Position with
+ * Move left, Move right, Move up, Move down and Centre, all shown only
+ * while Show on includes the HUD; Android Auto: show / hide (none where
+ * Android Auto is not supported or built in and no patch of ours is left
+ * to remove: aaOffered), which shows or hides its
+ * Status, Patch, Remove patch (a second press too), Zoom with Zoom out and
+ * Zoom in, and the Hide phone's turn card checkbox; For checks: Details
+ * (the render's own words) and Logs. While any driver has own settings,
+ * Show on and the HUD's checkbox, slider and position buttons are greyed
+ * until the driver profile is settled (profile_sync.js), and the line under
+ * Own settings says when it cannot be read. Info rows read "Name: Value";
+ * every on/off setting is a checkbox; one that cannot act now is greyed,
+ * and while patchd runs any operation every operation is. Once patched,
+ * the render puts the map on the cluster whenever the phone streams it,
+ * with no button.
+ *
+ * The Logs page (logs_control.js; a child of the More page): Start capture and the Capture row, Save
  * logs and the Saved logs row, the QR code of the address a phone on the
  * car's hotspot downloads the saved archives from, that address, and the
  * archives. The app holds the logs socket while the page is visible; the QR
@@ -56,10 +61,11 @@
  * hide counts only after HIDE_SETTLE_MS. waze_cluster_control.js holds the
  * protocol.
  *
- * Every word on both pages is in the HMI's display language (src/i18n.js),
+ * Every word on the pages is in the HMI's display language (src/i18n.js),
  * read from HMIContext at start and on each change, which writes every row
- * again; English until then, and without it. The tile's name and the Logs
- * page's title are string ids the HMI shows itself (the RHMI text files).
+ * again; English until then, and without it. The tile's name and the More
+ * and Logs pages' titles are string ids the HMI shows itself (the RHMI text
+ * files).
  */
 'use strict';
 
@@ -124,8 +130,25 @@ const LOGS_STATUS = 'wocLogsStatus';
 const LOGS_QR = 'wocLogsQr';
 const LOGS_URL = 'wocLogsUrl';
 const LOGS_ROW_NAMES = Array.from({ length: LOGS_ROWS }, (_, i) => `wocLogsRow${i + 1}`);
+const MORE_STATE = 'ST_OnlineApps_WazeClusterMore';
+const MORE_NAME = 'wocMore';
+const FIX_NAME = 'wocFix';
+const RESTART2_NAME = 'wocRestart2';
+const RESTART_STATUS2_NAME = 'wocRestartStatus2';
+const HEAD_CARPLAY_NAME = 'wocHeadCarPlay';
+const HEAD_AA_NAME = 'wocHeadAa';
+const AA_MORE_NAME = 'wocAaMore';
+const HEAD_CHECKS_NAME = 'wocHeadChecks';
+const MAP_DETAIL_NAME = 'wocMapDetail';
+/* The More page's HUD rows, shown only while Show on includes the HUD; Android
+ * Auto's, shown only while unfolded (Patch and Remove patch also only while they act). */
+const HUD_ROW_NAMES = [HEAD_HUD_NAME, HUD_NAME, HUD_KEEP_NAME, HUD_SIZE_NAME, HUD_POS_NAME]
+    .concat(Object.values(HUD_MOVE_NAMES), [HUD_CENTRE_NAME]);
+const AA_ROW_NAMES = [HEAD_AA_NAME, AA_STATUS_NAME, AA_ZOOM_NAME, AA_ZOOM_OUT_NAME, AA_ZOOM_IN_NAME, AA_CARD_NAME];
 const ROW_CHARS = 90;
 const PRESS_DEDUPE_MS = 400;
+/* Remove patch: how long after its first press a second one turns the map off. */
+const ARM_MS = 5000;
 const HIDE_SETTLE_MS = 800;
 const LANG_INIT_WAIT_MS = 150;
 const HMI_CONTEXT = ['de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID'];
@@ -154,9 +177,12 @@ class WazeClusterApp extends OnlineApp {
         this._lastPress = {};
         this._written = {};
         this._visible = false;
-        this._pages = { main: false, logs: false };
+        this._pages = { main: false, more: false, logs: false };
         this._shownPage = 'main';   /* the page last shown, which shows again when the app does */
         this._hideTimer = null;
+        this._armed = {};           /* Remove patch pressed once: its timer, by component name */
+        this._aaOpen = false;       /* Android Auto's rows unfolded on the More page, for this run */
+        this._hudShown = false;     /* the HUD's rows shown: as Show on last said */
         this._qr = { url: undefined, file: null, chain: Promise.resolve() };
         this._sawForeground = false;
         this._shutdownPromise = null;
@@ -228,24 +254,36 @@ class WazeClusterApp extends OnlineApp {
     _setupRhmi(langReady) {
         const rhmi = this.rhmiApplication;
         this._state = rhmi.getByName(STATE_NAME);
+        this._moreState = rhmi.getByName(MORE_STATE);
         this._logsState = rhmi.getByName(LOGS_STATE);
-        if (!this._state || !this._logsState) {
-            return Promise.reject(new Error(`uiDescription has no ${STATE_NAME} or ${LOGS_STATE}`));
+        if (!this._state || !this._moreState || !this._logsState) {
+            return Promise.reject(new Error(`uiDescription has no ${STATE_NAME}, ${MORE_STATE} or ${LOGS_STATE}`));
         }
         const names = [STATUS_NAME, MAP_NAME, RESTART_STATUS_NAME, ENABLE_NAME, DISABLE_NAME, WIFI_NAME, WIFI_HINT_NAME, AA_STATUS_NAME,
             AA_ENABLE_NAME, AA_DISABLE_NAME, AA_ZOOM_NAME, AA_ZOOM_OUT_NAME, AA_ZOOM_IN_NAME, AA_CARD_NAME, RESTART_NAME, GUIDE_NAME, TURN_CARD_NAME, TURN_CARD_SHOW_NAME, TURN_CARD_HINT_NAME,
             HEAD_GENERAL_NAME, HEAD_HUD_NAME, SHOW_ON_NAME, PROFILE_NAME, PROFILE_STATUS_NAME, HUD_NAME, HUD_KEEP_NAME, HUD_SIZE_NAME, HUD_POS_NAME]
             .concat(Object.values(HUD_MOVE_NAMES), [HUD_CENTRE_NAME, CAPTURE_NAME, CAPTURE_STATUS,
-                LOGS_NAME, LOGS_SAVE, LOGS_STATUS, LOGS_QR, LOGS_URL], LOGS_ROW_NAMES);
+                LOGS_NAME, LOGS_SAVE, LOGS_STATUS, LOGS_QR, LOGS_URL], LOGS_ROW_NAMES,
+            [MORE_NAME, FIX_NAME, RESTART2_NAME, RESTART_STATUS2_NAME, HEAD_CARPLAY_NAME, HEAD_AA_NAME, AA_MORE_NAME,
+                HEAD_CHECKS_NAME, MAP_DETAIL_NAME]);
         names.forEach((name) => { this._components[name] = rhmi.getByName(name); });
         const missing = names.filter((name) => !this._components[name]);
         if (missing.length) {
             return Promise.reject(new Error(`uiDescription lacks ${missing.join(', ')}`));
         }
         this._bind(ENABLE_NAME, () => this._control.enableMap());
-        this._bind(DISABLE_NAME, () => this._control.disableMap());
+        /* the main page's Patch: CarPlay's, shown only while its state asks for it */
+        this._bind(FIX_NAME, () => this._control.enableMap());
+        this._bind(DISABLE_NAME, () => this._armedPress(DISABLE_NAME, () => this._control.canDisable(),
+            () => this._control.disableMap()));
         this._bind(AA_ENABLE_NAME, () => this._control.enableAa());
-        this._bind(AA_DISABLE_NAME, () => this._control.disableAa());
+        this._bind(AA_DISABLE_NAME, () => this._armedPress(AA_DISABLE_NAME, () => this._control.canDisableAa(),
+            () => this._control.disableAa()));
+        this._bind(AA_MORE_NAME, () => {
+            this._aaOpen = !this._aaOpen;
+            this._render();
+        });
+        this._bind(MORE_NAME, () => this._openState(MORE_STATE));
         this._bind(AA_ZOOM_OUT_NAME, () => this._control.zoom(-ZOOM_STEP));
         this._bind(AA_ZOOM_IN_NAME, () => this._control.zoom(ZOOM_STEP));
         this._bind(AA_CARD_NAME, () => {
@@ -254,6 +292,7 @@ class WazeClusterApp extends OnlineApp {
             this._control.toggleCard();
         });
         this._bind(RESTART_NAME, () => this._control.requestRestart());
+        this._bind(RESTART2_NAME, () => this._control.requestRestart());
         this._bind(GUIDE_NAME, () => {
             /* the HMI ticks or unticks the box itself; the render's answer
              * decides what it shows */
@@ -296,8 +335,7 @@ class WazeClusterApp extends OnlineApp {
         Object.keys(HUD_MOVE_NAMES).forEach((dir) => this._bind(HUD_MOVE_NAMES[dir], () => this._control.moveHud(dir)));
         this._bind(HUD_CENTRE_NAME, () => this._control.centreHud());
         this._bind(CAPTURE_NAME, () => this._control.capture());
-        this._bind(LOGS_NAME, () => Promise.resolve(rhmi.openState(LOGS_STATE))
-            .catch((err) => logger.warn(`openState ${LOGS_STATE} failed: ${err && err.message}`)));
+        this._bind(LOGS_NAME, () => this._openState(LOGS_STATE));
         this._bind(LOGS_SAVE, () => this._logs.save());
         // Presses also arrive as the application's raw 'userEvent'; both paths
         // land in _press, which keeps a press delivered twice to one.
@@ -329,6 +367,7 @@ class WazeClusterApp extends OnlineApp {
             this._renderLogs();
         });
         this._state.on('visible', (event) => this._pageVisible('main', isTrue(event && event.visible)));
+        this._moreState.on('visible', (event) => this._pageVisible('more', isTrue(event && event.visible)));
         this._logsState.on('visible', (event) => this._pageVisible('logs', isTrue(event && event.visible)));
         this._removeStaleQr();
         const waitLang = langReady ? Promise.race([langReady, new Promise((resolve) => {
@@ -337,7 +376,8 @@ class WazeClusterApp extends OnlineApp {
                 tm.unref();
             }
         })]) : Promise.resolve();
-        return Promise.all([this._state.updateResources(), this._logsState.updateResources(), waitLang]).then(() => {
+        return Promise.all([this._state.updateResources(), this._moreState.updateResources(), this._logsState.updateResources(),
+            waitLang]).then(() => {
             logger.info(`page ready: ${names.length} components found`);
             this._rhmiReady = true;
             this._render();
@@ -401,6 +441,34 @@ class WazeClusterApp extends OnlineApp {
         }
     }
 
+    _openState(name) {
+        const rhmi = this.rhmiApplication;
+        return Promise.resolve(rhmi.openState(name))
+            .catch((err) => logger.warn(`openState ${name} failed: ${err && err.message}`));
+    }
+
+    /* A button that acts on its second press: the first, while can() holds,
+     * changes its text for ARM_MS; a second within them runs act(). */
+    _armedPress(name, can, act) {
+        if (!can()) {
+            this._disarm(name);
+        } else if (this._armed[name]) {
+            this._disarm(name);
+            act();
+        } else {
+            this._armed[name] = setTimeout(() => {
+                delete this._armed[name];
+                this._render();
+            }, ARM_MS);
+        }
+        this._render();
+    }
+
+    _disarm(name) {
+        clearTimeout(this._armed[name]);
+        delete this._armed[name];
+    }
+
     /* The app manager inserts the public tile from application.json, with its
      * name and icon from the manager's own bundles, and hands it to the app at
      * start; the SDK emits 'entryPointExecute' on a tap. The app leaves the
@@ -429,6 +497,7 @@ class WazeClusterApp extends OnlineApp {
         /* the tile opens the main page, whichever page the app was left on;
          * its stack change may have come first and opened the Logs page's socket */
         this._shownPage = 'main';
+        this._pages.more = false;
         this._pages.logs = false;
         this._logs.close();
         this._setVisible(true);
@@ -438,7 +507,7 @@ class WazeClusterApp extends OnlineApp {
 
     /* ---- visibility ---- */
     /* One page shown or hidden. The logs socket follows the Logs page; the
-     * app counts as hidden once neither page has shown for HIDE_SETTLE_MS. */
+     * app counts as hidden once no page has shown for HIDE_SETTLE_MS. */
     _pageVisible(page, visible) {
         if (this._shutdownPromise) {
             return;
@@ -464,7 +533,7 @@ class WazeClusterApp extends OnlineApp {
             if (this._control.connectedPatch() && !this._profiles.loading() && (page === 'main' || !wasVisible)) {
                 this._profiles.load();
             }
-        } else if (!this._pages.main && !this._pages.logs) {
+        } else if (!this._pages.main && !this._pages.more && !this._pages.logs) {
             this._hideTimer = setTimeout(() => {
                 this._hideTimer = null;
                 this._setVisible(false);
@@ -474,8 +543,9 @@ class WazeClusterApp extends OnlineApp {
 
     _setVisible(visible) {
         if (!visible) {
-            this._pages = { main: false, logs: false };
+            this._pages = { main: false, more: false, logs: false };
             this._logs.close();
+            Object.keys(this._armed).forEach((name) => this._disarm(name));
         }
         if (this._shutdownPromise || this._visible === visible) {
             return;
@@ -544,12 +614,14 @@ class WazeClusterApp extends OnlineApp {
         }
     }
 
-    /* Shows or hides a component unless it already holds that state. */
+    /* Shows or hides a component unless it already holds that state (the
+     * slider has no setVisible, only the property). */
     _setVisibleComp(name, visible) {
         const key = `visible:${name}`;
         if (this._written[key] !== visible) {
             this._written[key] = visible;
-            Promise.resolve(this._components[name].setVisible(visible))
+            const comp = this._components[name];
+            Promise.resolve(comp.setVisible ? comp.setVisible(visible) : comp.setProperty('Visible', visible ? 1 : 0, 'UInt'))
                 .catch((err) => logger.warn(`${name} visibility failed: ${err && err.message}`));
         }
     }
@@ -569,29 +641,61 @@ class WazeClusterApp extends OnlineApp {
             return;
         }
         const c = this._control;
-        [[ENABLE_NAME, t('Patch')], [DISABLE_NAME, t('Remove patch')], [AA_ENABLE_NAME, t('Patch')], [AA_DISABLE_NAME, t('Remove patch')],
+        /* Remove patch asks for its second press only while it can act */
+        if (this._armed[DISABLE_NAME] && !c.canDisable()) {
+            this._disarm(DISABLE_NAME);
+        }
+        if (this._armed[AA_DISABLE_NAME] && !c.canDisableAa()) {
+            this._disarm(AA_DISABLE_NAME);
+        }
+        const removeText = (name) => (this._armed[name] ? t('Press again — the map turns off') : t('Remove patch'));
+        [[ENABLE_NAME, t('Patch')], [FIX_NAME, t('Patch')], [DISABLE_NAME, removeText(DISABLE_NAME)], [AA_ENABLE_NAME, t('Patch')],
+            [AA_DISABLE_NAME, removeText(AA_DISABLE_NAME)],
             [AA_ZOOM_OUT_NAME, t('Zoom out')], [AA_ZOOM_IN_NAME, t('Zoom in')], [HEAD_GENERAL_NAME, t('General')], [LOGS_NAME, t('Logs')],
-            [HEAD_HUD_NAME, t('HUD')],
+            [HEAD_HUD_NAME, t('HUD (experimental)')],
             [HUD_MOVE_NAMES.left, t('Move left')], [HUD_MOVE_NAMES.right, t('Move right')], [HUD_MOVE_NAMES.up, t('Move up')],
             [HUD_MOVE_NAMES.down, t('Move down')], [HUD_CENTRE_NAME, t('Centre')],
-            [RESTART_NAME, t('Restart head unit')]].forEach(([name, text]) => this._write(name, text));
+            [RESTART_NAME, t('Restart head unit')], [RESTART2_NAME, t('Restart head unit')],
+            [MORE_NAME, t('More: HUD, CarPlay, logs')], [HEAD_CHECKS_NAME, t('For checks')],
+            [AA_MORE_NAME, this._aaOpen ? t('Android Auto: hide') : t('Android Auto: show')]].forEach(([name, text]) => this._write(name, text));
         this._write(STATUS_NAME, c.statusText());
-        this._write(MAP_NAME, c.mapText());
+        this._write(MAP_NAME, c.summary());
+        this._write(MAP_DETAIL_NAME, c.detailText());
         this._write(AA_STATUS_NAME, c.aaStatusText());
         this._write(AA_ZOOM_NAME, c.zoomText());
         this._write(AA_CARD_NAME, c.cardText());
         this._setSelected(AA_CARD_NAME, c.cardHidden());
         this._write(CAPTURE_NAME, c.captureButtonText());
         this._write(CAPTURE_STATUS, c.captureText());
-        [[ENABLE_NAME, c.canEnable()], [DISABLE_NAME, c.canDisable()],
+        [[ENABLE_NAME, c.canEnable()], [FIX_NAME, c.canFix()], [DISABLE_NAME, c.canDisable()],
             [AA_ENABLE_NAME, c.canEnableAa()], [AA_DISABLE_NAME, c.canDisableAa()],
             [AA_ZOOM_OUT_NAME, c.canZoom(-ZOOM_STEP)], [AA_ZOOM_IN_NAME, c.canZoom(ZOOM_STEP)],
-            [AA_CARD_NAME, c.canToggleCard()], [CAPTURE_NAME, c.canCapture()], [RESTART_NAME, c.canRestart()]]
+            [AA_CARD_NAME, c.canToggleCard()], [CAPTURE_NAME, c.canCapture()], [RESTART_NAME, c.canRestart()],
+            [RESTART2_NAME, c.canRestart()]]
             .forEach(([name, enabled]) => this._setEnabled(name, enabled));
+        /* Patch and Remove patch: shown only while they can act; the main
+         * page's Patch only while CarPlay's state asks for it */
+        this._setVisibleComp(FIX_NAME, c.canFix());
+        this._setVisibleComp(ENABLE_NAME, c.canEnable());
+        this._setVisibleComp(DISABLE_NAME, c.canDisable());
         const restartText = c.restartText();
-        this._setVisibleComp(RESTART_NAME, c.restartNeeded() || c.restartRequested());
-        this._write(RESTART_STATUS_NAME, restartText);
-        this._setVisibleComp(RESTART_STATUS_NAME, restartText !== '');
+        [[RESTART_NAME, RESTART_STATUS_NAME], [RESTART2_NAME, RESTART_STATUS2_NAME]].forEach(([button, line]) => {
+            this._setVisibleComp(button, c.restartNeeded() || c.restartRequested());
+            this._write(line, restartText);
+            this._setVisibleComp(line, restartText !== '');
+        });
+        /* the HUD's rows while Show on includes the HUD (as last said while it says nothing) */
+        const shownOnNow = c.shownOn();
+        if (shownOnNow !== null) {
+            this._hudShown = shownOnNow === 'hud' || shownOnNow === 'both';
+        }
+        HUD_ROW_NAMES.forEach((name) => this._setVisibleComp(name, this._hudShown));
+        /* Android Auto: folded by default, gone where it is not supported and nothing is left to remove */
+        const aaOffered = c.aaOffered(), aaRows = aaOffered && this._aaOpen;
+        this._setVisibleComp(AA_MORE_NAME, aaOffered);
+        AA_ROW_NAMES.forEach((name) => this._setVisibleComp(name, aaRows));
+        this._setVisibleComp(AA_ENABLE_NAME, aaRows && c.canEnableAa());
+        this._setVisibleComp(AA_DISABLE_NAME, aaRows && c.canDisableAa());
         const wifi = c.wifiText(), hint = c.wifiHint();
         this._write(WIFI_NAME, wifi);
         this._setVisibleComp(WIFI_NAME, wifi !== '');
@@ -722,6 +826,7 @@ class WazeClusterApp extends OnlineApp {
         }
         logger.info(`robertn_waze_cluster shutdown: ${JSON.stringify(reason)}`);
         clearTimeout(this._hideTimer);
+        Object.keys(this._armed).forEach((name) => this._disarm(name));
         this._control.close();
         this._logs.close();
         this._profiles.stop();
