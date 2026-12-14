@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.8
+
 A copy of the centre screen on the cluster (experimental, off until Maps on
 cluster turns it on): while CarPlay is on the centre screen, a cluster
 theme's map window (Cat Clusters' Track, or any app hosting the map) shows

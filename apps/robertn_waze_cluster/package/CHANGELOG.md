@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.5
+
 **On the cluster** on the main page: **Copy of the CarPlay screen** puts a
 copy of the centre screen in the Cat Clusters theme's map window while
 CarPlay is on the centre screen, whatever the navigation app, its own cards
