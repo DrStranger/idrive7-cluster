@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.4
+
 **Size** under HUD goes up to 100 % on the F Series HUD (480x240): the map
 takes the HUD's whole width, 18 % larger than at 85 %, its edges can go past
 what the windshield shows, BMW's own gear, speed limit sign and speed sit over

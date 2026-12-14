@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.7
+
 On the F Series HUD (cluster-render's 480x240 in slot 0x373) the HUD map
 can be up to 100 % of the HUD's width, 480x212, its roads and labels 18 %
 larger than at 85 %; its edges can then go past what the windshield shows.
