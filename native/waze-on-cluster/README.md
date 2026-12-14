@@ -267,8 +267,15 @@ end does not come while its page is in the background.
 
 **Where the map shows.** The app's **Show on** sets the cluster, the HUD,
 both or neither (**Off**), at once. On the HUD the frames are scaled on the
-head unit to the size shown (**Size**, 30 % to 85 % of the HUD's width, or
-Standard, about 57 %), moved by **Position**, the corners rounded and a
+head unit to the size shown (**Size**, 30 % to 100 % of the HUD's width, or
+Standard, about 57 %; 100 %, the whole width, only on the F Series HUD,
+cluster-render's 480x240 in slot 0x373, and at most 85 % on the others, the
+800x480 one included, where wider is cut off at its edges: a larger size
+shows as 85 % there, and the status line's `hud_max_pct` says which; at
+100 % BMW's own gear, speed limit sign and speed sit over the map's left
+part), moved by **Position** (the status line says the size and place as
+asked too: `hud_width_asked`, `hud_x_asked`, `hud_y_asked`), the corners
+rounded and a
 night map's background made black, which the HUD shows as nothing. With
 both, the HUD gets up to half the upload budget, only what it uses. The
 HUD map steps aside while BMW's HUD lists and pop-ups show (never for route guidance),
@@ -577,3 +584,7 @@ extracted root file system of the unit.
 GPL-3.0-or-later (`LICENSE`). `abi/include/mfx/` is a subset of the Intel
 Media SDK headers under the MIT license (`abi/include/mfx/LICENSE`).
 Third-party files keep their own licenses.
+
+Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD
+map up to 100 % of the F Series HUD's width (Size, above), as `CHANGELOG.md`
+lists it.

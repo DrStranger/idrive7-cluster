@@ -89,6 +89,7 @@
     "Size: {0}": "Kích thước: {0}",
     "Standard": "Tiêu chuẩn",
     "{0} %": "{0}%",
+    "{0} % (widest)": "{0}% (tối đa)",
     "Position: {0}": "Vị trí: {0}",
     "Centre": "Chính giữa",
     "{0} px right": "{0} px sang phải",

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+On the F Series HUD (cluster-render's 480x240 in slot 0x373) the HUD map
+can be up to 100 % of the HUD's width, 480x212, its roads and labels 18 %
+larger than at 85 %; its edges can then go past what the windshield shows.
+Every other HUD, the 800x480 one included, keeps 85 % as the widest: a
+larger size is saved as asked and shown as 85 % there, and the status line's
+`hud_max_pct` says which. At 100 % there is no room sideways: the map stays
+centred across, the place asked is kept for a narrower size. The status line
+also says the size and place as asked (`hud_width_asked`, `hud_x_asked`,
+`hud_y_asked`), which the HUD may hold the map to less of. Maps on cluster
+released with it offers the larger sizes.
+
 ## 0.16.6
 
 The kit carries the MPL-2.0 text of the cluster-render client built into it and SOURCE.md, where its source is: this fork, DrStranger/idrive7-cluster.

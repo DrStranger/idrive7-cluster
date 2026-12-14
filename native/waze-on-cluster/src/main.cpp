@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: hud_max_pct and the size and place
+// as asked (hud_width_asked, hud_x_asked, hud_y_asked) in the status line.
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -85,7 +87,12 @@ std::string status_line(const FeedStatus &s, const char *turn_card, const char *
            ",\"cluster\":" + (s.cluster ? "1" : "0") +
            ",\"hud\":" + (s.hud ? "1" : "0") + ",\"hud_state\":" + json_escape(s.hud_state) +
            ",\"hud_width_pct\":" + std::to_string(s.hud_width_pct) +
+           /* only once the HUD's size is known */
+           (s.hud_max_pct ? ",\"hud_max_pct\":" + std::to_string(s.hud_max_pct) : std::string()) +
            ",\"hud_x\":" + std::to_string(s.hud_offset_x) + ",\"hud_y\":" + std::to_string(s.hud_offset_y) +
+           /* as asked: what the settings say, which a HUD may hold to less */
+           ",\"hud_width_asked\":" + std::to_string(s.hud_width_asked) +
+           ",\"hud_x_asked\":" + std::to_string(s.hud_x_asked) + ",\"hud_y_asked\":" + std::to_string(s.hud_y_asked) +
            ",\"hud_keep_shown\":" + (s.hud_keep_shown ? "1" : "0") +
            ",\"turn_card\":" + json_escape(turn_card) +
            /* only while a cluster setting keeps the card's manoeuvres away */

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
+// HUD's size (hud_max_pct: 100 % on the F Series HUD's 480x240, 85 % on the others), in the status.
 /* MapFeed: the decoded map as a video layer of the shared cluster renderer
  * (cluster-render, its PROTOCOL.md), and what the app is told about it.
  *
@@ -93,9 +95,6 @@
 
 namespace woc {
 
-/* The HUD map's widest size, % of the HUD's width: wider is cut off at its
- * edges. A larger hud_width_pct is held to it. */
-const unsigned kHudMaxPct = 85;
 /* The F Series HUD's scene (cluster-render's hud target in slot 0x373), and
  * the HUD map's default width there, % of the HUD's width: about the share
  * the kit's fitted box takes of the 800x480 HUD, so it sits inside what the
@@ -103,6 +102,19 @@ const unsigned kHudMaxPct = 85;
  * fitted box. */
 const uint32_t kFSeriesHudWidth = 480, kFSeriesHudHeight = 240;
 const unsigned kHudStandardPct = 57;
+/* The HUD map's widest size, % of the HUD's width, by the HUD's size (the
+ * renderer's hello): kHudMaxPct (680x300 on the 800x480 HUD: wider is cut off
+ * at its edges), and on the F Series HUD kFSeriesHudMaxPct, the whole scene's
+ * width (480x212 against 408x180 at 85 %: what the windshield shows of it,
+ * about 424x145, cuts its edges, its roads and labels 18 % larger). A larger
+ * hud_width_pct is held to it where the map is placed and kept as asked, so a
+ * HUD found to be another size (cluster-render's move to the F Series slot)
+ * takes its own. */
+const unsigned kHudMaxPct = 85, kFSeriesHudMaxPct = 100;
+inline unsigned hud_max_pct(uint32_t tw, uint32_t th)
+{
+    return tw == kFSeriesHudWidth && th == kFSeriesHudHeight ? kFSeriesHudMaxPct : kHudMaxPct;
+}
 
 struct FeedConfig {
     std::string socket = "/dev/shm/cluster-render/render.sock";
@@ -158,8 +170,11 @@ struct FeedStatus {
     bool cluster = true;           /* the cluster setting (MapFeeds) */
     bool hud = false;              /* the HUD setting (MapFeeds) */
     std::string hud_state = "off";   /* off, disabled, or the HUD feed's state */
-    unsigned hud_width_pct = 0;   /* the HUD map's size setting (0: the default) */
+    unsigned hud_width_pct = 0;   /* the HUD map's size setting (0: the default), held to hud_max_pct */
+    unsigned hud_max_pct = 0;     /* the widest on the HUD the renderer has (0: not known yet) */
     int hud_offset_x = 0, hud_offset_y = 0;   /* and where it is moved to from the centre */
+    unsigned hud_width_asked = 0;  /* the size and place as asked (the settings), which the HUD */
+    int hud_x_asked = 0, hud_y_asked = 0;    /* in effect may hold to less */
     bool hud_keep_shown = false;   /* the HUD map kept shown over the stock HMI's pop-ups */
 };
 
@@ -220,6 +235,9 @@ public:
      * the map is at (hud_offset_x/y, the status's) then is as far as it
      * goes, and the one asked for is kept for the next size. */
     void set_hud_offset(int dx, int dy);
+    /* The widest HUD map size on the HUD the renderer's hello names, 0 while
+     * not connected or on another target. */
+    unsigned hud_max() const;
     int hud_offset_x() const { return placed_x_; }
     int hud_offset_y() const { return placed_y_; }
     /* The HUD map kept shown over the stock HMI's pop-ups or not

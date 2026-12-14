@@ -89,6 +89,7 @@
     "Size: {0}": "Taille : {0}",
     "Standard": "Standard",
     "{0} %": "{0} %",
+    "{0} % (widest)": "{0} % (maximum)",
     "Position: {0}": "Position : {0}",
     "Centre": "Centre",
     "{0} px right": "{0} px à droite",

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
+// HUD's size (100 % on 480x240, 85 % on the others).
 /* Host test of the map feed (map_feed.h) against the shared cluster renderer
  * (cluster-render, the CR tree) on fake display backends, over its socket:
  * - the map is a contending content layer on the map target, covering the
@@ -1422,6 +1424,73 @@ static void renderer_hud_resized()
     run();
     ok("HUD of another size (353x203): the kit's fitted box, the whole width (352x156 at 0,23)",
        extent(r.layer_op(), &right, &bottom) && right == 352 && bottom == 179);
+
+    /* the widest size by the HUD's: the whole width on the F Series HUD, 85 % on the others */
+    const auto layers_now = [&] {
+        return std::count_if(r.ops.begin(), r.ops.end(), [](const std::string &o) {
+            return o.find("\"layer\"") != std::string::npos && o.find("\"kind\"") != std::string::npos;
+        });
+    };
+    feed.set_hud_width(100);
+    run();
+    ok("100 % asked on 353x203: held to 85 % (300x132 at 26,35), reported so",
+       extent(r.layer_op(), &right, &bottom) && right == 326 && bottom == 167 &&
+           feed.status("decode").hud_width_pct == 85 && feed.status("decode").hud_max_pct == 85);
+    ok("100 % asked on 353x203: the status says 100 % as asked", feed.status("decode").hud_width_asked == 100);
+    r.targets = "map:1088x480,panel:1920x720,hud:480x240";
+    r.hang_up();
+    run();
+    ok("100 % on 480x240: the whole width (480x212 at 0,14), reported as asked",
+       extent(r.layer_op(), &right, &bottom) && right == 480 && bottom == 226 &&
+           feed.status("decode").hud_width_pct == 100 && feed.status("decode").hud_max_pct == 100);
+    feed.set_hud_offset(800, 800);
+    ok("100 % on 480x240: no room sideways, 14 px down at most", feed.hud_offset_x() == 0 && feed.hud_offset_y() == 14);
+    feed.set_hud_offset(36, 0);
+    ok("100 % on 480x240: a map moved 36 px right stays where the whole width puts it", feed.hud_offset_x() == 0 &&
+       feed.status("decode").hud_offset_x == 0);
+    ok("100 % on 480x240: the status says the 36 px as asked", feed.status("decode").hud_x_asked == 36 &&
+       feed.status("decode").hud_y_asked == 0);
+    feed.set_hud_width(85);
+    run();
+    ok("85 % on 480x240 again: 408x180, the 36 px asked kept for it (at 72,30)",
+       feed.hud_offset_x() == 36 && extent(r.layer_op(), &right, &bottom) && right == 480 && bottom == 210 &&
+           feed.status("decode").hud_width_pct == 85 && feed.status("decode").hud_max_pct == 100);
+    feed.set_hud_offset(0, 0);
+    feed.set_hud_width(90);
+    run();
+    ok("90 % on 480x240: 432x188 at 24,25", extent(r.layer_op(), &right, &bottom) && right == 456 && bottom == 213);
+    r.targets = "map:1088x480,panel:1920x720,hud:800x480";
+    r.hang_up();
+    run();
+    ok("90 % asked on 800x480: held to 85 % (680x300 at 60,90), reported so",
+       extent(r.layer_op(), &right, &bottom) && right == 740 && bottom == 390 &&
+           feed.status("decode").hud_width_pct == 85 && feed.status("decode").hud_max_pct == 85);
+    const auto before = layers_now();
+    feed.set_hud_width(100);
+    run();
+    ok("100 % on 800x480: held to the same 85 %, the layer kept", layers_now() == before &&
+       feed.status("decode").hud_width_pct == 85);
+    feed.set_hud_width(85);
+    run();
+    feed.set_hud_width(95);
+    run();
+    ok("85 % and 95 % on 800x480: the same map, the layer kept", layers_now() == before);
+    feed.set_hud_width(100);   /* kept as asked, though the map stays */
+    run();
+    r.targets = "map:1088x480,panel:1920x720,hud:480x240";
+    r.hang_up();
+    run();
+    ok("480x240 again: the 100 % asked on 800x480 now the whole width", extent(r.layer_op(), &right, &bottom) && right == 480 && bottom == 226);
+    feed.set_hud_width(0);
+
+    /* no renderer yet: the HUD's size, and so its widest, not known; the size as asked */
+    FeedConfig lone_fc = fc;
+    lone_fc.socket = r.path + ".none";
+    lone_fc.hud_width_pct = 100;
+    MapFeed lone(lone_fc);
+    lone.poll(now);
+    ok("no renderer: the widest not known (no hud_max_pct), the size reported as asked (100 %)",
+       lone.status("decode").hud_max_pct == 0 && lone.status("decode").hud_width_pct == 100);
 }
 
 /* An exclusive alert of another app over a target: every layer under it
@@ -2158,7 +2227,8 @@ int main()
     hl = layer_on(2);
     ok("100 %: held to the widest, 85 % (680x300), the picture's shape kept, centred",
        hl && hl->params.rect.w == 680 && hl->params.rect.h == 300 && hl->params.rect.x == 60 && hl->params.rect.y == 90 &&
-           feeds.status("decode").hud_width_pct == 85);
+           feeds.status("decode").hud_width_pct == 85 && feeds.status("decode").hud_max_pct == 85);
+    ok("100 %: the feeds' status says 100 % as asked", feeds.status("decode").hud_width_asked == 100);
     feeds.set_hud_width(40);
     bpump(300, &f2);
     hl = layer_on(2);
@@ -2175,6 +2245,8 @@ int main()
     feeds.set_hud(false);
     bpump(2500, &f2);
     ok("HUD off again: its layer gone, the cluster's map as it was", !layer_on(2) && layer_on(0) && shown_r8("map", f2));
+    ok("HUD off: the HUD's widest not known, the size as set", feeds.status("decode").hud_max_pct == 0 &&
+       feeds.status("decode").hud_width_pct == 40);
     feeds.set_hud(true);
     bpump(2500, &f2);
     ok("a HUD feed made later takes the size", layer_on(2) && layer_on(2)->params.rect.w == 320);

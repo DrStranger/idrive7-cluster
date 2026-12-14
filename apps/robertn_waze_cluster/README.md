@@ -106,7 +106,13 @@ The app is in the head unit's display language.
   aside while BMW's pop-ups and lists show on the HUD (calls, Traffic
   Camera Information, the media source list). Ticked, it
   stays.
-- **Size:** how wide the map is on the HUD.
+- **Size:** how wide the map is on the HUD, 30 % to 100 % of its width on
+  the F Series HUD (480x240; at 100 % the map's edges go past what the
+  windshield shows, BMW's own gear, speed limit sign and speed sit over its
+  left part, and it cannot move sideways). On the 800x480 HUD 85 % is the widest (wider
+  is cut off at its edges): the slider goes back to it and the line reads
+  `Size: 85 % (widest)`. With a waze-on-cluster released before this it
+  stops at 85 % on every HUD.
 - **Move left / Move right / Move up / Move down** and **Centre:** where the
   map sits on the HUD.
 
@@ -298,4 +304,5 @@ GPL-3.0-or-later (`LICENSE`). Third-party files keep their own licenses.
 
 Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler
 page (the main page, the More page, Logs under More), as `package/CHANGELOG.md`
-lists them.
+lists them. 2026-12-14, DrStranger: the HUD map's Size up to 100 % on the F
+Series HUD.

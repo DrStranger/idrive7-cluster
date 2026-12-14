@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler main page and
 // the More page: their rows, an explicit table of when each row shows, Remove patch's second
-// press, the More page's visibility, Russian.
+// press, the More page's visibility, Russian. 2026-12-14, DrStranger: the HUD size slider's
+// end on the 800x480 and the F Series HUD.
 'use strict';
 /**
  * Runs the app's source modules (mgu-app.json, the entry first) against
@@ -713,6 +714,30 @@ async function main() {
         size.turn(-1);
         size.turn(-1);
         await until('smaller', () => size.text === 'Size: 50 %' && render.hudWidth === 50);
+        /* the widest the render's HUD shows: on the 800x480 HUD 85 %, the slider's end goes back to it and the
+         * line says so, a step past it sends nothing; on the F Series HUD's 480x240 the slider's end, 100 % */
+        render.hudMax = 85;
+        render.announce(render.state, render.reason);
+        size.setStepValue(HUD_SIZE_STEPS);
+        await until('85 %, the widest there', () => size.text === 'Size: 85 % (widest)' && render.hudWidth === 85 && size.cells['0:Value'] === 11);
+        await until('85 % saved', () => patch.received.some((m) => m.cmd === 'hud-size' && m.hud_width_pct === 85));
+        await sleep(350);
+        render.received.length = 0;
+        size.turn(1);
+        await until('a step past it: back to 85 %', () => size.cells['0:Value'] === 11 && size.text === 'Size: 85 % (widest)');
+        await sleep(100);
+        assert.deepStrictEqual(render.received, [], 'a step past the widest at the widest: nothing sent');
+        render.hudMax = 100;
+        render.announce(render.state, render.reason);
+        await until('85 %, not the widest on the F Series HUD', () => size.text === 'Size: 85 %');
+        size.setStepValue(HUD_SIZE_STEPS);
+        await until('100 % there', () => size.text === 'Size: 100 % (widest)' && render.hudWidth === 100 && size.cells['0:Value'] === HUD_SIZE_STEPS);
+        await until('100 % saved', () => patch.received.some((m) => m.cmd === 'hud-size' && m.hud_width_pct === 100));
+        size.setStepValue(4);
+        await until('50 % again', () => size.text === 'Size: 50 %' && render.hudWidth === 50 && size.cells['0:Value'] === 4);
+        render.hudMax = undefined;
+        render.announce(render.state, render.reason);
+        console.log('ok   the HUD map size: up to 100 % on the F Series HUD; on the 800x480 HUD the slider\'s end goes back to 85 %, the widest, said');
         byName.wocHudLeft.emit('action');
         await until('moved', () => byName.wocHudPos.text === 'Position: 10 px left' && byName.wocHudCentre.enabled === true);
         /* the HUD map over BMW's pop-ups: gives way by default; a press keeps it shown, the render's answer ticks it, patchd saves it */

@@ -17,5 +17,7 @@ source of the mgu Store (channel: releases), beside [DrStranger/idrive7-apps](ht
   default here (`hud_probe = 0` turns it off).
   2026-12-13: Maps on cluster's simpler page: the main page, the More page, Logs under More
   (apps/robertn_waze_cluster/package/CHANGELOG.md).
+  2026-12-14: the HUD map up to 100 % of the F Series HUD's width (480x240; 85 % stays the widest on the
+  others): waze-on-cluster and Maps on cluster (their CHANGELOGs).
 
 All of it stays GPL-3.0-or-later (the client parts of cluster-render MPL-2.0), as upstream.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
+// HUD's size in the renderer's hello (hud_max), the asked size kept for the next HUD and in the status.
 #include "map_feed.h"
 
 #include <algorithm>
@@ -398,7 +400,8 @@ crk::QuadRect MapFeed::quad(uint32_t tw, uint32_t th) const
     if (!pct) {
         q = crk::map_quad(tw, th, cfg_.video.w, cfg_.video.h);
     } else {
-        uint64_t w = (uint64_t)tw * (pct > kHudMaxPct ? kHudMaxPct : pct) / 100;
+        const unsigned cap = hud_max_pct(tw, th);
+        uint64_t w = (uint64_t)tw * (pct > cap ? cap : pct) / 100;
         uint64_t h = (w * cfg_.video.h + cfg_.video.w / 2) / cfg_.video.w;
         if (h > th) {
             h = th;
@@ -444,14 +447,27 @@ void MapFeed::set_hud_keep_shown(bool keep)
     }
 }
 
+unsigned MapFeed::hud_max() const
+{
+    uint32_t tw, th;
+    if (cfg_.target != "hud" || !client_.connected() || !target_size(client_.targets, "hud", &tw, &th))
+        return 0;
+    return hud_max_pct(tw, th);
+}
+
 void MapFeed::set_hud_width(unsigned pct)
 {
     if (pct == cfg_.hud_width_pct)
         return;
+    const unsigned was = cfg_.hud_width_pct;
     cfg_.hud_width_pct = pct;
     uint32_t tw, th;
     /* hosted, the host sizes it: the width waits for the HUD's own */
     if (cfg_.target != "hud" || !layer_ || hosted() || !target_size(client_.targets, "hud", &tw, &th))
+        return;
+    /* both held to the same widest: the same map */
+    const unsigned cap = hud_max_pct(tw, th);
+    if (was >= cap && pct >= cap)
         return;
     /* the texture's size changes with it: a new layer at the new size */
     log_info("render: HUD map %u%% wide", pct);
@@ -820,10 +836,14 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
     FeedStatus s;
     s.target = drawn_target();
     s.hosted = hosted();
-    s.hud_width_pct = cfg_.hud_width_pct;
+    s.hud_max_pct = hud_max();
+    s.hud_width_pct = s.hud_max_pct && cfg_.hud_width_pct > s.hud_max_pct ? s.hud_max_pct : cfg_.hud_width_pct;
     s.hud_offset_x = placed_x_;
     s.hud_keep_shown = cfg_.hud_keep_shown;
     s.hud_offset_y = placed_y_;
+    s.hud_width_asked = cfg_.hud_width_pct;
+    s.hud_x_asked = cfg_.hud_offset_x;
+    s.hud_y_asked = cfg_.hud_offset_y;
     s.upload_cap_kb = cap_kb_;
     s.upload_reason = budget_reason_;
     s.guide_hold = cfg_.guide_hold;

@@ -89,6 +89,7 @@
     "Size: {0}": "Veľkosť: {0}",
     "Standard": "Štandardná",
     "{0} %": "{0} %",
+    "{0} % (widest)": "{0} % (maximum)",
     "Position: {0}": "Poloha: {0}",
     "Centre": "Stred",
     "{0} px right": "{0} px vpravo",

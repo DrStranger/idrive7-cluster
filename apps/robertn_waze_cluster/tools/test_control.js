@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the main page's line
-// (summary) by its table, canFix, hostedMap and aaOffered.
+// (summary) by its table, canFix, hostedMap and aaOffered. 2026-12-14, DrStranger: the HUD
+// map's size to 100 % on the F Series HUD, 85 % at the widest on the others.
 'use strict';
 /**
  * Drives src/waze_cluster_control.js against tools/fakes.js.
@@ -454,27 +455,138 @@ test('the HUD disabled by the cluster renderer: Disabled after errors, the size 
     c.close();
 });
 
-test('the HUD map size as a slider: 5 % steps from 30 to 85 %, Standard at the step below its ~57 %', async (render, patch) => {
+test('the HUD map size as a slider: 5 % steps from 30 to 100 % on the F Series HUD, Standard at the step below its ~57 %', async (render, patch) => {
     render.hud = 1; patch.map.hud = 1;
+    render.hudMax = 100;   /* the F Series HUD's 480x240 */
     const c = control();
     c.open();
     await until('connected', () => c.connectedRender() && c.connectedPatch());
     render.stream(true);
     await until('on', () => c.renderStatus && c.canChangeHudSize());
+    assert.strictEqual(HUD_SIZE_STEPS, 14, '14 steps: 30 % to 100 %');
     assert.deepStrictEqual([c.hudSizeText(), c.hudSizeStep()], ['Size: Standard', 5], 'Standard at 55 %');
     c.setHudSizeStep(6);
     assert.deepStrictEqual([c.hudSizeText(), c.hudSizeStep()], ['Size: 60 %', 6], 'shown at once');
     await until('60 %', () => render.hudWidth === 60 && c.renderStatus.hud_width_pct === 60);
+    c.setHudSizeStep(11);
+    await until('85 %, not the widest here', () => c.renderStatus.hud_width_pct === 85 && c.hudSizeText() === 'Size: 85 %');
     c.setHudSizeStep(HUD_SIZE_STEPS);
-    await until('85 %', () => c.renderStatus.hud_width_pct === 85 && c.hudSizeStep() === HUD_SIZE_STEPS);
+    await until('100 %', () => c.renderStatus.hud_width_pct === 100 && c.hudSizeStep() === HUD_SIZE_STEPS);
+    assert.strictEqual(c.hudSizeText(), 'Size: 100 % (widest)', 'the widest, said');
     c.setHudSizeStep(0);
     await until('30 %', () => c.renderStatus.hud_width_pct === 30 && c.hudSizeText() === 'Size: 30 %');
     const sent = render.received.length;
     [-1, HUD_SIZE_STEPS + 1, 2.5, '3', 0].forEach((step) => c.setHudSizeStep(step));
     assert.strictEqual(render.received.length, sent, 'nothing sent past either end, between steps or for the same step');
-    await until('each one saved', () => patch.received.filter((m) => m.cmd === 'hud-size').map((m) => m.hud_width_pct).join() === '60,85,30');
+    await until('each one saved', () => patch.received.filter((m) => m.cmd === 'hud-size').map((m) => m.hud_width_pct).join() === '60,85,100,30');
     c.close();
     assert.deepStrictEqual([c.hudSizeText(), c.hudSizeStep()], ['Size: —', null], 'nothing known while closed');
+});
+
+test('the HUD map size on a HUD that shows 85 % at the widest (800x480), or from a render that does not say', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.hudMax = 85;
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    render.stream(true);
+    await until('on', () => c.renderStatus && c.canChangeHudSize());
+    c.setHudSizeStep(HUD_SIZE_STEPS);
+    assert.deepStrictEqual([c.hudSizeText(), c.hudSizeStep()], ['Size: 85 % (widest)', 11], 'the last step asks for 85 %, the widest');
+    await until('85 % on the render', () => render.hudWidth === 85 && c.renderStatus.hud_width_pct === 85);
+    const sent = render.received.length;
+    let changes = 0;
+    c.on('change', () => changes++);
+    c.setHudSizeStep(HUD_SIZE_STEPS - 1);
+    assert.strictEqual(render.received.length, sent, 'a step past 85 % at 85 %: nothing sent');
+    assert(changes > 0 && c.hudSizeStep() === 11, 'and the slider goes back to 85 %\'s step');
+    render.hudMax = null;   /* a render before hud_max_pct */
+    c.setHudSizeStep(6);
+    await until('60 %', () => render.hudWidth === 60 && c.hudSizeText() === 'Size: 60 %');
+    c.setHudSizeStep(HUD_SIZE_STEPS);
+    await until('85 % again', () => render.hudWidth === 85 && c.hudSizeStep() === 11 && c.hudSizeText() === 'Size: 85 % (widest)');
+    await until('saved as sent', () => patch.received.filter((m) => m.cmd === 'hud-size').map((m) => m.hud_width_pct).join() === '85,60,85');
+    c.close();
+});
+
+test('the HUD map size before the render knows its HUD\'s: shown as saved, at most 85 % asked', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.hudMax = 0;   /* a render that says once its HUD map's feed has the HUD's size */
+    render.hudWidth = 100;   /* saved on the F Series HUD */
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    render.stream(true);
+    await until('on', () => c.renderStatus && c.canChangeHudSize());
+    assert.deepStrictEqual([c.hudSizeText(), c.hudSizeStep()], ['Size: 100 %', HUD_SIZE_STEPS], 'as saved, at the slider\'s end');
+    c.setHudSizeStep(HUD_SIZE_STEPS - 1);
+    await until('85 %', () => render.hudWidth === 85 && c.hudSizeStep() === 11);
+    assert.deepStrictEqual(patch.received.filter((m) => m.cmd === 'hud-size').map((m) => m.hud_width_pct), [85], 'saved as sent');
+    c.close();
+});
+
+test('stored settings wider than the render\'s HUD shows: the render showing its widest shows them, nothing sent again', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.cluster = 1;
+    const stored = { cluster: 1, hud: 1, hud_width_pct: 100, hud_offset_x: 0, hud_offset_y: 0 };
+    for (const [max, width] of [[85, 85], [null, 85], [0, 100], [100, 100]]) {
+        Object.assign(render, { hudMax: max, hudWidth: width, hudX: 0, hudY: 0 });
+        const c = control();
+        c.open();
+        await until('connected', () => c.connectedRender() && c.connectedPatch());
+        await until('the render\'s status', () => c.renderStatus && c.renderStatus.hud_width_pct === width);
+        const sent = render.received.length, at = Date.now();
+        await c.showStored(stored, false);
+        assert(Date.now() - at < 500 && render.received.length === sent,
+            `hud_max_pct ${max}, ${width} % shown: shown at once, nothing sent (${render.received.length - sent} sent)`);
+        c.close();
+    }
+    Object.assign(render, { hudMax: 100, hudWidth: 85 });
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    await until('the render\'s status', () => c.renderStatus && c.renderStatus.hud_width_pct === 85);
+    await c.showStored(stored, false);
+    assert.strictEqual(render.hudWidth, 100, 'on the F Series HUD, 85 % shown for 100 % stored: 100 % sent');
+    c.close();
+});
+
+test('a driver profile changed while the F Series HUD still holds the map to 85 %: a render that says what was asked gets the new 100 %', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.cluster = 1;
+    /* the first ~10 s on the F40: the HUD's feed still has the 800x480 hello, so the widest is 85 %;
+     * the previous driver asked 85 %, the new one saved 100 % */
+    Object.assign(render, { hudMax: 85, hudWidth: 85, hudX: 0, hudY: 0, asked: { w: 85, x: 0, y: 0 } });
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    await until('the render\'s status', () => c.renderStatus && c.renderStatus.hud_width_asked === 85);
+    await c.showStored({ cluster: 1, hud: 1, hud_width_pct: 100, hud_offset_x: 0, hud_offset_y: 0 }, false);
+    assert.strictEqual(render.asked.w, 100, '100 % sent, though 85 % is shown either way for now');
+    assert.strictEqual(render.hudWidth, 85, 'still held to 85 % until the HUD\'s move');
+    const sent = render.received.length, at = Date.now();
+    await c.showStored({ cluster: 1, hud: 1, hud_width_pct: 100, hud_offset_x: 0, hud_offset_y: 0 }, false);
+    assert(Date.now() - at < 500 && render.received.length === sent, 'asked already: shown at once, nothing sent again');
+    c.close();
+});
+
+test('moving the HUD map up or down at 100 % on the F Series HUD keeps the side place asked for 85 %', async (render, patch) => {
+    render.hud = 1;
+    Object.assign(patch.map, { hud: 1, hud_width_pct: 100, hud_offset_x: 36 });
+    /* 100 %: no room sideways, the 36 px right asked for 85 % kept by the render */
+    Object.assign(render, { hudMax: 100, hudWidth: 100, hudX: 0, hudY: 0, hudMaxX: 0, asked: { w: 100, x: 36, y: 0 } });
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    render.stream(true);
+    await until('on', () => c.renderStatus && c.canChangeHudSize() && c.renderStatus.hud_x_asked === 36);
+    assert.strictEqual(c.hudPositionText(), 'Position: Centre', 'where it is');
+    c.moveHud('down');
+    await until('moved down', () => c.renderStatus.hud_y === 10);
+    assert.deepStrictEqual(render.asked, { w: 100, x: 36, y: 10 }, 'the side place as asked, kept');
+    await until('saved with it', () => { const p = patch.received.filter((m) => m.cmd === 'hud-pos').slice(-1)[0]; return p && p.hud_x === 36 && p.hud_y === 10; });
+    await until('nothing waits as asked', () => c.hudPositionText() === 'Position: 10 px down');
+    c.close();
 });
 
 test('the HUD map over BMW\'s pop-ups: gives way by default; a flip goes to the render and patchd, the render\'s status shows it; ' +

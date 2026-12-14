@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: hud_max_pct and the size and place as
+// asked (hud_*_asked) in the status.
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -14,8 +16,14 @@
  *                  (turn_card.h's kinds; "exit": a roundabout's, in degrees); kind "none": nothing
  *   tool -> owner  {"ev":"status",...,"hide_bmw_guidance":0|1,"guide_disabled":0|1,
  *                   "cluster":0|1,"hud":0|1,"hud_state":"off"|"disabled"|"idle"|"starting"|"showing"|...,
- *                   "hud_width_pct":...,"hud_x":...,"hud_y":...,"hud_keep_shown":0|1,
+ *                   "hud_width_pct":...,["hud_max_pct":...,]"hud_x":...,"hud_y":...,
+ *                   "hud_width_asked":...,"hud_x_asked":...,"hud_y_asked":...,"hud_keep_shown":0|1,
  *                   "turn_card":"off"|"bottom"|"top"}
+ *                  (hud_width_pct: the size in effect, held to hud_max_pct, the widest the
+ *                  renderer's HUD shows: 100 on the F Series HUD, 85 on the others; there
+ *                  only once the HUD map's feed knows the HUD's size; hud_x/hud_y: where the
+ *                  map is placed, which a wide map may hold nearer the centre; *_asked: the
+ *                  size and place as asked, the settings)
  *                  {"ev":"log","line":...}
  *
  * One connection is the owner; a second one is told "busy" and closed. */

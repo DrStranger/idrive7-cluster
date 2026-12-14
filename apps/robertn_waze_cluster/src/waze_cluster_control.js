@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: summary(), the main
 // page's line in plain words, canFix(), hostedMap(), detailText() and aaOffered() for the
-// simpler page; _carplay() sorts CarPlay's state for them.
+// simpler page; _carplay() sorts CarPlay's state for them. 2026-12-14, DrStranger: the HUD
+// map's size to 100 %, held to the widest the render's HUD shows (hudMaxPct), said there;
+// the render's size and place as asked in renderShows() and moveHud().
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
  * sockets. No OAP runtime: the app opens both while one of its pages is
@@ -19,7 +21,8 @@
  *                    the map's settings (patchd saves them)
  *     tool -> app   {"ev":"status","state":"idle"|"starting"|"showing"|"frozen"|"error"|"unsupported",
  *                    "target","page","reason","hide_bmw_guidance","guide_disabled","cluster","hud",
- *                    "hud_state","hud_width_pct","hud_x","hud_y","hud_keep_shown"}
+ *                    "hud_state","hud_width_pct","hud_x","hud_y","hud_keep_shown"; a newer one also
+ *                    "hud_max_pct" and the size and place as asked: "hud_width_asked","hud_x_asked","hud_y_asked"}
  *                   (hud_keep_shown 0|1, absent from a tool before it)
  *                   (hosted 1 while an app hosts the map in its own layout, absent otherwise)
  *                   (unsupported: the head unit refuses the tool, which stays idle)
@@ -115,9 +118,11 @@ const RESTART_FAILED = { refused: 'not accepted', stayed: 'the head unit stayed 
 
 /* The native central-map slot's size, which the patch advertises to the phone. */
 const SIZE = '1088x480';
-/* The HUD map's size: HUD_STEP_PCT steps from HUD_MIN_PCT to HUD_MAX_PCT (85 %, the widest the HUD shows
- * whole), HUD_SIZE_STEPS of them. Standard (0) counts as HUD_STANDARD_PCT, about what the fitted box is. */
-const HUD_MIN_PCT = 30, HUD_MAX_PCT = 85, HUD_STEP_PCT = 5, HUD_STANDARD_PCT = 57;
+/* The HUD map's size: HUD_STEP_PCT steps from HUD_MIN_PCT to HUD_MAX_PCT (the whole width, the widest the
+ * F Series HUD's 480x240 shows), HUD_SIZE_STEPS of them; a step past the widest the render's HUD shows (its
+ * status's hud_max_pct: 85 on the 800x480 HUD; HUD_OLD_MAX_PCT, the widest of every HUD before, from a render
+ * that does not say) asks for that widest. Standard (0) counts as HUD_STANDARD_PCT, about what the fitted box is. */
+const HUD_MIN_PCT = 30, HUD_MAX_PCT = 100, HUD_STEP_PCT = 5, HUD_STANDARD_PCT = 57, HUD_OLD_MAX_PCT = 85;
 const HUD_SIZE_STEPS = (HUD_MAX_PCT - HUD_MIN_PCT) / HUD_STEP_PCT;
 /* Where the map can show, the choices in their order on the page. */
 const SHOWN_ON = ['cluster', 'hud', 'both', 'off'];
@@ -396,10 +401,25 @@ function renderCommands(s) {
     return shows.map((d) => ({ cmd: d, on: on(s[d]) })).concat([hud]);
 }
 
-/* Whether the render's status shows map settings as patchd keeps them. */
+/* Whether the render's status shows map settings as patchd keeps them. A
+ * render that says the HUD map's size and place as asked (hud_width_asked,
+ * hud_x_asked, hud_y_asked) is compared by those: its HUD may hold the map to
+ * less (a size to hud_max_pct, a wide map nearer the centre), which another
+ * driver's settings could match too. An older one reports the size in
+ * effect: one saved wider than its HUD shows as that HUD's widest
+ * (hud_max_pct; HUD_OLD_MAX_PCT from a render that does not say, which holds
+ * every HUD to it), or as saved while it does not know its HUD's size yet. */
 function renderShows(rs, s) {
-    return rs.cluster === s.cluster && rs.hud === s.hud && rs.hud_width_pct === s.hud_width_pct &&
-        rs.hud_x === s.hud_offset_x && rs.hud_y === s.hud_offset_y &&
+    let width, place;
+    if (Number.isInteger(rs.hud_width_asked) && Number.isInteger(rs.hud_x_asked) && Number.isInteger(rs.hud_y_asked)) {
+        width = rs.hud_width_asked === s.hud_width_pct;
+        place = rs.hud_x_asked === s.hud_offset_x && rs.hud_y_asked === s.hud_offset_y;
+    } else {
+        const widest = Number.isInteger(rs.hud_max_pct) ? rs.hud_max_pct : HUD_OLD_MAX_PCT;
+        width = rs.hud_width_pct === s.hud_width_pct || rs.hud_width_pct === Math.min(s.hud_width_pct, widest);
+        place = rs.hud_x === s.hud_offset_x && rs.hud_y === s.hud_offset_y;
+    }
+    return rs.cluster === s.cluster && rs.hud === s.hud && width && place &&
         (!(s.hud_keep_shown === 0 || s.hud_keep_shown === 1) || rs.hud_keep_shown === undefined || rs.hud_keep_shown === s.hud_keep_shown);
 }
 
@@ -714,9 +734,11 @@ class WazeClusterControl extends EventEmitter {
         return typeof v === 'number' ? v : null;
     }
 
+    /* At the widest the render's HUD shows, the line says so: a slider step
+     * past it goes back to it. */
     hudSizeText() {
         const w = this.hudWidth();
-        return t('Size: {0}', w == null ? '—' : w === 0 ? t('Standard') : t('{0} %', w));
+        return t('Size: {0}', w == null ? '—' : w === 0 ? t('Standard') : w === this.hudMaxPct() ? t('{0} % (widest)', w) : t('{0} %', w));
     }
 
     /* The size and place change only while the HUD is on and not disabled. */
@@ -736,12 +758,26 @@ class WazeClusterControl extends EventEmitter {
         return Math.floor((pct - HUD_MIN_PCT) / HUD_STEP_PCT);
     }
 
-    /* The HUD map at a slider position: the render at once, patchd saves it. */
+    /* The widest the render's HUD shows: its status's hud_max_pct (once the
+     * HUD map's feed knows the HUD's size), otherwise HUD_OLD_MAX_PCT (a
+     * render that does not say holds every HUD to it). */
+    hudMaxPct() {
+        const m = this.renderStatus && this.renderStatus.hud_max_pct;
+        return Number.isInteger(m) && m >= HUD_MIN_PCT && m <= HUD_MAX_PCT ? m : HUD_OLD_MAX_PCT;
+    }
+
+    /* The HUD map at a slider position: the render at once, patchd saves it.
+     * A step past the widest asks for the widest; when that is the size
+     * already, nothing is sent and the slider goes back to its step. */
     setHudSizeStep(step) {
         if (!Number.isInteger(step) || step < 0 || step > HUD_SIZE_STEPS || !this.canChangeHudSize() || step === this.hudSizeStep()) {
             return;
         }
-        const pct = HUD_MIN_PCT + step * HUD_STEP_PCT;
+        const pct = Math.min(HUD_MIN_PCT + step * HUD_STEP_PCT, this.hudMaxPct());
+        if (pct === this.hudWidth()) {
+            this.emit('change');
+            return;
+        }
         this._askedHud = pct;
         clearTimeout(this._askedHudTimer);
         this._askedHudTimer = setTimeout(() => {
@@ -768,15 +804,24 @@ class WazeClusterControl extends EventEmitter {
         const s = this.renderStatus;
         return s && typeof s.hud_x === 'number' ? [s.hud_x, s.hud_y] : null;
     }
-    /* Moves it a step (left / right / up / down): the render moves it at once, patchd saves it. */
+    /* Moves it a step (left / right / up / down): the render moves it at once, patchd saves it.
+     * The way it moves goes from where it is; the other keeps the place as asked (the render's
+     * hud_x_asked / hud_y_asked), so a wide map the HUD holds nearer the centre (100 % on the
+     * F Series HUD: no room sideways) keeps the driver's place for a narrower size. */
     moveHud(dir) {
         const d = MOVES[dir];
         const at = this.hudOffset();
         if (!d || !at || !this.canChangeHudSize()) {
             return;
         }
+        const asked = this._askedPos || this._hudAskedPos() || at;
         const clamp = (v) => Math.max(-HUD_MOVE_MAX, Math.min(HUD_MOVE_MAX, v));
-        this._setHudPos(clamp(at[0] + d[0] * HUD_MOVE_PX), clamp(at[1] + d[1] * HUD_MOVE_PX));
+        this._setHudPos(d[0] ? clamp(at[0] + d[0] * HUD_MOVE_PX) : asked[0], d[1] ? clamp(at[1] + d[1] * HUD_MOVE_PX) : asked[1]);
+    }
+    /* The place as asked, from a render that says it; null otherwise. */
+    _hudAskedPos() {
+        const s = this.renderStatus;
+        return s && Number.isInteger(s.hud_x_asked) && Number.isInteger(s.hud_y_asked) ? [s.hud_x_asked, s.hud_y_asked] : null;
     }
     canCentreHud() {
         const at = this.hudOffset();
@@ -1507,10 +1552,12 @@ class WazeClusterControl extends EventEmitter {
             if (this._askedShownOn && this._askedShownOn === shownOnOf(msg)) {
                 this._askedShownOn = null;
             }
-            if (this._askedHud != null && msg.hud_width_pct === this._askedHud) {
+            if (this._askedHud != null && (msg.hud_width_pct === this._askedHud || msg.hud_width_asked === this._askedHud)) {
                 this._clearAskedHud();
             }
-            if (this._askedPos && msg.hud_x === this._askedPos[0] && msg.hud_y === this._askedPos[1]) {
+            /* placed there, or taken as asked by a HUD that holds it nearer the centre */
+            const a = this._askedPos;
+            if (a && ((msg.hud_x === a[0] && msg.hud_y === a[1]) || (msg.hud_x_asked === a[0] && msg.hud_y_asked === a[1]))) {
                 this._askedPos = null;
             }
             this._applyStored();

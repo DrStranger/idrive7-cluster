@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the render's hud_max_pct, the size
+// held to it; the size and place as asked (hud_*_asked).
 'use strict';
 /**
  * Stand-ins for the two native waze-on-cluster sockets, for tests and desk
@@ -145,6 +147,9 @@ class FakeRender extends LineServer {
         this.hudState = null;
         /* the HUD map kept shown over BMW's pop-ups (null: a tool without the field) */
         this.hudKeep = 0;
+        /* asked: {w, x, y}, the HUD map's size and place as asked, said as hud_width_asked,
+         * hud_x_asked, hud_y_asked (and taken from each command); null: a render before them */
+        this.asked = null;
         this.turnCard = 'top';   /* as shipped; null: a tool without the turn card */
         this.turnCardBlocked = null;   /* the cluster setting that keeps the card empty: 'off' or 'assisted_driving_view' */
         this._showTimer = null;
@@ -171,6 +176,10 @@ class FakeRender extends LineServer {
         if (this.hud !== null) {
             Object.assign(s, { cluster: this.cluster, hud: this.hud, hud_state: this.hud ? this.hudState || this.state : 'off',
                 hud_width_pct: this.hudWidth || 0, hud_x: this.hudX || 0, hud_y: this.hudY || 0 });
+            /* hudMax: the widest its HUD shows, said as hud_max_pct; 0: a render that says it once it
+             * knows its HUD's size, not yet; null: a render before hud_max_pct */
+            if (this.hudMax) s.hud_max_pct = this.hudMax;
+            if (this.asked) Object.assign(s, { hud_width_asked: this.asked.w, hud_x_asked: this.asked.x, hud_y_asked: this.asked.y });
             if (this.hudKeep !== null) s.hud_keep_shown = this.hudKeep;
         }
         /* turnCard null: a tool without the turn card */
@@ -227,9 +236,17 @@ class FakeRender extends LineServer {
         }
         if (msg.cmd === 'hud') {
             if (msg.on !== undefined) this.hud = Number(msg.on);
-            if (msg.hud_width_pct !== undefined) this.hudWidth = Number(msg.hud_width_pct);
+            /* held to the widest, as the render does: its HUD's; 100 while it does not know its HUD's
+             * size; 85, every HUD's, before hud_max_pct */
+            const widest = this.hudMax || (this.hudMax === 0 ? 100 : 85);
+            if (msg.hud_width_pct !== undefined) this.hudWidth = Math.min(Number(msg.hud_width_pct), widest);
+            if (this.asked) {
+                if (msg.hud_width_pct !== undefined) this.asked.w = Number(msg.hud_width_pct);
+                if (msg.hud_x !== undefined) this.asked.x = Number(msg.hud_x);
+                if (msg.hud_y !== undefined) this.asked.y = Number(msg.hud_y);
+            }
             /* held inside the HUD, as the render does, when hudMaxX is set */
-            const lim = (v) => (this.hudMaxX ? Math.max(-this.hudMaxX, Math.min(this.hudMaxX, v)) : v);
+            const lim = (v) => (typeof this.hudMaxX === 'number' ? Math.max(-this.hudMaxX, Math.min(this.hudMaxX, v)) : v);
             if (msg.hud_x !== undefined) this.hudX = lim(Number(msg.hud_x));
             if (msg.hud_y !== undefined) this.hudY = Number(msg.hud_y);
             if (msg.hud_keep_shown !== undefined && this.hudKeep !== null) this.hudKeep = Number(msg.hud_keep_shown);

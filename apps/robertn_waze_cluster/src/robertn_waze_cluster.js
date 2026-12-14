@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: a simpler main page (the
 // map's state in plain words, Show on, the turn box, Patch only when needed, the restart,
-// More) and the More page with the rest; Remove patch takes a second press.
+// More) and the More page with the rest; Remove patch takes a second press. 2026-12-14,
+// DrStranger: the HUD size slider shows the control's step after the SDK's own write.
 /**
  * robertn_waze_cluster - the control panel for the native
  * waze-on-cluster tool, which puts the CarPlay cluster map on the instrument
@@ -322,14 +323,18 @@ class WazeClusterApp extends OnlineApp {
             this._control.showOn(SHOWN_ON[ev && ev.row]);
             this._render();
         }));
-        /* the SDK writes the slider's new step after telling it: the step it
-         * shows is written again after that */
+        /* the SDK writes the slider's new step after telling it: the slider
+         * shows that step then, and the control's (a step past the widest
+         * the HUD shows goes back to the widest) is written again after that */
         this._components[HUD_SIZE_NAME].on('changed', (step) => {
             if (step !== this._written[`cell:${HUD_SIZE_NAME}:0:Value`]) {
                 logger.info(`SLIDER ${HUD_SIZE_NAME} ${step}`);
                 delete this._written[`cell:${HUD_SIZE_NAME}:0:Value`];
                 this._control.setHudSizeStep(step);
-                setImmediate(() => this._render());
+                setImmediate(() => {
+                    this._written[`cell:${HUD_SIZE_NAME}:0:Value`] = step;
+                    this._render();
+                });
             }
         });
         Object.keys(HUD_MOVE_NAMES).forEach((dir) => this._bind(HUD_MOVE_NAMES[dir], () => this._control.moveHud(dir)));

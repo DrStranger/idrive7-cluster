@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: sizes up to 100 % kept; the status
+// reports the size in effect and the HUD's widest (hud_max_pct) from the HUD map's feed, and the size
+// and place as asked (hud_width_asked, hud_x_asked, hud_y_asked).
 #include "map_feeds.h"
 
 #include <algorithm>
@@ -13,8 +16,8 @@ MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_
     : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud)
 {
     base_.target = "map";
-    if (base_.hud_width_pct > kHudMaxPct)
-        base_.hud_width_pct = kHudMaxPct;
+    if (base_.hud_width_pct > kFSeriesHudMaxPct)
+        base_.hud_width_pct = kFSeriesHudMaxPct;
     follow();
 }
 
@@ -95,8 +98,8 @@ void MapFeeds::set_picture_coming(bool coming)
 
 void MapFeeds::set_hud_width(unsigned pct)
 {
-    if (pct > kHudMaxPct)
-        pct = kHudMaxPct;
+    if (pct > kFSeriesHudMaxPct)
+        pct = kFSeriesHudMaxPct;
     base_.hud_width_pct = pct;
     if (hud_)
         hud_->set_hud_width(pct);
@@ -297,10 +300,16 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
             s.upload_reason = h.upload_reason;
         }
     }
-    s.hud_width_pct = base_.hud_width_pct;
+    /* the size in effect: held to the widest of the HUD the HUD's feed was
+     * told of (the cluster's hello can be older than the HUD's move) */
+    s.hud_max_pct = hud_ ? hud_->hud_max() : 0;
+    s.hud_width_pct = s.hud_max_pct && base_.hud_width_pct > s.hud_max_pct ? s.hud_max_pct : base_.hud_width_pct;
     s.hud_keep_shown = base_.hud_keep_shown;
     s.hud_offset_x = hud_ ? hud_->hud_offset_x() : base_.hud_offset_x;
     s.hud_offset_y = hud_ ? hud_->hud_offset_y() : base_.hud_offset_y;
+    s.hud_width_asked = base_.hud_width_pct;
+    s.hud_x_asked = base_.hud_offset_x;
+    s.hud_y_asked = base_.hud_offset_y;
     return s;
 }
 
