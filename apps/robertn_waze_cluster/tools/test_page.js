@@ -3,7 +3,8 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler main page and
 // the More page: their rows, an explicit table of when each row shows, Remove patch's second
 // press, the More page's visibility, Russian. 2026-12-14, DrStranger: the HUD size slider's
-// end on the 800x480 and the F Series HUD.
+// end on the 800x480 and the F Series HUD. 2026-12-14, DrStranger: the copy of the centre screen's
+// rows (On the cluster, Screen copy, Copy in three rows), shown only with a render that has the copy.
 'use strict';
 /**
  * Runs the app's source modules (mgu-app.json, the entry first) against
@@ -57,7 +58,13 @@
  * again; a tile launch after leaving on the Logs page opens none. The
  * display language, from HMIContext: a change writes the rows of all pages
  * again in its words, English for a word it lacks, Russian as in
- * locales/ru.json, and English again after.
+ * locales/ru.json, and English again after. The copy of the centre screen:
+ * none of its rows with a render without it; with one, On the cluster on
+ * the main page (gone while Show on leaves the cluster out), Screen copy
+ * (experimental) on the More page and Copy under For checks (the render's
+ * words in three rows of about 70, all of them); a pick and
+ * each press one command to the render and none to patchd; the main page's
+ * line with the copy on the cluster and during a test, the choice greyed then.
  */
 const assert = require('assert');
 const EventEmitter = require('events');
@@ -122,8 +129,14 @@ const CONDITIONAL = {
     wocRestartStatus2: 'as wocRestartStatus',
     wocAaMore: 'Android Auto is neither not supported nor built in, or a patch of ours is left to remove (aaOffered)',
     wocAaEnable: 'Android Auto unfolded and its Patch can act',
-    wocAaDisable: 'Android Auto unfolded and its Remove patch can act'
+    wocAaDisable: 'Android Auto unfolded and its Remove patch can act',
+    wocMirror: 'the render has the copy of the centre screen and Show on includes the cluster'
 };
+/* The copy of the centre screen's rows on the More page, shown only while the render has the copy */
+const MIRROR_ROWS = ['wocHeadMirror', 'wocMirrorStatus', 'wocMirrorCrop', 'wocMirrorFps', 'wocMirrorTest'];
+/* and Copy under For checks, the render's words about the copy in three rows */
+const MIRROR_DETAIL = ['wocMirrorDetail', 'wocMirrorDetail2', 'wocMirrorDetail3'];
+MIRROR_ROWS.concat(MIRROR_DETAIL).forEach((n) => { CONDITIONAL[n] = 'the render has the copy of the centre screen'; });
 HUD_ROWS.forEach((n) => { CONDITIONAL[n] = 'Show on includes the HUD'; });
 AA_ROWS.forEach((n) => { CONDITIONAL[n] = 'Android Auto unfolded (and offered)'; });
 
@@ -329,20 +342,23 @@ function checkShipped() {
     const listed = (cid) => xmlRows(cid).map((r) => `${desc(cid, r.id).name}${shipped(desc(cid, r.id))}`);
     assert.deepStrictEqual(Object.keys(UI.containers).sort(), [MAIN, LOGS, MORE].sort(), 'three pages');
     Object.keys(STATES).forEach((cid) => assert.strictEqual(UI.containers[cid].name, STATES[cid]));
-    assert.deepStrictEqual(listed(MAIN), ['wocTitle', 'wocMap Cluster map: Connecting…', 'wocShowOn Show on: Cluster', "wocGuide Hide BMW's turn box",
+    assert.deepStrictEqual(listed(MAIN), ['wocTitle', 'wocMap Cluster map: Connecting…', 'wocShowOn Show on: Cluster',
+        "wocMirror On the cluster: Phone's map", "wocGuide Hide BMW's turn box",
         'wocFix Patch', 'wocRestart Restart head unit', 'wocRestartStatus ', 'wocWifiHint ', 'wocMore More: HUD, CarPlay, logs'],
-    'the main page: the map\'s line, Show on, the turn box, Patch, the restart, the Wi-Fi line, More');
+    'the main page: the map\'s line, Show on, On the cluster, the turn box, Patch, the restart, the Wi-Fi line, More');
     assert.deepStrictEqual(listed(MORE), ['wocMoreTitle',
         'wocHeadGeneral General', 'wocTurnCard Turn card: —', 'wocTurnCardShow Show an example', 'wocTurnCardHint ',
         'wocProfile Own settings for this driver', 'wocProfileStatus ',
+        'wocHeadMirror Screen copy (experimental)', 'wocMirrorStatus Screen copy: —', 'wocMirrorCrop Crop: —', 'wocMirrorFps Frame rate: —',
+        'wocMirrorTest Test without CarPlay (15 min)',
         'wocHeadCarPlay CarPlay', 'wocStatus Status: Connecting…', 'wocEnable Patch', 'wocDisable Remove patch', 'wocWifi ',
         'wocRestart2 Restart head unit', 'wocRestartStatus2 ',
         'wocHeadHud HUD (experimental)', 'wocHud HUD map: —', "wocHudKeep Keep HUD map over BMW's pop-ups", 'wocHudSize Size: —',
         'wocHudPos Position: —', 'wocHudLeft Move left', 'wocHudRight Move right', 'wocHudUp Move up', 'wocHudDown Move down', 'wocHudCentre Centre',
         'wocAaMore Android Auto: show', 'wocHeadAa Android Auto', 'wocAaStatus Status: Connecting…', 'wocAaEnable Patch', 'wocAaDisable Remove patch',
         'wocAaZoom Zoom: —', 'wocAaZoomOut Zoom out', 'wocAaZoomIn Zoom in', "wocAaCard Hide phone's turn card",
-        'wocHeadChecks For checks', 'wocMapDetail Details: —', 'wocLogs Logs'],
-    'the More page: General, CarPlay, HUD, Android Auto, For checks');
+        'wocHeadChecks For checks', 'wocMapDetail Details: —', 'wocMirrorDetail Copy: —', 'wocMirrorDetail2 ', 'wocMirrorDetail3 ', 'wocLogs Logs'],
+    'the More page: General, Screen copy, CarPlay, HUD, Android Auto, For checks');
     assert.deepStrictEqual(pageNames(LOGS), ['wocLogsTitle', 'wocCapture', 'wocCaptureStatus',
         'wocLogsSave', 'wocLogsStatus', 'wocLogsQr', 'wocLogsUrl', 'wocLogsRow1', 'wocLogsRow2', 'wocLogsRow3', 'wocLogsRow4', 'wocLogsRow5']);
     assert.deepStrictEqual(xmlRows(LOGS).slice(1, 5).map((r) => desc(LOGS, r.id).rows[0].Text.value),
@@ -375,20 +391,24 @@ function checkShipped() {
     /* widgets and focus */
     const widget = {}, focus = {};
     Object.keys(STATES).forEach((cid) => xmlRows(cid).forEach((r) => { widget[desc(cid, r.id).name] = r.widget; focus[desc(cid, r.id).name] = r.focus; }));
-    const HEADERS = ['wocHeadGeneral', 'wocHeadCarPlay', 'wocHeadHud', 'wocHeadAa', 'wocHeadChecks'];
+    const HEADERS = ['wocHeadGeneral', 'wocHeadMirror', 'wocHeadCarPlay', 'wocHeadHud', 'wocHeadAa', 'wocHeadChecks'];
     assert.deepStrictEqual(HEADERS.map((n) => [widget[n], focus[n]]), Array(HEADERS.length).fill(['LT_Label_Header_1Row', 0]),
         'the More page\'s section headers: header rows the controller passes over');
     assert(!pageNames(MAIN).some((n) => widget[n] === 'LT_Label_Header_1Row'), 'no section header on the main page');
-    assert.deepStrictEqual(pageNames(MAIN).filter((n) => focus[n] === 3), ['wocShowOn', 'wocGuide', 'wocFix', 'wocRestart', 'wocMore'],
+    assert.deepStrictEqual(pageNames(MAIN).filter((n) => focus[n] === 3), ['wocShowOn', 'wocMirror', 'wocGuide', 'wocFix', 'wocRestart', 'wocMore'],
         'the main page\'s stops: Show on first');
     assert.strictEqual(focus.wocMap, 0, 'the map\'s line takes no focus');
     assert(![MAIN, MORE].some((cid) => pageNames(cid).some((n) => /^wocRow|^wocSetup|^wocCapture|^wocLogsRow/.test(n))),
         'no log rows, setup line or capture on the main and More pages');
     assert.deepStrictEqual(['wocAaCard', 'wocGuide', 'wocProfile', 'wocHudKeep'].map((n) => widget[n]), Array(4).fill('LT_CheckBox_1Row'),
         'the on/off settings are checkboxes');
-    assert.deepStrictEqual([widget.wocShowOn, widget.wocHudSize], ['LT_DropDownMenu_1Row_2Col3070', 'LT_Slider_LeftJustified_Fill_Steps'],
-        'where the map shows: a drop-down of four; the HUD\'s size: a slider');
+    assert.deepStrictEqual([widget.wocShowOn, widget.wocMirror, widget.wocHudSize],
+        ['LT_DropDownMenu_1Row_2Col3070', 'LT_DropDownMenu_1Row_2Col3070', 'LT_Slider_LeftJustified_Fill_Steps'],
+        'where the map shows: a drop-down of four; what the cluster shows: a drop-down of two; the HUD\'s size: a slider');
     assert.deepStrictEqual(desc(MAIN, '62').rows.map((r) => r.ItemText.value), ['Cluster', 'HUD (experimental)', 'Cluster and HUD (experimental)', 'Off']);
+    assert.deepStrictEqual(desc(MAIN, '72').rows.map((r) => r.ItemText.value), ["Phone's map", 'Copy of the CarPlay screen']);
+    assert.deepStrictEqual(MIRROR_ROWS.concat(MIRROR_DETAIL).map((n) => focus[n]), [0, 0, 3, 3, 3, 0, 0, 0],
+        'the copy\'s header and lines take no focus, its buttons do');
     assert.deepStrictEqual(['MinValue', 'MaxValue', 'NumberOfSteps'].map((k) => desc(MORE, '52').rows[0][k].value), [0, HUD_SIZE_STEPS, HUD_SIZE_STEPS],
         'the slider: one step for each 5 %');
     assert(/<component id="83" type="label" widget="LT_Label_1Graphic_Scalable">/.test(XML), 'the QR code is a graphic');
@@ -441,7 +461,8 @@ async function main() {
         const bound = logs.filter((l) => l.startsWith('info: BIND OK: ')).map((l) => l.split(' ')[3]).sort();
         assert.deepStrictEqual(bound, ['wocAaCard', 'wocAaDisable', 'wocAaEnable', 'wocAaMore', 'wocAaZoomIn', 'wocAaZoomOut', 'wocCapture',
             'wocDisable', 'wocEnable', 'wocFix', 'wocGuide', 'wocHudCentre', 'wocHudDown', 'wocHudKeep', 'wocHudLeft', 'wocHudRight', 'wocHudUp',
-            'wocLogs', 'wocLogsSave', 'wocMore', 'wocProfile', 'wocRestart', 'wocRestart2', 'wocTurnCard', 'wocTurnCardShow'],
+            'wocLogs', 'wocLogsSave', 'wocMirrorCrop', 'wocMirrorFps', 'wocMirrorTest', 'wocMore', 'wocProfile', 'wocRestart', 'wocRestart2',
+            'wocTurnCard', 'wocTurnCardShow'],
         'bound buttons and checkboxes');
         assert.strictEqual(byName.wocRestart.visible, false, 'restart button hidden while the map shows');
         assert.strictEqual(rhmi.handles.size, 0, 'no QR PNG generated before the Logs page opens');
@@ -633,6 +654,92 @@ async function main() {
         await until('available again', () => guide.enabled === true && guide.selected === true &&
             guide.text === "Hide BMW's turn box");
         console.log('ok   held off by the cluster renderer: greyed and unticked, its label kept, presses send nothing');
+
+        /* ---- the copy of the centre screen: none of its rows with a render without it; with one, its choice on the
+         * main page and its rows on the More page, each pick and press one command to the render alone ---- */
+        {
+            const choice = byName.wocMirror, crop = byName.wocMirrorCrop, rate = byName.wocMirrorFps, test = byName.wocMirrorTest;
+            const mirrorCmds = () => render.received.filter((m) => m.cmd === 'mirror');
+            const patchBefore = patch.received.length;
+            assert(MIRROR_ROWS.concat(MIRROR_DETAIL).every((n) => byName[n].visible === false) && choice.visible === false,
+                'a render without the copy: none of its rows');
+            assert(choice.enabled === false && [crop, rate, test].every((b) => b.enabled === false), 'and greyed');
+            render.received.length = 0;
+            render.mirror = { mode: 'off', crop: 'dock_left', fps: 10, state: 'off' };
+            render.announce(render.state, render.reason);
+            await until('the copy\'s rows', () => MIRROR_ROWS.concat(MIRROR_DETAIL).every((n) => byName[n].visible === true) &&
+                choice.visible === true && choice.enabled === true && choice.shown() === "On the cluster: Phone's map" &&
+                byName.wocHeadMirror.text === 'Screen copy (experimental)' && byName.wocMirrorStatus.text === 'Screen copy: Off' &&
+                crop.text === 'Crop: CarPlay, panel on the left' && rate.text === 'Frame rate: 10 fps' &&
+                test.text === 'Test without CarPlay (15 min)' && MIRROR_DETAIL.map((n) => byName[n].text).join('|') === 'Copy: —||' &&
+                [crop, rate, test].every((b) => b.enabled === true));
+            table('a render with the copy', ['wocMap', 'wocShowOn', 'wocMirror', 'wocGuide', 'wocMore'],
+                GENERAL.concat(MIRROR_ROWS, ['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocAaMore', 'wocHeadChecks', 'wocMapDetail',
+                    'wocMirrorDetail', 'wocMirrorDetail2', 'wocMirrorDetail3', 'wocLogs']));
+            choice.pick(1);
+            await until('the copy chosen', () => render.mirror.mode === 'carplay' && choice.shown() === 'On the cluster: Copy of the CarPlay screen' &&
+                byName.wocMirrorStatus.text === 'Screen copy: Waiting for CarPlay on the screen' &&
+                byName.wocMap.text === "Cluster map: Phone's map — CarPlay is not on the screen");
+            Object.assign(render.mirror, { state: 'showing', source: 'mirror', rate: 10, detail: '6030 connected x2' });
+            render.announce(render.state, render.reason);
+            await until('the copy on the cluster', () => byName.wocMap.text === 'Cluster map: Copy of the centre screen' &&
+                byName.wocMirrorStatus.text === 'Screen copy: Running, 10 fps' && byName.wocMirrorDetail.text === 'Copy: 6030 connected x2' &&
+                byName.wocMirrorDetail2.text === '' && byName.wocMirrorDetail3.text === '');
+            /* the render's words run to 200 characters, the grabber's last failure at their end: three rows of about 70 */
+            const long = '6030 connected (connected 3, absent 2 times); carplay ports 5000 6030 7000 7100; stream 1280x480; ' +
+                'crop 86,0,1088,480; grabber backoff exited, retry in 8 s; last: exited code 1 after 2 s: no wayland';
+            Object.assign(render.mirror, { detail: long });
+            render.announce(render.state, render.reason);
+            await until('the long words in three rows', () => byName.wocMirrorDetail3.text !== '');
+            const detailRows = MIRROR_DETAIL.map((n) => byName[n].text);
+            assert.strictEqual(detailRows.join(' '), `Copy: ${long}`, 'all of it, in order');
+            assert(detailRows.slice(0, 2).every((r) => r.length <= 70) && /no wayland$/.test(detailRows[2]) && detailRows[2].length <= 90,
+                `rows of about 70, the failure in the last: ${JSON.stringify(detailRows)}`);
+            Object.assign(render.mirror, { detail: '6030 connected x2' });
+            render.announce(render.state, render.reason);
+            await until('short again: one row', () => MIRROR_DETAIL.map((n) => byName[n].text).join('|') === 'Copy: 6030 connected x2||');
+            crop.press();
+            rate.press();
+            await until('the next crop and frame rate', () => render.mirror.crop === 'dock_right' && render.mirror.fps === 15 &&
+                crop.text === 'Crop: CarPlay, panel on the right' && rate.text === 'Frame rate: 15 fps');
+            test.press();
+            await until('a test: its minutes, the choice greyed', () => render.mirror.mode === 'test' && test.text === 'Stop the test (15 min left)' &&
+                byName.wocMap.text === 'Cluster map: Copy of the centre screen (test, 15 min left)' && choice.enabled === false &&
+                choice.shown() === 'On the cluster: —');
+            await sleep(450);
+            choice.pick(0);
+            await sleep(100);
+            assert.strictEqual(mirrorCmds().filter((m) => m.mode).length, 1, 'a greyed choice picked: nothing sent');
+            test.press();
+            await until('the test stopped: the choice as it was', () => render.mirror.mode === 'carplay' && test.text === 'Test without CarPlay (15 min)' &&
+                choice.enabled === true && choice.shown() === 'On the cluster: Copy of the CarPlay screen');
+            await sleep(450);
+            choice.pick(0);
+            await until('the phone\'s map chosen', () => render.mirror.mode === 'off' && choice.shown() === "On the cluster: Phone's map" &&
+                byName.wocMirrorStatus.text === 'Screen copy: Off' && byName.wocMap.text === 'Cluster map: Working');
+            assert.deepStrictEqual(mirrorCmds(), [{ cmd: 'mirror', mode: 'carplay' }, { cmd: 'mirror', crop: 'dock_right' }, { cmd: 'mirror', fps: '15' },
+                { cmd: 'mirror', test: '15' }, { cmd: 'mirror', test: '0' }, { cmd: 'mirror', mode: 'off' }],
+            'each pick and press: one command to the render');
+            assert(!patch.received.slice(patchBefore).some((m) => m.cmd === 'mirror'), 'none to patchd');
+            /* Show on without the cluster (the render's own): the choice gone, the More page's rows stay */
+            render.cluster = 0;
+            render.hud = 1;
+            render.announce(render.state, render.reason);
+            await until('the HUD alone: no choice', () => choice.visible === false && MIRROR_ROWS.every((n) => byName[n].visible === true));
+            render.cluster = 1;
+            render.hud = 0;
+            render.announce(render.state, render.reason);
+            await until('the cluster again: the choice back', () => choice.visible === true);
+            /* a render without the copy again: its rows gone */
+            render.mirror = null;
+            render.announce(render.state, render.reason);
+            await until('none of its rows', () => MIRROR_ROWS.concat(MIRROR_DETAIL).every((n) => byName[n].visible === false) &&
+                choice.visible === false && byName.wocMap.text === 'Cluster map: Working' && choice.enabled === false);
+            render.received.length = 0;
+            console.log('ok   the copy of the centre screen: none of its rows with a render without it; with one, On the cluster on the main ' +
+                'page (gone while Show on leaves the cluster out) and Screen copy on More, a pick and each press one command to the render ' +
+                'and none to patchd; the main page\'s line with the copy and during a test, the choice greyed then');
+        }
 
         /* ---- where the map shows, and the HUD ---- */
         const showOn = byName.wocShowOn;
@@ -1020,10 +1127,12 @@ async function main() {
             .filter((d) => !(d.name in CONDITIONAL) && d.type !== 'title')
             .forEach((d) => assert.strictEqual(byName[d.name].visible, true, `${d.name} stays on its page`)));
         ['wocEnable', 'wocDisable', 'wocFix', 'wocAaEnable', 'wocAaDisable', 'wocAaZoomOut', 'wocAaZoomIn', 'wocAaCard', 'wocGuide', 'wocShowOn',
-            'wocProfile', 'wocHudSize', 'wocHudLeft', 'wocHudCentre', 'wocHudKeep', 'wocRestart', 'wocRestart2', 'wocTurnCard', 'wocTurnCardShow']
+            'wocProfile', 'wocHudSize', 'wocHudLeft', 'wocHudCentre', 'wocHudKeep', 'wocRestart', 'wocRestart2', 'wocTurnCard', 'wocTurnCardShow',
+            'wocMirror', 'wocMirrorCrop', 'wocMirrorFps', 'wocMirrorTest']
             .forEach((n) => assert.deepStrictEqual([...byName[n].enabledSeen].sort(), [false, true], `${n} greyed and enabled in place`));
         const valueRow = /^[A-Z][A-Za-z ]+: [A-Z0-9—]/;
-        ['wocStatus', 'wocAaStatus', 'wocAaZoom', 'wocMap', 'wocMapDetail', 'wocHud', 'wocHudSize', 'wocHudPos', 'wocRestartStatus', 'wocRestartStatus2']
+        ['wocStatus', 'wocAaStatus', 'wocAaZoom', 'wocMap', 'wocMapDetail', 'wocHud', 'wocHudSize', 'wocHudPos', 'wocRestartStatus', 'wocRestartStatus2',
+            'wocMirrorStatus', 'wocMirrorDetail']
             .forEach((n) => assert(valueRow.test(byName[n].text), `${n}: "${byName[n].text}" as Name: Value`));
         console.log('ok   only the rows of the visibility table came or went; the buttons were greyed and enabled in place; ' +
             'info rows as Name: Value');
@@ -1163,7 +1272,12 @@ async function main() {
             byName.wocHeadGeneral.text === 'Карта на приборах' && byName.wocHeadHud.text === 'HUD (экспериментально)' &&
             byName.wocAaMore.text === 'Android Auto: показать' && byName.wocHeadChecks.text === 'Для проверки' &&
             byName.wocLogs.text === 'Журналы' && byName.wocStatus.text === 'Состояние: подключится после перезапуска' &&
-            byName.wocRestartStatus.text === 'Перезапуск: выполняется' && byName.wocMapDetail.text === 'Подробно: Выкл.');
+            byName.wocRestartStatus.text === 'Перезапуск: выполняется' && byName.wocMapDetail.text === 'Подробно: Выкл.' &&
+            byName.wocMirror.cells.HeaderText === 'На приборах' && byName.wocMirror.cells['0:ItemText'] === '—' &&
+            byName.wocMirror.cells['1:ItemText'] === 'Копия экрана CarPlay' && byName.wocHeadMirror.text === 'Копия экрана (экспериментально)' &&
+            byName.wocMirrorStatus.text === 'Копия экрана: —' && byName.wocMirrorCrop.text === 'Обрезка: —' &&
+            byName.wocMirrorFps.text === 'Частота: —' && byName.wocMirrorTest.text === 'Проверить без CarPlay (15 мин)' &&
+            byName.wocMirrorDetail.text === 'Копия: —');
         displayLanguage('ENGLISCH__US');
         await until('English again', () => byName.wocEnable.text === 'Patch' && byName.wocHeadGeneral.text === 'General' &&
             byName.wocLogsSave.text === 'Save logs' && byName.wocGuide.text === "Hide BMW's turn box" && byName.wocStatus.text === before[0] &&

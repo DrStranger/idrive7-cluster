@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: two sources for the cluster, the phone's
+// map and the centre screen's copy (Source, set_cluster_source), each one's newest picture kept aside for a
+// switch; the HUD always the phone's. 2026-12-14, DrStranger: nothing of a source left kept on the cluster's
+// feed (no copy to the HUD or into the phone's standby); the phone's VPP-made part as its standby; the copy
+// kept through its host's short gap (kHostGraceMs).
 /* MapFeeds: the decoded map on the cluster, on the HUD, on both or on
  * neither, as the two settings say.
  *
@@ -32,7 +37,43 @@
  *
  * The app's status is the cluster's (state off while it is off), with the
  * HUD's own state beside it (FeedStatus::hud_state): off, disabled as
- * cluster-render reports it, or its feed's state. */
+ * cluster-render reports it, or its feed's state, and the source the
+ * cluster shows (FeedStatus::source).
+ *
+ * Two sources (Source): the phone's map and the centre screen's copy (the
+ * mirror, mirror.h), each its own producer. The cluster shows one of them
+ * (set_cluster_source), the HUD always the phone's. The copy's frames carry
+ * kMirrorIdBit in their ids, so no feed takes one source's picture for the
+ * other's (MapFeed's await). The source the cluster does not show keeps its
+ * newest picture aside, its standby: a new frame swapped in, copied only
+ * when the HUD takes it too; its repeats are that picture again. A switch
+ * starts the cluster from the standby in the same call, and puts the
+ * newest picture of the source leaving aside for its return (the phone's:
+ * a whole picture, or with hosted_vpp_scale the VPP-made part the window
+ * showed, given back as that part when the window's part is the same
+ * again). The cluster's feed then forgets every picture of the source
+ * leaving (MapFeed::forget_picture): with no standby its layer is hidden
+ * until the new source's first frame, and meanwhile the cluster has no
+ * picture at all, so neither a repeat, the layer, the HUD (feed_hud, a HUD
+ * made or the cluster turned off then) nor the next switch's standby ever
+ * gets the other source's picture.
+ *
+ * While the copy is on the cluster: the phone's frames go to the HUD as to
+ * the HUD alone (and to the phone's standby), its repeats to the HUD only;
+ * nothing of the cluster's reaches the HUD (no copy of its picture, no
+ * changed(), no repeat, none at a feed made or dropped); the copy fills the
+ * host's rect whole (MapFeed::set_whole_in_host) and never the cluster's
+ * own slot. The host gone (a theme's rebuild drops its layers, and the
+ * host with them, for a moment), the copy stays the cluster's source for
+ * kHostGraceMs with no layer anywhere (the gate told it is still hosted,
+ * cluster_hosted_shown, and the status still showing, as the phone's map
+ * shows on its own slot meanwhile: so the theme keeps its window open),
+ * and comes back in the host's rect when the host does; still gone then,
+ * the phone's map at once. A cluster's feed made while the copy is the
+ * source and never hosted: the phone's at once. There is no turn card and
+ * no part for the decoder; and without the HUD
+ * the phone's pictures are unseen (kUnseenFps, for the standby). The
+ * functions without a source are the phone's, as before the copy. */
 #ifndef WOC_MAP_FEEDS_H
 #define WOC_MAP_FEEDS_H
 
@@ -48,22 +89,53 @@
 
 namespace woc {
 
+/* Whose picture a feed is given: the phone's map, or the centre screen's
+ * copy. */
+enum class Source { Phone, Mirror };
+/* Set in every id of the copy's frames (MapFeeds sets it), never in the
+ * phone's (MapFeeds clears it): a producer's frame ids count from 1. */
+const uint64_t kMirrorIdBit = 1ull << 62;
+
 class MapFeeds {
 public:
+    using Source = woc::Source;
+
     /* base: the cluster's feed; cluster, hud: each on from the start, the
      * HUD at hud_fps frames a second at most. */
     MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps);
+
+    /* The source the cluster shows from now on (the phone's from the
+     * start), switched at once (the header's "Two sources"): the cluster's
+     * feed whole in its host's rect for the copy (MapFeed::set_whole_in_host),
+     * the source's stream state, its standby or, without one, its layer
+     * hidden until its first frame, the turn card, a log line. The copy only
+     * while the cluster's feed is hosted, or there is none: false, the
+     * phone's kept. */
+    bool set_cluster_source(Source s, int64_t now_ms);
+    Source cluster_source() const { return cluster_source_; }
+    /* The copy waits this long for its host to come back. */
+    static const int64_t kHostGraceMs = 8000;
+
+    /* The cluster's feed is in a host's window, shown there: where the copy
+     * can go (the gate's input); and while the copy on the cluster waits
+     * for its host to come back (kHostGraceMs). */
+    bool cluster_hosted_shown() const { return cluster_ && (cluster_->host_shown() || host_grace()); }
 
     /* The cluster and the HUD on or off, each at once. */
     void set_cluster(bool on);
     void set_hud(bool on);
     /* A feed takes frames: the cluster's, or the HUD's with its layer made
-     * and not disabled. */
-    bool wants_frames() const;
+     * and not disabled; the copy's, the cluster's only. */
+    bool wants_frames(Source s = Source::Phone) const;
     /* Of those, none is seen (MapFeed::unseen): the pictures go down to
-     * kUnseenFps a second (picture_pace.h) until one is. */
-    bool unseen() const;
-    void set_picture_coming(bool coming);
+     * kUnseenFps a second (picture_pace.h) until one is. The phone's while
+     * the copy is on the cluster: the HUD's, unseen without it (they only
+     * keep the standby); the copy's: the cluster's, whichever it shows. */
+    bool unseen(Source s = Source::Phone) const;
+    /* The source's producer has its newest picture on its way
+     * (MapFeed::set_picture_coming), to the feeds it goes to. */
+    void set_picture_coming(bool coming) { set_picture_coming(Source::Phone, coming); }
+    void set_picture_coming(Source s, bool coming);
     /* The HUD map's size and place as asked, kept for a HUD feed made
      * later; the status has the place as far as the HUD's feed puts it. */
     void set_hud_width(unsigned pct);
@@ -96,14 +168,26 @@ public:
      * (-1: none). */
     int64_t wake_in_ms(int64_t now_ms) const;
 
-    void offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms);
-    void repeat(uint64_t id, int64_t now_ms);
-    /* hosted_vpp_scale: the part the cluster's feed asks the decoder for
-     * (MapFeed::part), while the HUD is off (its feed scales the whole
-     * frame); and a frame that is a part, to the cluster's feed only. */
-    OutputPart part() const { return cluster_ && !hud_ ? cluster_->part() : OutputPart(); }
+    /* A source's new picture (*atlas taken, a buffer to fill next back, as
+     * MapFeed::offer), or the same picture again. */
+    void offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms) { offer(Source::Phone, atlas, id, now_ms); }
+    void offer(Source s, std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms);
+    void repeat(uint64_t id, int64_t now_ms) { repeat(Source::Phone, id, now_ms); }
+    void repeat(Source s, uint64_t id, int64_t now_ms);
+    /* hosted_vpp_scale: the part the cluster's feed asks the phone's decoder
+     * for (MapFeed::part), while the HUD is off (its feed scales the whole
+     * frame) and the cluster shows the phone's; and a frame of the phone's
+     * that is a part, to the cluster's feed only (none while it shows the
+     * copy: the HUD and the standby take whole frames). */
+    OutputPart part() const
+    {
+        return cluster_ && !hud_ && cluster_source_ == Source::Phone ? cluster_->part() : OutputPart();
+    }
     void offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputPart &part, int64_t now_ms);
-    void set_stream(bool live, bool frozen, Picture picture);
+    /* A source's stream (MapFeed::set_stream): to the cluster while it shows
+     * that source, the phone's also to the HUD. */
+    void set_stream(bool live, bool frozen, Picture picture) { set_stream(Source::Phone, live, frozen, picture); }
+    void set_stream(Source s, bool live, bool frozen, Picture picture);
 
     FeedStatus status(const std::string &decode, const std::string &stream = std::string()) const;
     void request_report();
@@ -118,28 +202,62 @@ public:
 
     /* The cluster's feed while there is one, else null. */
     MapFeed *cluster() { return cluster_.get(); }
-    /* A map on the cluster for the turn card to go over: the cluster's feed,
-     * the phone's stream live and its picture shown. */
-    bool card_has_map() const { return cluster_ && live_ && !frozen_ && picture_ == Picture::Shown; }
+    /* A map on the cluster for the turn card to go over: the cluster's feed
+     * showing the phone's, its stream live and its picture shown. */
+    bool card_has_map() const
+    {
+        const Stream &p = stream_[0];
+        return cluster_ && cluster_source_ == Source::Phone && p.live && !p.frozen && p.picture == Picture::Shown;
+    }
     /* The HUD's feed while there is one, else null. */
     MapFeed *hud_feed() { return hud_.get(); }
 
 private:
+    struct Stream {
+        bool live = false, frozen = false;
+        Picture picture = Picture::None;
+    };
+    static size_t at(Source s) { return s == Source::Mirror ? 1 : 0; }
+
     /* Each feed made or dropped to match its setting. */
     void follow();
     /* The HUD's copy of the newest picture, when it is due. */
     void feed_hud(int64_t now_ms);
     /* The card the settings and the manoeuvre make, to the cluster's feed. */
     void send_card();
+    /* The cluster's source's stream to its feed: hidden while it waits for
+     * that source's first frame (need_whole_). */
+    void stream_to_cluster();
+    /* The copy is on the cluster and its feed is not hosted any more: the
+     * phone's on it once kHostGraceMs have gone by (at once if it never
+     * was in a host since the switch). */
+    void keep_copy_hosted(int64_t now_ms);
+    /* The copy on the cluster, its host gone at most kHostGraceMs ago. */
+    bool host_grace() const;
 
     FeedConfig base_;
     unsigned hud_fps_;
     bool cluster_on_, hud_on_;
     std::unique_ptr<MapFeed> cluster_, hud_;
     std::vector<uint8_t> copy_;   /* a picture on its way from one feed to the other */
-    uint64_t id_ = 0;   /* the newest frame's */
-    bool live_ = false, frozen_ = false;
-    Picture picture_ = Picture::None;
+    uint64_t id_[2] = {0, 0};     /* each source's newest frame's */
+    Stream stream_[2];
+    bool coming_[2] = {false, false};   /* set_picture_coming */
+    Source cluster_source_ = Source::Phone;
+    /* Each source's newest picture while the cluster does not show it
+     * (have_: there is one). */
+    std::vector<uint8_t> standby_[2];
+    bool have_[2] = {false, false};
+    /* The phone's standby is a VPP-made part, this one; unset: a whole
+     * picture. */
+    OutputPart standby_part_;
+    bool copy_in_host_ = false;     /* the copy on the cluster has been in a host since the switch */
+    int64_t host_lost_ms_ = -1;     /* ... and its host went then; -1: not gone */
+    /* The cluster's feed has no picture of its source: its layer hidden,
+     * its source's repeats kept from it, until its first frame. */
+    bool need_whole_ = false;
+    bool refused_mirror_ = false;   /* set_cluster_source(Mirror) refused, as last logged */
+    int64_t now_ms_ = 0;            /* the time last given, for follow() */
     bool card_on_ = false, card_top_ = false;
     Maneuver maneuver_;
     std::vector<uint8_t> card_;

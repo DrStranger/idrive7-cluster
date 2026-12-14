@@ -9,5 +9,7 @@ its licence texts and this file. 2026-12-13, DrStranger: a simpler page (the mai
 the new More page, Logs under More; rhmiData's application.xml and uiDescription.json,
 the words in locales/ and the RHMI text files; the code in javascript/). 2026-12-14,
 DrStranger: the HUD map's Size up to 100 % on the F Series HUD (the slider in
-rhmiData's uiDescription.json, a word in locales/, the code in javascript/). Upstream's
-work is otherwise unchanged.
+rhmiData's uiDescription.json, a word in locales/, the code in javascript/). 2026-12-14,
+DrStranger: the copy of the centre screen (On the cluster, Screen copy and Copy in
+rhmiData's application.xml and uiDescription.json, the words in locales/, the code in
+javascript/). Upstream's work is otherwise unchanged.

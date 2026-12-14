@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: GPU copy failing ends it for its decoder,
+// not the process (gpu_copy_failed); the log lines' name (set_log_name); notes on a second decoder.
 /* Hardware H.264 decoder: Annex-B byte stream in, 4:2:0 atlases (yuv_atlas.h)
  * out.
  *
@@ -21,7 +23,10 @@
  *     without it, when its CM runtime (igfxcmrt64.so) does not start, and
  *     for a surface whose pitch or planes are not 16-byte aligned; the
  *     surfaces are page-aligned with a pitch a multiple of 64.
- *   - GPU copy failing once ends it for the process. A session that cannot
+ *   - GPU copy failing once ends it for the decoder: no sequence it starts
+ *     after asks for it, whatever init() is given (gpu_copy_failed); another
+ *     Decoder in the process (the copy of the centre screen's beside the
+ *     phone's) keeps its own. A session that cannot
  *     be made or set up with it (that library fails Init when the CM copy
  *     it sets up there fails) is made again without, and the sequence
  *     starts over in it as it began. A failed VPP run loses its picture
@@ -29,7 +34,7 @@
  *     failed with GPU copy (a successful run starts the count again) does
  *     the session move its output planes off 16-byte alignment so that the
  *     library copies on the CPU, its decoder's references kept, and the
- *     process stops asking for GPU copy (UNVERIFIED that its VPP takes such
+ *     decoder stops asking for GPU copy (UNVERIFIED that its VPP takes such
  *     a surface; if it does not, every VPP run fails until the next
  *     sequence, which starts without GPU copy).
  *   - A picture that VPP turns out equal (after level_bits rounding) to the
@@ -57,7 +62,9 @@
  * decoder was last started for.
  *
  * Not thread-safe: call every method from one thread. Frames are delivered
- * synchronously from feed() and flush().
+ * synchronously from feed() and flush(). Decoders share nothing: each has
+ * its own VA display, MSDK session and GPU copy fallback, so two may run on
+ * two threads. Each log line starts with set_log_name's name ("decoder").
  *
  * Checked offline:
  *   - the vendored MSDK structs, constants and prototypes against Intel's
@@ -83,7 +90,12 @@
  * crop, the restart when a picture's rect after the crop differs from the
  * one VPP was set up for, and DecodeHeader reading a later SPS while the
  * decoder runs (Intel's reference allows it at any time). Nor is GPU copy:
- * the CM runtime starting on the unit, its copy's result and cost.
+ * the CM runtime starting on the unit, its copy's result and cost. Nor a
+ * second decoder: two sessions at once (the phone's stream and the copy of
+ * the centre screen, beside winston-grabber's encoder) on the unit's
+ * library, and a 1280x480 stream's src_crop of 86,0,1088,480 to 1088x480
+ * (VPP's input rect at the output's size: a copy, not a scale), checked
+ * only against the fake MSDK (test/fake_msdk.h).
  *
  * A part (set_part, hosted_vpp_scale; nothing of it runs without): VPP makes
  * only that part of the output, at its size, so the CPU neither scales it
@@ -168,9 +180,11 @@ public:
     /* Feeds Annex-B bytes, split anywhere; cb gets each decoded frame.
      * end_of_au: the bytes end exactly at the end of an access unit (one
      * whole frame per call), so that frame is decoded now instead of when the
-     * next one starts. picture false: the frames that come out of this call
-     * have no atlas. Returns false, with *err, when an access unit failed
-     * to decode or a sequence could not start, or before init(). */
+     * next one starts; with data null and len 0, the bytes fed so far end
+     * one (an idle flush, h264_source.h). picture false: the frames that
+     * come out of this call have no atlas. Returns false, with *err, when
+     * an access unit failed to decode or a sequence could not start, or
+     * before init(). */
     bool feed(const uint8_t *data, size_t len, const FrameSink &cb, std::string *err, bool end_of_au = false,
               bool picture = true);
 
@@ -221,11 +235,20 @@ public:
      * feed() and flush(). */
     void on_sps(SpsSink sink) { sps_sink_ = std::move(sink); }
 
+    /* The start of each log line, "decoder" by default ("mirror decoder"
+     * for the copy of the centre screen's); kept across init(). */
+    void set_log_name(const std::string &name) { log_name_ = name; }
+    /* GPU copy failed in one of this decoder's sessions: no session of its
+     * asks for it again, across init(). */
+    bool gpu_copy_failed() const { return gpu_copy_failed_; }
+
 private:
     struct State;
     std::unique_ptr<State> s_;
     SpsSink sps_sink_;
     OutputPart part_;
+    std::string log_name_ = "decoder";
+    bool gpu_copy_failed_ = false;
 };
 
 }  // namespace woc

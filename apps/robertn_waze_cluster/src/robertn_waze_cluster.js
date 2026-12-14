@@ -4,7 +4,9 @@
 // map's state in plain words, Show on, the turn box, Patch only when needed, the restart,
 // More) and the More page with the rest; Remove patch takes a second press. 2026-12-14,
 // DrStranger: the HUD size slider shows the control's step after the SDK's own write; Move
-// left and right greyed at the whole width (canMoveHud).
+// left and right greyed at the whole width (canMoveHud). 2026-12-14, DrStranger: the copy of the
+// centre screen: On the cluster on the main page, the More page's Screen copy (experimental) rows
+// and the For checks line (Copy, in three rows), all only with a render that has the copy.
 /**
  * robertn_waze_cluster - the control panel for the native
  * waze-on-cluster tool, which puts the CarPlay cluster map on the instrument
@@ -13,7 +15,9 @@
  * The main page, one LT_State_Wide list, no section headers: Cluster map
  * (the map in a few plain words, waze_cluster_control.js summary(); no
  * focus), Show on (a drop-down of Cluster, HUD, both and Off; the first
- * row the controller stops on), the Hide BMW's turn box checkbox (the
+ * row the controller stops on), On the cluster (a drop-down of the phone's
+ * map and the copy of the CarPlay screen; shown only while the render has the
+ * copy and Show on includes the cluster), the Hide BMW's turn box checkbox (the
  * render's setting; a press asks the render to flip it), Patch (CarPlay's,
  * shown only while its state asks for it: canFix), Restart head unit and
  * the Restart row, the line to turn the iPhone's Wi-Fi off and on (2.4
@@ -23,7 +27,10 @@
  * rows and the line under them (what to change while a cluster setting
  * keeps the card's manoeuvres away; that there is no card while a Cat
  * Clusters theme hosts the map, which greys the card's rows) and Own
- * settings for this driver (profile_sync.js) with its line; CarPlay:
+ * settings for this driver (profile_sync.js) with its line; Screen copy
+ * (experimental), shown only while the render has the copy: what the copy
+ * does, Crop, Frame rate and the test (a press each, sent to the render
+ * alone); CarPlay:
  * Status, Patch (shown only while it can act), Remove patch (shown while
  * it can act; the first press only asks for a second within ARM_MS),
  * CarPlay Wi-Fi, and the restart's two rows again; HUD (experimental):
@@ -34,7 +41,9 @@
  * to remove: aaOffered), which shows or hides its
  * Status, Patch, Remove patch (a second press too), Zoom with Zoom out and
  * Zoom in, and the Hide phone's turn card checkbox; For checks: Details
- * (the render's own words) and Logs. While any driver has own settings,
+ * (the render's own words), Copy (the render's words about the copy, with
+ * the copy only, in three rows: one row shows about 70 characters, the
+ * words run to 200) and Logs. While any driver has own settings,
  * Show on and the HUD's checkbox, slider and position buttons are greyed
  * until the driver profile is settled (profile_sync.js), and the line under
  * Own settings says when it cannot be read. Info rows read "Name: Value";
@@ -78,7 +87,7 @@ const OnlineApp = require('oap-sdk/src/core/OnlineApp.js');
 const logging = require('oap-sdk/src/logging/logging');
 const someipBuilders = require('oap-sdk/src/someip/someipBuilders');
 const i18n = require('./i18n.js');
-const { WazeClusterControl, ZOOM_STEP, SHOWN_ON } = require('./waze_cluster_control.js');
+const { WazeClusterControl, ZOOM_STEP, SHOWN_ON, MIRROR_MODES, MIRROR_DETAIL_ROWS } = require('./waze_cluster_control.js');
 const { LogsControl, ROWS: LOGS_ROWS } = require('./logs_control.js');
 const { ProfileSync, sessionReader } = require('./profile_sync.js');
 
@@ -142,6 +151,17 @@ const HEAD_AA_NAME = 'wocHeadAa';
 const AA_MORE_NAME = 'wocAaMore';
 const HEAD_CHECKS_NAME = 'wocHeadChecks';
 const MAP_DETAIL_NAME = 'wocMapDetail';
+/* The copy of the centre screen: the main page's choice, and the More page's rows (shown only while the
+ * render has the copy; the choice also only while Show on includes the cluster). */
+const MIRROR_NAME = 'wocMirror';
+const HEAD_MIRROR_NAME = 'wocHeadMirror';
+const MIRROR_STATUS_NAME = 'wocMirrorStatus';
+const MIRROR_CROP_NAME = 'wocMirrorCrop';
+const MIRROR_FPS_NAME = 'wocMirrorFps';
+const MIRROR_TEST_NAME = 'wocMirrorTest';
+/* the render's words about the copy, in MIRROR_DETAIL_ROWS rows (waze_cluster_control.js mirrorDetailRows) */
+const MIRROR_DETAIL_NAMES = Array.from({ length: MIRROR_DETAIL_ROWS }, (_, i) => `wocMirrorDetail${i ? i + 1 : ''}`);
+const MIRROR_ROW_NAMES = [HEAD_MIRROR_NAME, MIRROR_STATUS_NAME, MIRROR_CROP_NAME, MIRROR_FPS_NAME, MIRROR_TEST_NAME].concat(MIRROR_DETAIL_NAMES);
 /* The More page's HUD rows, shown only while Show on includes the HUD; Android
  * Auto's, shown only while unfolded (Patch and Remove patch also only while they act). */
 const HUD_ROW_NAMES = [HEAD_HUD_NAME, HUD_NAME, HUD_KEEP_NAME, HUD_SIZE_NAME, HUD_POS_NAME]
@@ -185,6 +205,8 @@ class WazeClusterApp extends OnlineApp {
         this._armed = {};           /* Remove patch pressed once: its timer, by component name */
         this._aaOpen = false;       /* Android Auto's rows unfolded on the More page, for this run */
         this._hudShown = false;     /* the HUD's rows shown: as Show on last said */
+        this._clusterShown = true;  /* Show on includes the cluster: as it last said */
+        this._mirrorShown = false;  /* the copy's rows shown: as the render last said whether it has the copy */
         this._qr = { url: undefined, file: null, chain: Promise.resolve() };
         this._sawForeground = false;
         this._shutdownPromise = null;
@@ -267,7 +289,7 @@ class WazeClusterApp extends OnlineApp {
             .concat(Object.values(HUD_MOVE_NAMES), [HUD_CENTRE_NAME, CAPTURE_NAME, CAPTURE_STATUS,
                 LOGS_NAME, LOGS_SAVE, LOGS_STATUS, LOGS_QR, LOGS_URL], LOGS_ROW_NAMES,
             [MORE_NAME, FIX_NAME, RESTART2_NAME, RESTART_STATUS2_NAME, HEAD_CARPLAY_NAME, HEAD_AA_NAME, AA_MORE_NAME,
-                HEAD_CHECKS_NAME, MAP_DETAIL_NAME]);
+                HEAD_CHECKS_NAME, MAP_DETAIL_NAME, MIRROR_NAME], MIRROR_ROW_NAMES);
         names.forEach((name) => { this._components[name] = rhmi.getByName(name); });
         const missing = names.filter((name) => !this._components[name]);
         if (missing.length) {
@@ -324,6 +346,16 @@ class WazeClusterApp extends OnlineApp {
             this._control.showOn(SHOWN_ON[ev && ev.row]);
             this._render();
         }));
+        /* the cluster's choice: the phone's map or the copy, to the render alone */
+        this._components[MIRROR_NAME].on('action', (ev) => this._press(MIRROR_NAME, () => {
+            delete this._written[`cell:${MIRROR_NAME}:SelectedItem`];
+            this._control.setMirror(MIRROR_MODES[ev && ev.row]);
+            this._render();
+        }));
+        /* the copy's crop and frame rate, each the next in turn, and the test; the render's next status shows them */
+        this._bind(MIRROR_CROP_NAME, () => this._control.nextMirrorCrop());
+        this._bind(MIRROR_FPS_NAME, () => this._control.nextMirrorFps());
+        this._bind(MIRROR_TEST_NAME, () => this._control.testMirror());
         /* the SDK writes the slider's new step after telling it: the slider
          * shows that step then, and the control's (a step past the widest
          * the HUD shows goes back to the widest) is written again after that */
@@ -696,6 +728,7 @@ class WazeClusterApp extends OnlineApp {
             this._hudShown = shownOnNow === 'hud' || shownOnNow === 'both';
         }
         HUD_ROW_NAMES.forEach((name) => this._setVisibleComp(name, this._hudShown));
+        this._renderMirror(shownOnNow);
         /* Android Auto: folded by default, gone where it is not supported and nothing is left to remove */
         const aaOffered = c.aaOffered(), aaRows = aaOffered && this._aaOpen;
         this._setVisibleComp(AA_MORE_NAME, aaOffered);
@@ -749,6 +782,35 @@ class WazeClusterApp extends OnlineApp {
         this._write(HUD_POS_NAME, c.hudPositionText());
         Object.keys(HUD_MOVE_NAMES).forEach((dir) => this._setEnabled(HUD_MOVE_NAMES[dir], c.canMoveHud(dir)));
         this._setEnabled(HUD_CENTRE_NAME, c.canCentreHud());
+    }
+
+    /* The copy of the centre screen: its rows while the render has it (as last said while it says nothing), the
+     * main page's choice only while Show on includes the cluster; '—' in the choice's place until it is known. */
+    _renderMirror(shownOnNow) {
+        const c = this._control;
+        const has = c.mirrorSupported();
+        if (has !== null) {
+            this._mirrorShown = has;
+        }
+        if (shownOnNow !== null) {
+            this._clusterShown = shownOnNow === 'cluster' || shownOnNow === 'both';
+        }
+        MIRROR_ROW_NAMES.forEach((name) => this._setVisibleComp(name, this._mirrorShown));
+        this._setVisibleComp(MIRROR_NAME, this._mirrorShown && this._clusterShown);
+        const mode = MIRROR_MODES.indexOf(c.mirrorMode());
+        this._writeCell(MIRROR_NAME, 'HeaderText', t('On the cluster'), 'Text');
+        [t("Phone's map"), t('Copy of the CarPlay screen')].forEach((text, row) =>
+            this._writeCell(MIRROR_NAME, 'ItemText', row === 0 && mode < 0 ? '—' : text, 'Text', row));
+        this._writeCell(MIRROR_NAME, 'SelectedItem', Math.max(mode, 0), 'UInt');
+        this._setEnabled(MIRROR_NAME, c.canChooseMirror());
+        this._write(HEAD_MIRROR_NAME, t('Screen copy (experimental)'));
+        this._write(MIRROR_STATUS_NAME, c.mirrorText());
+        this._write(MIRROR_CROP_NAME, c.mirrorCropText());
+        this._write(MIRROR_FPS_NAME, c.mirrorFpsText());
+        this._write(MIRROR_TEST_NAME, c.mirrorTestText());
+        const detail = c.mirrorDetailRows();
+        MIRROR_DETAIL_NAMES.forEach((name, i) => this._write(name, detail[i]));
+        [MIRROR_CROP_NAME, MIRROR_FPS_NAME, MIRROR_TEST_NAME].forEach((name) => this._setEnabled(name, c.canSetMirror()));
     }
 
     _renderLogs() {

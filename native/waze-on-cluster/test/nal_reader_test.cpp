@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the idle flush (push of nothing with
+// end_of_au), a flush inside a start code, a cut NAL unit and then an SPS, and the copy of the centre
+// screen's fixture test/data/mirror_1280x480.h264.
 /* Host tests for the Annex-B access unit reader (no GPU).
  *
  * The streams are real encoder output, 3 frames of a flat 32x32 picture:
@@ -16,12 +19,21 @@
  *                    encoder, as on the phone): High profile, SEI before the
  *                    IDR slice, 4-byte start codes.
  * The *_nals tables give each NAL unit's payload (offset, length), found
- * independently of the reader by searching for 00 00 01. */
+ * independently of the reader by searching for 00 00 01.
+ *
+ * And test/data/mirror_1280x480.h264 (argv[1], by default from the
+ * component's directory; tools/make_mirror_fixture.sh), the copy of the
+ * centre screen as winston-grabber's h264_msdk writes it: 30 frames of
+ * 1280x480, an access unit delimiter at the start of each, an SPS and PPS
+ * before each of the 3 keyframes. */
 #include "../src/nal_reader.h"
+#include "../src/sps_info.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -539,7 +551,165 @@ static void test_size_caps(const Stream &s)
     CHECK(datas(got2) == expected(s));
 }
 
-int main()
+/* The idle flush (h264_source.h): a push of nothing with end_of_au after
+ * each access unit's bytes, the next one's not yet begun, delivers it at
+ * that flush. A flush with nothing open delivers nothing. */
+static void test_idle_flush(const Stream &s, const Span *spans, const char *name)
+{
+    std::vector<Bytes> want = expected(s);
+    std::vector<Bytes> f = frames(s, spans);
+    NalReader r;
+    std::vector<Got> got;
+    auto sink = collect(got);
+    bool ok = true;
+    for (size_t a = 0; a < f.size(); a++) {
+        r.push(f[a].data(), f[a].size(), false, sink);
+        ok = ok && got.size() == a;
+        r.push(nullptr, 0, true, sink);
+        ok = ok && got.size() == a + 1 && got[a].data == want[a];
+        r.push(nullptr, 0, true, sink);
+        ok = ok && got.size() == a + 1;
+    }
+    r.flush(sink);
+    if (!ok || got.size() != f.size())
+        std::printf("FAIL %s: idle flush delivery\n", name);
+    CHECK(ok && got.size() == f.size());
+}
+
+/* A flush that falls inside the start code of an access unit's first NAL
+ * unit, at every byte of it: the access unit before comes out at the
+ * flush, and the start code, or its first zero bytes, is kept, so the
+ * access unit after it is whole. */
+static void test_flush_in_start_code(const Stream &s, const Span *spans, const char *name)
+{
+    std::vector<Bytes> want = expected(s);
+    int bad = 0;
+    for (size_t a = 1; a < s.aus.size(); a++) {
+        const size_t off = spans[s.aus[a][0]].off;
+        const size_t sc = off >= 4 && s.bytes[off - 4] == 0 ? 4 : 3;
+        for (size_t k = off - sc; k <= off; k++) {
+            NalReader r;
+            std::vector<Got> got;
+            auto sink = collect(got);
+            r.push(s.bytes.data(), k, false, sink);
+            r.push(nullptr, 0, true, sink);
+            const bool at_flush = got.size() == a;
+            r.push(s.bytes.data() + k, s.bytes.size() - k, false, sink);
+            r.flush(sink);
+            if (!at_flush || datas(got) != want) {
+                if (!bad)
+                    std::printf("FAIL %s: a flush at %zu, in access unit %zu's start code\n", name, k, a);
+                bad++;
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
+/* A NAL unit cut short by a flush (a writer that restarted): its access
+ * unit comes out as it is, the rest of it, with no start code, is dropped,
+ * and the stream starting again at its SPS frames as ever. */
+static void test_cut_then_sps(const Stream &s)
+{
+    const size_t cut = 50;   /* inside x264_stream's first IDR slice (37..56) */
+    NalReader r;
+    std::vector<Got> got;
+    auto sink = collect(got);
+    r.push(s.bytes.data(), cut, false, sink);
+    r.push(nullptr, 0, true, sink);
+    CHECK(got.size() == 1);
+    if (got.size() == 1) {
+        Bytes head;
+        for (int i = 0; i < 2; i++) {
+            append(head, {0, 0, 0, 1});
+            append(head, s.nals[i]);
+        }
+        append(head, {0, 0, 0, 1});
+        head.insert(head.end(), s.bytes.begin() + 37, s.bytes.begin() + cut);
+        CHECK(got[0].data == head && got[0].sps && got[0].idr);
+    }
+    r.push(s.bytes.data() + cut, 7, false, sink);   /* the cut slice's rest: no start code */
+    r.push(s.bytes.data(), s.bytes.size(), false, sink);
+    r.flush(sink);
+    std::vector<Bytes> want = expected(s);
+    want.insert(want.begin(), got.empty() ? Bytes() : got[0].data);
+    CHECK(datas(got) == want);
+}
+
+/* The copy of the centre screen's fixture. */
+static void test_mirror_fixture(const char *path)
+{
+    std::ifstream in(path, std::ios::binary);
+    const Bytes b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (b.size() < 20000) {
+        std::printf("FAIL: %s not read (run from the component's directory, or give its path)\n", path);
+        failures++;
+        return;
+    }
+    /* Whole, then flushed: 30 access units, each from its delimiter. */
+    std::vector<Got> all = feed_chunks(b, {b.size()});
+    CHECK(all.size() == 30);
+    int idr = 0, sps = 0, b_slices = 0;
+    bool aud = true;
+    for (size_t i = 0; i < all.size(); i++) {
+        idr += all[i].idr;
+        sps += all[i].sps;
+        b_slices += all[i].b;
+        aud = aud && all[i].data.size() > 4 && (all[i].data[4] & 0x1f) == 9;
+        CHECK(all[i].idr == (i % 10 == 0) && all[i].sps == all[i].idr);
+    }
+    CHECK(idr == 3 && sps == 3 && b_slices == 0 && aud);
+
+    /* Its SPS: 1280x480, no cropping (both a whole number of macroblocks). */
+    SpsInfo info;
+    bool read = false;
+    if (!all.empty()) {
+        const Bytes &au = all[0].data;
+        for (size_t i = 0; i + 4 < au.size() && !read; i++) {
+            if (au[i] || au[i + 1] || au[i + 2] || au[i + 3] != 1 || (au[i + 4] & 0x1f) != 7)
+                continue;
+            size_t end = i + 4;
+            while (end + 4 <= au.size() && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] == 0 && au[end + 3] == 1))
+                end++;
+            if (end + 4 > au.size())
+                end = au.size();
+            read = parse_sps(au.data() + i + 4, end - (i + 4), &info);
+        }
+    }
+    CHECK(read && info.width == 1280 && info.height == 480 && info.width % 16 == 0 && info.height % 16 == 0);
+
+    /* As a FIFO gives it: without the flush the last waits for the next
+     * access unit; reads of 4096 bytes, each followed by an idle flush
+     * only once its access unit is complete (the next one's delimiter
+     * read), give the same access units, each at its flush. */
+    NalReader r;
+    std::vector<Got> got;
+    auto sink = collect(got);
+    for (size_t at = 0; at < b.size(); at += 4096)
+        r.push(b.data() + at, std::min<size_t>(4096, b.size() - at), false, sink);
+    CHECK(got.size() == 29);
+    r.push(nullptr, 0, true, sink);
+    CHECK(datas(got) == datas(all));
+
+    std::vector<size_t> starts;   /* each access unit's delimiter's start code */
+    for (size_t i = 0; i + 4 < b.size(); i++)
+        if (b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 0 && b[i + 3] == 1 && (b[i + 4] & 0x1f) == 9)
+            starts.push_back(i);
+    CHECK(starts.size() == 30);
+    NalReader r2;
+    std::vector<Got> got2;
+    auto sink2 = collect(got2);
+    bool each = true;
+    for (size_t a = 0; a < starts.size(); a++) {
+        const size_t end = a + 1 < starts.size() ? starts[a + 1] : b.size();
+        r2.push(b.data() + starts[a], end - starts[a], false, sink2);
+        r2.push(nullptr, 0, true, sink2);
+        each = each && got2.size() == a + 1;
+    }
+    CHECK(each && datas(got2) == datas(all));
+}
+
+int main(int argc, char **argv)
 {
     Stream x264 = stream(x264_stream, sizeof x264_stream, x264_stream_nals,
                          sizeof x264_stream_nals / sizeof x264_stream_nals[0], x264_aus);
@@ -564,7 +734,11 @@ int main()
         test_start_code_forms(*t.s, t.name);
         test_leading_garbage(*t.s);
         test_push_nal(*t.s, t.name);
+        test_idle_flush(*t.s, t.spans, t.name);
+        test_flush_in_start_code(*t.s, t.spans, t.name);
     }
+    test_cut_then_sps(x264);
+    test_mirror_fixture(argc > 1 ? argv[1] : "test/data/mirror_1280x480.h264");
     test_x264_flags(x264);
     test_delivery_point(x264, vt);
     test_parameter_sets_alone(x264);

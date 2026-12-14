@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the main screen's 6030 and carplay_ports().
 /* Host test for the alternate-screen connection (alt_screen.h): an
  * established row on port 6031 with carplay's uid counts, in tcp6 or tcp;
  * listening, another port, another uid or a table that cannot be read do
- * not. The stream is live with the connection, whatever the frames do;
+ * not. The main screen's connection on 6030 (row 178E) counts the same way
+ * for an AltScreen on 6030; carplay_ports() lists the local ports of
+ * carplay's established connections (5000, 6030, 6031, 7000), not listening
+ * rows nor another uid's, from every table read(). The stream is live with the connection, whatever the frames do;
  * without it, while frames come within stall_ms, counting after a connection
  * ended only frames over a second later: a later session on another port
  * shows, the frames still on their way from the one that ended do not. */
@@ -12,6 +16,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "../src/alt_screen.h"
 
@@ -55,6 +60,30 @@ int main()
     ok("read: found in the second table", AltScreen(6031, 13002, {a, b}).read() == AltScreen::Connected);
     ok("read: absent from a readable table", AltScreen(6031, 13002, {a}).read() == AltScreen::Absent);
     ok("read: no table readable is unknown", AltScreen(6031, 13002, {a + "-none"}).read() == AltScreen::Unknown);
+
+    /* The main screen's stream on 6030, and every port carplay holds. */
+    ok("the main screen: 6030 with carplay's uid connected", alt_screen_in(table, 6030, 13002));
+    ok("6030 listening only: not", !alt_screen_in(kHeader6 + row6("178E", "0A", 13002), 6030, 13002));
+    ok("6030 of another uid: not", !alt_screen_in(kHeader6 + row6("178E", "01", 5000), 6030, 13002));
+    const std::string many = kHeader6 + row6("1B58", "01", 13002) + row6("178F", "01", 13002) + row6("1388", "01", 13002) +
+                             row6("178E", "01", 13002) + row6("178E", "01", 13002) + row6("1389", "0A", 13002) +
+                             row6("1F90", "01", 5000) + row6("1B59", "06", 13002);
+    const std::vector<uint16_t> ports = carplay_ports(many, 13002);
+    ok("carplay_ports: 5000 6030 6031 7000, ascending, once each",
+       ports == std::vector<uint16_t>({5000, 6030, 6031, 7000}) && ports_text(ports) == "5000 6030 6031 7000");
+    ok("carplay_ports: none in the header alone", carplay_ports(kHeader6, 13002).empty() &&
+                                                  ports_text(carplay_ports(kHeader6, 13002)) == "none");
+    ok("carplay_ports: an IPv4 row", carplay_ports(v4, 13002) == std::vector<uint16_t>({6031}));
+    std::ofstream(a) << kHeader6 + row6("178E", "01", 13002) + row6("1388", "01", 13002) + row6("178F", "0A", 13002);
+    std::vector<uint16_t> read_ports = {1};
+    ok("read with ports: 6030 connected, ports of both tables",
+       AltScreen(6030, 13002, {a, b}).read(&read_ports) == AltScreen::Connected &&
+           read_ports == std::vector<uint16_t>({5000, 6030, 6031}));
+    ok("read with ports: the alternate screen absent, ports all the same",
+       AltScreen(6031, 13002, {a}).read(&read_ports) == AltScreen::Absent &&
+           read_ports == std::vector<uint16_t>({5000, 6030}));
+    ok("read with ports: no table readable, unknown, no ports",
+       AltScreen(6030, 13002, {a + "-none"}).read(&read_ports) == AltScreen::Unknown && read_ports.empty());
     unlink(a.c_str());
     unlink(b.c_str());
 

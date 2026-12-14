@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the render's MemoryLimit 384M and TasksMax 192
+// (the copy of the centre screen), its supplementary groups unchanged.
 'use strict';
 /* What keeps the journal and logs units from restarting the head unit or
  * holding up its boot: each service's name in both recmgr lists; no ordering
@@ -220,11 +222,24 @@ assert(c.enable.some(function (e) { return e.unit === 'waze-on-cluster-recovery.
 ['waze-on-cluster.service', 'waze-on-cluster-patchd.service', 'waze-on-cluster-recovery.service'].forEach(function (name) {
     var u = unit(name);
     assert.deepStrictEqual(u.LimitCORE, ['1'], name + ' LimitCORE=1');
-    if (name === 'waze-on-cluster.service') assert.deepStrictEqual(u.MemoryLimit, ['256M'], name + ' MemoryLimit=256M');
+    if (name === 'waze-on-cluster.service') assert.deepStrictEqual(u.MemoryLimit, ['384M'], name + ' MemoryLimit=384M');
     else assert(!u.MemoryLimit, name + ' has no MemoryLimit');
 });
 assert(c.files.some(function (f) { return f.path === 'coding.js' && f.from === 'patch/coding.js'; }), 'coding.js installed');
 console.log('ok   the DLT capture in patchd (root, after dlt.service, restored at its stop), its recmgr name kept; recovery and the journal keeper on their own');
+
+/* The render runs the screen grabber as its child for the copy of the
+ * centre screen, in its own cgroup: room for it and a second decoder, and
+ * still hmi_5000 with no more groups than before (its own give the grabber
+ * the GPU and the Wayland socket) and no new privileges. */
+(function () {
+    var r = unit('waze-on-cluster.service');
+    assert.deepStrictEqual(r.TasksMax, ['192'], 'waze-on-cluster.service TasksMax=192');
+    assert.deepStrictEqual([r.User, r.Group], [['hmi_5000'], ['hmi_5000']], 'the render runs as hmi_5000');
+    assert.deepStrictEqual(r.SupplementaryGroups, ['mgu_ufipc tm_oap_app'], 'the render\'s groups as before');
+    assert.deepStrictEqual(r.NoNewPrivileges, ['yes'], 'the render gains no privileges');
+    console.log('ok   the render: MemoryLimit 384M and TasksMax 192 for the centre screen\'s grabber, as hmi_5000 with the groups it had');
+})();
 
 /* The real daemons (make test builds them for the host: WOC_WATCHER,
  * WOC_JOURNAL_KEEPER) answer each unit's --check with its mode, so the

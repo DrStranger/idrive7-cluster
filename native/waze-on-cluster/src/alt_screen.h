@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: carplay_ports() and read() with the ports,
+// and the main screen's connection (6030) for the copy of the centre screen (mirror_gate.h).
 /* Whether CarPlay's cluster stream (the alternate screen) is connected.
  *
  * For each screen stream the phone sets up, carplay's AirPlay receiver
@@ -9,7 +11,14 @@
  * depends on the phone (one about every ten seconds, another about 30 a
  * second). The connection is a row of /proc/net/tcp6 (or tcp), a
  * world-readable table, with carplay's uid, that local port and state 01
- * (established). */
+ * (established).
+ *
+ * The main screen's stream (110) asks for 6030 the same way ("6030 when
+ * free"): an AltScreen on 6030 tells whether the phone's main screen is on
+ * the centre screen, since the phone tears that stream down when the iDrive
+ * takes its screen back (seen in a car, not on the F40). carplay_ports()
+ * lists every local port carplay holds a connection on, so a stream that
+ * took another port shows in the diagnostics. */
 #ifndef WOC_ALT_SCREEN_H
 #define WOC_ALT_SCREEN_H
 
@@ -23,6 +32,13 @@ namespace woc {
  * connection on local port port owned by uid. */
 bool alt_screen_in(const std::string &table, uint16_t port, uint32_t uid);
 
+/* The local ports of table's established connections owned by uid,
+ * ascending, each once (listening rows and other uids left out). */
+std::vector<uint16_t> carplay_ports(const std::string &table, uint32_t uid);
+
+/* ports as "5000 6030 6031 7000"; "none" for none. */
+std::string ports_text(const std::vector<uint16_t> &ports);
+
 class AltScreen {
 public:
     enum State { Unknown, Absent, Connected };   /* Unknown: no table could be read */
@@ -30,6 +46,10 @@ public:
     AltScreen(uint16_t port, uint32_t uid,
               std::vector<std::string> tables = {"/proc/net/tcp6", "/proc/net/tcp"});
     State read() const;
+    /* read(), and in *ports the local ports of every established connection
+     * of the uid in the tables that read (carplay_ports), ascending, each
+     * once; reads every row of every table. */
+    State read(std::vector<uint16_t> *ports) const;
 
 private:
     uint16_t port_;

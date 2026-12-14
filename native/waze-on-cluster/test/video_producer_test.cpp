@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen's producer
+// beside the phone's: two at once, the FIFO's idle flush and pipe size, corrupted pictures held back, a
+// writer that closes and opens again, each producer's log lines under its name.
 /* The producer's picture pace (picture_fps, picture_pace.h) against the fake
  * MSDK (fake_msdk.h), fed over its UDP source and its FIFO, as the phone's
  * stream reaches it.
@@ -15,6 +18,20 @@
  * second after a picture has none, and gets it at once when the rate goes
  * back to every frame.
  *
+ * The copy of the centre screen's producer ("mirror": a FIFO of 1280x480,
+ * cropped 1:1 to 1088x480) beside the phone's (UDP, 1088x480): each its
+ * own session, sequence, pictures and ready_fd, its log lines under its
+ * name and the phone's as they were; the phone's kept at kUnseenFps while
+ * the copy shows, its newest picture at once when it is wanted again. Its
+ * FIFO: an access unit out about au_flush_ms after its bytes, not with the
+ * next one (and without the flush, only then); its pipe 1 MiB, as probe.txt
+ * says. drop_corrupted: a corrupted picture held back, the next whole one
+ * out, and corrupted ones shown after kCorruptHoldMs of them; the phone's
+ * shown. A writer that closes in the middle of an access unit and opens
+ * again: decoding goes on from its new SPS, of another size too. And
+ * test/data/mirror_1280x480.h264 (argv[1]), a real stream of the copy's
+ * size, through its FIFO: every frame, its SPS read, cropped 1:1.
+ *
  * Linux only: the producer's pipes are pipe2's. */
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -25,14 +42,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "fake_msdk.h"
+#include "log.h"
 #include "video_producer.h"
 
 /* The IAS AVB bridge, which the unit's library provides: never joined here
@@ -366,7 +386,298 @@ static void unsized()
        poll(&pfd, 1, 50) == 0 && !p.take(&frame, &id, &same));
 }
 
-int main()
+/* A temporary directory for a FIFO, removed with it. */
+struct TempFifo {
+    char dir[32] = "/tmp/woc-mirror-XXXXXX";
+    std::string path;
+    TempFifo()
+    {
+        if (mkdtemp(dir))
+            path = std::string(dir) + "/screen.h264";
+    }
+    ~TempFifo()
+    {
+        unlink(path.c_str());
+        rmdir(dir);
+    }
+};
+
+/* The copy of the centre screen's producer, as mirror.h sets it up. */
+static VideoConfig mirror_config(const std::string &fifo)
+{
+    VideoConfig c = config(0);
+    c.name = "mirror";
+    c.fifo_path = fifo;
+    c.carplay_group = "";
+    woc::parse_source_crop("1280x480:86,0,1088,480", &c.src_crop);
+    c.freeze.ms = 0;
+    c.freeze.blank_ms = 1000;
+    c.au_flush_ms = 50;
+    c.pipe_bytes = 1 << 20;
+    c.drop_corrupted = true;
+    return c;
+}
+
+static bool put(int fd, const std::string &b) { return write(fd, b.data(), b.size()) == (ssize_t)b.size(); }
+
+/* An access unit delimiter: the end of the access unit before it, known at once. */
+static const std::string kAud("\0\0\0\1\x09\xf0", 6);
+
+/* Lines logged since *seq. */
+static std::vector<std::string> logged(uint64_t *seq)
+{
+    std::vector<std::string> lines;
+    cld::log_lines_since(seq, &lines);
+    return lines;
+}
+
+static bool starts(const std::string &s, const char *p) { return s.compare(0, std::strlen(p), p) == 0; }
+
+/* The phone's producer (UDP) and the copy's (FIFO) at once. */
+static void two_at_once()
+{
+    TempFifo t;
+    uint64_t seq = 0;
+    logged(&seq);
+    const int calls_from = (int)fake_msdk::snapshot().size();
+    VideoConfig pc = config(0);
+    pc.udp_port = free_udp_port();
+    {
+        VideoProducer phone(pc), mirror(mirror_config(t.path));
+        Rtp rtp(pc.udp_port);
+        const int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        ok("two: the copy's FIFO open for writing", fd >= 0);
+        ok("two: a ready_fd each",
+           phone.ready_fd() >= 0 && mirror.ready_fd() >= 0 && phone.ready_fd() != mirror.ready_fd());
+        rtp.send("1088x480", true, 1);
+        ok("two: written", put(fd, access_unit("1280x480", true, 101)));
+        const Picture p0 = next_picture(phone, 2000), m0 = next_picture(mirror, 2000);
+        bool each = p0.content == 1 && m0.content == 101 && m0.bytes == 1088 * 720;
+        for (uint8_t i = 2; i < 12; i++) {
+            rtp.send(nullptr, false, i);
+            put(fd, access_unit(nullptr, false, (uint8_t)(100 + i)));
+            const Picture p = next_picture(phone, 2000), m = next_picture(mirror, 2000);
+            each = each && p.content == i && m.content == 100 + i && m.bytes == 1088 * 720;
+        }
+        ok("two: each its own pictures, the copy's at 1088x480", each);
+        ok("two: a session each", fake_msdk::open_sessions() == 2);
+        const std::vector<std::string> c = fake_msdk::snapshot();
+        const std::vector<std::string> mine(c.begin() + calls_from, c.end());
+        auto n = [&mine](const char *s) { return std::count(mine.begin(), mine.end(), std::string(s)); };
+        ok("two: each its own sequence, the phone's set up whole, the copy's for its crop",
+           n("init 1088x480") == 1 && n("init 1280x480") == 1 &&
+                                                                       n("vpp-init 0,0,1088,480") == 1 &&
+                                                                       n("vpp-init 86,0,1088,480") == 1);
+        ok("two: every picture of the copy cropped 1:1", n("vpp 86,0,1088,480") == 11 && n("vpp 0,0,1088,480") == 11);
+
+        /* The phone's while the copy shows: kUnseenFps, its newest picture
+         * at once when wanted again; the copy's every frame meanwhile. */
+        phone.set_picture_fps(woc::kUnseenFps);
+        rtp.send(nullptr, false, 20);
+        ok("unseen beside the copy: the first frame's picture", next_picture(phone, 2000).content == 20);
+        rtp.send(nullptr, false, 21);
+        bool copy = true;
+        for (uint8_t i = 0; i < 3; i++) {
+            put(fd, access_unit(nullptr, false, (uint8_t)(120 + i)));
+            copy = copy && next_picture(mirror, 2000).content == 120 + i;
+        }
+        ok("unseen beside the copy: the copy's every frame", copy);
+        ok("unseen beside the copy: the phone's next frame, within the second, none", !next_picture(phone, 100).got);
+        const int64_t back = now_ms();
+        phone.set_picture_fps(0);
+        const Picture now = next_picture(phone, 2000);
+        ok("the phone's again: its newest picture at once", now.content == 21 && now.at - back < 200);
+        close(fd);
+    }
+    ok("two: their sessions closed with them", fake_msdk::open_sessions() == 0);
+
+    /* Each producer's lines under its name; the phone's as they were. */
+    const std::vector<std::string> lines = logged(&seq);
+    bool named = true, phone_clean = true;
+    bool m_started = false, m_h264 = false, m_decoder = false, m_sps = false, p_started = false, p_decoder = false,
+         p_sps = false;
+    for (const std::string &l : lines) {
+        const bool m = starts(l, "mirror: ") || starts(l, "mirror decoder: ") || starts(l, "mirror h264: ");
+        const bool p = starts(l, "waze: ") || starts(l, "decoder: ") || starts(l, "udp: ");
+        if (!m && !p)
+            std::printf("     a line of neither: %s\n", l.c_str());
+        named = named && (m || p);
+        if (p && (l.find("1280x480") != std::string::npos || l.find("fifo") != std::string::npos))
+            phone_clean = false;
+        m_started = m_started || l == "mirror: stream started, decoder up";
+        m_h264 = m_h264 || l == "mirror h264: reading " + t.path + " (pipe 1024 KB)";
+        m_decoder = m_decoder || l == "mirror decoder: sequence 1280x480, to 1088x480";
+        m_sps = m_sps || starts(l, "mirror: SPS from fifo: ");
+        p_started = p_started || l == "waze: stream started, decoder up";
+        p_decoder = p_decoder || l == "decoder: VPP output copied on the CPU";
+        p_sps = p_sps || starts(l, "waze: SPS from udp: ");
+    }
+    ok("log: every line the copy's or the phone's", named);
+    ok("log: the copy's under its name", m_started && m_h264 && m_decoder && m_sps);
+    ok("log: the phone's as they were", p_started && p_decoder && p_sps);
+    ok("log: none of the copy's under the phone's names", phone_clean);
+}
+
+/* The FIFO's idle flush: an access unit with nothing after it comes out
+ * about au_flush_ms after its bytes; without the flush, only with the next.
+ * Its pipe: 1 MiB, the size probe.txt gives. */
+static void fifo_idle_flush()
+{
+    TempFifo t;
+    VideoConfig c = mirror_config(t.path);
+    {
+        VideoProducer m(c);
+        const int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        const int pipe = fcntl(fd, F_GETPIPE_SZ);
+        ok("pipe: the size asked for", pipe >= (1 << 20) && m.fifo_pipe_bytes() == pipe && m.fifo_pipe_error().empty());
+        const std::string fifo_line =
+            "fifo: reading " + t.path + ", pipe 1024 KB, an access unit ends after 50 ms of nothing\n";
+        ok("pipe: in probe.txt", m.probe_report().find(fifo_line) != std::string::npos);
+        int64_t sent = now_ms();
+        put(fd, access_unit("1280x480", true, 1));
+        const Picture p1 = next_picture(m, 1000);
+        ok("idle flush: the keyframe out after the pause", p1.got && p1.content == 1);
+        ok("idle flush: about au_flush_ms after its bytes", p1.got && p1.at - sent >= 40 && p1.at - sent < 300);
+        if (p1.got && (p1.at - sent < 40 || p1.at - sent >= 300))
+            std::printf("     idle flush: after %lld ms\n", (long long)(p1.at - sent));
+        sent = now_ms();
+        put(fd, access_unit(nullptr, false, 2) + access_unit(nullptr, false, 3));
+        Picture p3 = next_picture(m, 1000);
+        if (p3.got && p3.content == 2)
+            p3 = next_picture(m, 1000);
+        ok("idle flush: two in one write, the second at the flush", p3.got && p3.content == 3 && p3.at - sent < 300);
+        ok("idle flush: every frame counted once", decoded(m) == 3);
+        close(fd);
+    }
+    c.au_flush_ms = 0;
+    c.name = "noflush";
+    {
+        VideoProducer m(c);
+        const int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        put(fd, access_unit("1280x480", true, 1));
+        ok("no idle flush: the access unit waits for the next", !next_picture(m, 300).got);
+        put(fd, kAud);
+        ok("no idle flush: out once the next begins", next_picture(m, 1000).content == 1);
+        close(fd);
+    }
+}
+
+/* drop_corrupted: a corrupted picture held back and counted, the last
+ * whole one kept, the next whole one out whole; corrupted ones that keep
+ * coming for kCorruptHoldMs shown. Without it (the phone's), shown. */
+static void corrupted()
+{
+    TempFifo t;
+    {
+        VideoProducer m(mirror_config(t.path));
+        const int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        fake_msdk::corrupt = 33;
+        put(fd, access_unit("1280x480", true, 31) + kAud);
+        ok("corrupted: a whole picture out", next_picture(m, 1000).content == 31);
+        put(fd, access_unit(nullptr, false, 33) + kAud);
+        ok("corrupted: held back", !next_picture(m, 300).got && m.corrupted_hidden() == 1);
+        put(fd, access_unit(nullptr, false, 34) + kAud);
+        const Picture whole = next_picture(m, 1000);
+        ok("corrupted: the next whole picture out, whole", whole.content == 34 && !whole.same);
+        ok("corrupted: every frame counted", decoded(m) == 3);
+        put(fd, access_unit(nullptr, false, 33) + kAud);
+        ok("corrupted again: held back", !next_picture(m, 300).got && m.corrupted_hidden() == 2);
+        sleep_ms(woc::VideoProducer::kCorruptHoldMs);
+        put(fd, access_unit(nullptr, false, 33) + kAud);
+        const Picture late = next_picture(m, 1000);
+        ok("corrupted for kCorruptHoldMs: shown", late.content == 33 && m.corrupted_hidden() == 2);
+        ok("corrupted: in probe.txt",
+           m.probe_report().find("corrupted: 2 pictures held back") != std::string::npos);
+        close(fd);
+    }
+    {
+        VideoConfig c = mirror_config(t.path);
+        c.drop_corrupted = false;
+        VideoProducer m(c);
+        const int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        put(fd, access_unit("1280x480", true, 31) + kAud);
+        next_picture(m, 1000);
+        put(fd, access_unit(nullptr, false, 33) + kAud);
+        ok("without drop_corrupted: shown", next_picture(m, 1000).content == 33 && m.corrupted_hidden() == 0 &&
+                                                m.probe_report().find("corrupted:") == std::string::npos);
+        close(fd);
+    }
+    fake_msdk::corrupt = 0;
+}
+
+/* winston-grabber restarted: its FIFO closed in the middle of an access
+ * unit and opened again, the new process's stream from its SPS; one of
+ * another size (--geometry not honoured) too. */
+static void writer_reopens()
+{
+    TempFifo t;
+    VideoProducer m(mirror_config(t.path));
+    int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    put(fd, access_unit("1280x480", true, 41));
+    ok("reopen: the first writer's picture", next_picture(m, 1000).content == 41);
+    const std::string cut = access_unit("1280x480", true, 42);
+    put(fd, cut.substr(0, cut.size() - 2));
+    close(fd);
+    ok("reopen: the cut access unit gives none", !next_picture(m, 300).got);
+    fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    put(fd, access_unit("1280x480", true, 43));
+    ok("reopen: the next writer's keyframe", next_picture(m, 1000).content == 43);
+    put(fd, access_unit(nullptr, false, 44));
+    ok("reopen: and its frames", next_picture(m, 1000).content == 44);
+    close(fd);
+    fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    const int inits = fake_msdk::count("init 1920x720");
+    put(fd, access_unit("1920x720", true, 45));
+    const Picture other = next_picture(m, 1000);
+    ok("reopen at another size: its picture at the output's size", other.content == 45 && other.bytes == 1088 * 720);
+    ok("reopen at another size: a sequence of its size", fake_msdk::count("init 1920x720") == inits + 1);
+    close(fd);
+}
+
+/* test/data/mirror_1280x480.h264 (tools/make_mirror_fixture.sh), x264's
+ * stream as winston-grabber's h264_msdk writes it, through the copy's FIFO
+ * in one go: every frame decoded, the last at the idle flush; its SPS read
+ * (sequence(), the SPS line); every picture cropped 1:1 to 1088x480. */
+static void fixture_through_fifo(const char *path)
+{
+    std::FILE *f = std::fopen(path, "rb");
+    std::string b;
+    char chunk[4096];
+    for (size_t n; f && (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;)
+        b.append(chunk, n);
+    if (f)
+        std::fclose(f);
+    if (b.size() < 20000) {
+        ok("fixture: read (run from the component's directory, or give its path)", false);
+        return;
+    }
+    TempFifo t;
+    uint64_t seq = 0;
+    logged(&seq);
+    const int vpp = fake_msdk::count("vpp 86,0,1088,480");
+    VideoProducer m(mirror_config(t.path));
+    const int fd = open(t.path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    ok("fixture: written into the pipe at once", put(fd, b));
+    const int64_t end = now_ms() + 2000;
+    while (now_ms() < end && decoded(m) < 30)
+        sleep_ms(10);
+    ok("fixture: its 30 frames, the last at the idle flush", decoded(m) == 30);
+    const Picture last = next_picture(m, 1000);
+    ok("fixture: a picture at 1088x480", last.got && last.bytes == 1088 * 720);
+    ok("fixture: every picture cropped 1:1", fake_msdk::count("vpp 86,0,1088,480") - vpp == 30);
+    uint32_t w = 0, h = 0;
+    ok("fixture: its sequence 1280x480", m.sequence(&w, &h) && w == 1280 && h == 480);
+    bool sps = false;
+    for (const std::string &l : logged(&seq))
+        sps = sps ||
+              (starts(l, "mirror: SPS from fifo: High (profile_idc 100)") && l.find(", 1280x480,") != std::string::npos);
+    ok("fixture: its SPS line under the copy's name", sps);
+    close(fd);
+}
+
+/* argv[1]: test/data/mirror_1280x480.h264 (from the component's directory
+ * by default). */
+int main(int argc, char **argv)
 {
     off();
     parts();
@@ -375,5 +686,10 @@ int main()
     unseen();
     rtp_idle_flush();
     unsized();
+    two_at_once();
+    fifo_idle_flush();
+    corrupted();
+    writer_reopens();
+    fixture_through_fifo(argc > 1 ? argv[1] : "test/data/mirror_1280x480.h264");
     return failures ? 1 : 0;
 }

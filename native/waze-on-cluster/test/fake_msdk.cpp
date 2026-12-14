@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: a session of its own for each
+// MFXInit/MFXInitEx, every call under one lock (two decoders on two threads), corrupted pictures (corrupt),
+// and an SPS of a real stream read for its size; pictures with a pattern (pattern), for the copy's test.
 #include "fake_msdk.h"
 
 #include <stdio.h>
@@ -7,8 +10,10 @@
 
 #include <algorithm>
 #include <deque>
+#include <mutex>
 
 #include "mfx/mfxvideo.h"
+#include "sps_info.h"
 
 namespace fake_msdk {
 
@@ -18,10 +23,15 @@ std::string picture_size;
 int delay = 0;
 uint8_t swallow = 0;
 bool timestamps = true;
+std::atomic<int> corrupt{0};
+std::atomic<bool> pattern{false};
 int refs = 0;
 int reset_status = 0, reset_faults = 0;
 
 namespace {
+
+/* Every call, and calls, under it. */
+std::mutex lock_;
 
 struct Unit {
     bool sps = false, pps = false, slice = false;
@@ -44,9 +54,16 @@ Unit parse(const uint8_t *d, size_t n)
             end = n;
         const std::string body((const char *)nal + 1, end - (i + 5));
         switch (nal[0] & 0x1f) {
-        case 7:
+        case 7: {
             u.sps = sscanf(body.c_str(), "%ux%u", &u.w, &u.h) == 2;
+            woc::SpsInfo info;
+            if (!u.sps && woc::parse_sps(nal, end - (i + 4), &info)) {   /* a real stream's */
+                u.sps = true;
+                u.w = info.width;
+                u.h = info.height;
+            }
             break;
+        }
         case 8:
             u.pps = true;
             break;
@@ -68,7 +85,12 @@ struct Session {
     bool gpu_copy = false;   /* the session was made with GPUCopy on */
     std::deque<mfxFrameSurface1 *> held;   /* decoded, not yet out (delay) */
     std::deque<mfxFrameSurface1 *> refs;   /* the newest decoded pictures (refs) */
-} g;
+};
+
+int sessions = 0;   /* made and not closed */
+int display;        /* the VA display's address: nothing behind it */
+
+Session &of(mfxSession s) { return *reinterpret_cast<Session *>(s); }
 
 mfxSyncPoint task(int *t) { return reinterpret_cast<mfxSyncPoint>(t); }
 
@@ -95,6 +117,15 @@ mfxStatus fault(const char *call, bool gpu)
     return (mfxStatus)gpu_fault.status;
 }
 
+mfxStatus new_session(bool gpu_copy, mfxSession *session)
+{
+    Session *s = new Session;
+    s->gpu_copy = gpu_copy;
+    sessions++;
+    *session = reinterpret_cast<mfxSession>(s);
+    return MFX_ERR_NONE;
+}
+
 }  // namespace
 
 std::string access_unit(const char *sps, bool idr, uint8_t content)
@@ -106,7 +137,23 @@ std::string access_unit(const char *sps, bool idr, uint8_t content)
     return s;
 }
 
-int count(const std::string &s) { return (int)std::count(calls.begin(), calls.end(), s); }
+int count(const std::string &s)
+{
+    std::lock_guard<std::mutex> l(lock_);
+    return (int)std::count(calls.begin(), calls.end(), s);
+}
+
+std::vector<std::string> snapshot()
+{
+    std::lock_guard<std::mutex> l(lock_);
+    return calls;
+}
+
+int open_sessions()
+{
+    std::lock_guard<std::mutex> l(lock_);
+    return sessions;
+}
 
 }  // namespace fake_msdk
 
@@ -114,7 +161,7 @@ using namespace fake_msdk;
 
 extern "C" {
 
-void *vaGetDisplayDRM(int) { return &g; }
+void *vaGetDisplayDRM(int) { return &display; }
 int vaInitialize(void *, int *major, int *minor)
 {
     *major = 1;
@@ -126,32 +173,44 @@ const char *vaErrorStr(int) { return "fake"; }
 
 mfxStatus MFXInit(mfxIMPL, mfxVersion *, mfxSession *session)
 {
+    std::lock_guard<std::mutex> l(lock_);
     calls.push_back("session");
-    g.gpu_copy = false;
-    *session = reinterpret_cast<mfxSession>(&g);
-    return MFX_ERR_NONE;
+    return new_session(false, session);
 }
 
 mfxStatus MFXInitEx(mfxInitParam par, mfxSession *session)
 {
+    std::lock_guard<std::mutex> l(lock_);
     calls.push_back("session gpucopy " + std::to_string(par.GPUCopy));
     if (const mfxStatus sts = fault("MFXInitEx", true))
         return sts;
-    g.gpu_copy = par.GPUCopy == MFX_GPUCOPY_ON;
-    *session = reinterpret_cast<mfxSession>(&g);
+    return new_session(par.GPUCopy == MFX_GPUCOPY_ON, session);
+}
+
+mfxStatus MFXClose(mfxSession session)
+{
+    std::lock_guard<std::mutex> l(lock_);
+    delete &of(session);
+    sessions--;
     return MFX_ERR_NONE;
 }
-mfxStatus MFXClose(mfxSession) { return MFX_ERR_NONE; }
-mfxStatus MFXVideoCORE_SetHandle(mfxSession, mfxHandleType, mfxHDL) { return fault("SetHandle", g.gpu_copy); }
 
-mfxStatus MFXVideoCORE_SyncOperation(mfxSession, mfxSyncPoint s, mfxU32)
+mfxStatus MFXVideoCORE_SetHandle(mfxSession session, mfxHandleType, mfxHDL)
 {
-    calls.push_back(s == task(&g.decode_task) ? "decode-sync" : "vpp-sync");
+    std::lock_guard<std::mutex> l(lock_);
+    return fault("SetHandle", of(session).gpu_copy);
+}
+
+mfxStatus MFXVideoCORE_SyncOperation(mfxSession session, mfxSyncPoint s, mfxU32)
+{
+    std::lock_guard<std::mutex> l(lock_);
+    calls.push_back(s == task(&of(session).decode_task) ? "decode-sync" : "vpp-sync");
     return MFX_ERR_NONE;
 }
 
 mfxStatus MFXVideoDECODE_DecodeHeader(mfxSession, mfxBitstream *bs, mfxVideoParam *par)
 {
+    std::lock_guard<std::mutex> l(lock_);
     const Unit u = parse(bs->Data + bs->DataOffset, bs->DataLength);
     if (!u.sps || !u.pps)
         return MFX_ERR_MORE_DATA;
@@ -169,14 +228,17 @@ mfxStatus MFXVideoDECODE_DecodeHeader(mfxSession, mfxBitstream *bs, mfxVideoPara
     return MFX_ERR_NONE;
 }
 
-mfxStatus MFXVideoDECODE_QueryIOSurf(mfxSession, mfxVideoParam *, mfxFrameAllocRequest *r)
+mfxStatus MFXVideoDECODE_QueryIOSurf(mfxSession session, mfxVideoParam *, mfxFrameAllocRequest *r)
 {
+    std::lock_guard<std::mutex> l(lock_);
     r->NumFrameSuggested = 4;
-    return fault("DECODE_QueryIOSurf", g.gpu_copy);
+    return fault("DECODE_QueryIOSurf", of(session).gpu_copy);
 }
 
-mfxStatus MFXVideoDECODE_Init(mfxSession, mfxVideoParam *par)
+mfxStatus MFXVideoDECODE_Init(mfxSession session, mfxVideoParam *par)
 {
+    std::lock_guard<std::mutex> l(lock_);
+    Session &g = of(session);
     const mfxFrameInfo &f = par->mfx.FrameInfo;
     g.surf_w = f.Width;
     g.surf_h = f.Height;
@@ -190,9 +252,11 @@ mfxStatus MFXVideoDECODE_Init(mfxSession, mfxVideoParam *par)
 
 mfxStatus MFXVideoDECODE_Close(mfxSession) { return MFX_ERR_NONE; }
 
-mfxStatus MFXVideoDECODE_DecodeFrameAsync(mfxSession, mfxBitstream *bs, mfxFrameSurface1 *work,
+mfxStatus MFXVideoDECODE_DecodeFrameAsync(mfxSession session, mfxBitstream *bs, mfxFrameSurface1 *work,
                                           mfxFrameSurface1 **out, mfxSyncPoint *sync)
 {
+    std::lock_guard<std::mutex> l(lock_);
+    Session &g = of(session);
     if (!bs || !bs->DataLength)
         return MFX_ERR_MORE_DATA;
     const Unit u = parse(bs->Data + bs->DataOffset, bs->DataLength);
@@ -217,7 +281,7 @@ mfxStatus MFXVideoDECODE_DecodeFrameAsync(mfxSession, mfxBitstream *bs, mfxFrame
         sscanf(picture_size.c_str(), "%ux%u", &pw, &ph);
     work->Info.CropW = (mfxU16)pw;
     work->Info.CropH = (mfxU16)ph;
-    work->Data.Corrupted = 0;
+    work->Data.Corrupted = corrupt.load() && u.content == corrupt.load() ? kCorrupted : 0;
     work->Data.FrameOrder = u.content;
     work->Data.TimeStamp = timestamps ? bs->TimeStamp : 0;
     if (refs > 0) {
@@ -250,16 +314,18 @@ mfxStatus MFXVideoVPP_QueryIOSurf(mfxSession, mfxVideoParam *, mfxFrameAllocRequ
     return MFX_ERR_NONE;
 }
 
-mfxStatus MFXVideoVPP_Init(mfxSession, mfxVideoParam *par)
+mfxStatus MFXVideoVPP_Init(mfxSession session, mfxVideoParam *par)
 {
+    std::lock_guard<std::mutex> l(lock_);
     calls.push_back("vpp-init " + rect(par->vpp.In));
-    return fault("VPP_Init", g.gpu_copy);
+    return fault("VPP_Init", of(session).gpu_copy);
 }
 
 mfxStatus MFXVideoVPP_Close(mfxSession) { return MFX_ERR_NONE; }
 
 mfxStatus MFXVideoVPP_Reset(mfxSession, mfxVideoParam *par)
 {
+    std::lock_guard<std::mutex> l(lock_);
     calls.push_back("vpp-reset " + rect(par->vpp.In) + " " + size(par->vpp.Out.CropW, par->vpp.Out.CropH));
     if (reset_faults > 0) {
         reset_faults--;
@@ -268,9 +334,11 @@ mfxStatus MFXVideoVPP_Reset(mfxSession, mfxVideoParam *par)
     return MFX_ERR_NONE;
 }
 
-mfxStatus MFXVideoVPP_RunFrameVPPAsync(mfxSession, mfxFrameSurface1 *in, mfxFrameSurface1 *out, mfxExtVppAuxData *,
-                                       mfxSyncPoint *sync)
+mfxStatus MFXVideoVPP_RunFrameVPPAsync(mfxSession session, mfxFrameSurface1 *in, mfxFrameSurface1 *out,
+                                       mfxExtVppAuxData *, mfxSyncPoint *sync)
 {
+    std::lock_guard<std::mutex> l(lock_);
+    Session &g = of(session);
     calls.push_back("vpp " + rect(in->Info));
     const bool aligned = !(((uintptr_t)out->Data.Y | (uintptr_t)out->Data.UV | out->Data.Pitch) & 15);
     if (aligned)
@@ -283,6 +351,10 @@ mfxStatus MFXVideoVPP_RunFrameVPPAsync(mfxSession, mfxFrameSurface1 *in, mfxFram
     const mfxFrameInfo &o = out->Info;
     for (unsigned r = 0; r < o.CropH; r++)
         memset(out->Data.Y + (size_t)r * out->Data.Pitch, (int)in->Data.FrameOrder, o.CropW);
+    if (pattern)
+        for (unsigned r = 0; r < o.CropH; r++)
+            for (unsigned x = 0; x < o.CropW; x++)
+                out->Data.Y[(size_t)r * out->Data.Pitch + x] = (uint8_t)(in->Data.FrameOrder + x / 4);
     for (unsigned r = 0; r < o.CropH / 2u; r++)
         memset(out->Data.UV + (size_t)r * out->Data.Pitch, (int)in->Data.FrameOrder, o.CropW);
     *sync = task(&g.vpp_task);

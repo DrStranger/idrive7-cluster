@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+**On the cluster** on the main page: **Copy of the CarPlay screen** puts a
+copy of the centre screen in the Cat Clusters theme's map window while
+CarPlay is on the centre screen, whatever the navigation app, its own cards
+included; otherwise, on the standard cluster and on the HUD the phone's map
+shows as before. It is off until you choose it. The first line says when the
+copy shows (`Cluster map: Copy of the centre screen`) and, while the phone's
+map shows instead, why. **More** has **Screen copy (experimental)**: what the
+copy does, **Crop** (CarPlay's panel on the left or the right cut off, or the
+whole screen), **Frame rate** (5, 10 or 15 frames/s) and **Test without
+CarPlay (15 min)**, which copies the centre screen whatever it shows; **For
+checks** has the copy's own words for a report, over up to three rows.
+Needs the waze-on-cluster released with it; with an older one none of these
+rows show.
+
 ## 0.7.4
 
 **Size** under HUD goes up to 100 % on the F Series HUD (480x240): the map

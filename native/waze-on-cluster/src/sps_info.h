@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: SpsLog's line starts with its producer's
+// name ("waze" by default, the line as before).
 /* What a stream's sequence parameter set says about its frame order, for
  * the log and probe.txt: profile and level, picture size,
  * pic_order_cnt_type, and the VUI's bitstream_restriction
@@ -15,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace woc {
@@ -42,10 +45,14 @@ bool parse_sps(const uint8_t *nal, size_t len, SpsInfo *out);
 std::string describe_sps(const SpsInfo &sps);
 
 /* Each sequence's SPS, once: the same SPS from the same source within
- * kRepeatMs of the last one is the same sequence. Not thread-safe. */
+ * kRepeatMs of the last one is the same sequence. Its line starts with the
+ * name of the producer whose stream it is ("waze: SPS from ..."). Not
+ * thread-safe. */
 class SpsLog {
 public:
     static const int64_t kRepeatMs = 60000;
+
+    explicit SpsLog(std::string name = "waze") : name_(std::move(name)) {}
 
     /* An SPS NAL unit (as parse_sps takes it) from source at now_ms. The
      * line to log, or empty. Allocates only when the SPS differs from the
@@ -59,6 +66,7 @@ private:
     const char *source_ = nullptr;
     int64_t seen_ms_ = -1;
     std::string last_;
+    std::string name_;
 };
 
 }  // namespace woc

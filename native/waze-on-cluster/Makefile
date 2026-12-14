@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Robert Nisipeanu
+# Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen (mirror.cpp,
+# its grabber and settings: screen_grab.cpp, mirror_setting.cpp) and its tests (mirror_gate_test,
+# mirror_setting_test, screen_grab_test, mirror_test); the decoder and NAL reader tests read its fixture
+# (test/data/mirror_1280x480.h264), the fake MSDK reads a real SPS.
 # waze-on-cluster. See README.md.
 #
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
 #                             against a fake MSDK, receive queue and catch-up, stream health,
-#                             keyframe wait, the turn-box setting, the turn card and the
+#                             keyframe wait, the turn-box setting, the centre-screen copy's gate
+#                             and settings (its grabber as a child, and the whole copy as the
+#                             render runs it: Linux only), the turn card and the
 #                             navigation's route box and arrival time it shows, the cluster's navigation
 #                             view that keeps the box empty, the map's saved settings,
 #                             the opt-in settings, aapd's input relay payloads, the map feed
@@ -64,7 +70,8 @@ WOC_SRC = src/main.cpp src/refused.cpp src/video_producer.cpp src/freeze_watch.c
           src/keys.cpp src/map_state.cpp src/opt_in.cpp \
           src/udp_source.cpp src/avb_source.cpp src/framing_probe.cpp src/rtp_h264.cpp src/sps_info.cpp \
           src/decoder_msdk.cpp src/nal_reader.cpp src/stream_health.cpp $(KIT)/map_geometry.cpp $(KIT)/yuv_atlas.cpp \
-          $(KIT)/block_pack.cpp
+          $(KIT)/block_pack.cpp \
+          src/screen_grab.cpp src/mirror_setting.cpp src/mirror.cpp
 CR_SRC  = $(CR)/client/client.cpp $(CR)/client/protocol.cpp
 SRC     = $(WOC_SRC) $(CR_SRC) $(CR)/src/config.cpp $(CR)/src/log.cpp $(CR)/src/head_unit.cpp
 
@@ -79,10 +86,12 @@ CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/h
 		$(BUILD)/host/arrival_test \
 		$(BUILD)/host/decoder_test \
 		$(BUILD)/host/map_state_test $(BUILD)/host/opt_in_test $(BUILD)/host/atlas_scale_test $(BUILD)/host/sps_info_test \
-		$(BUILD)/host/picture_pace_test $(BUILD)/host/aa_relays_test $(BUILD)/host/keys_test
-# The control socket (accept4) and the producer (pipe2) are Linux's: built and run on Linux only
-# (make test-x86).
-LINUX_TESTS = $(if $(filter Linux,$(shell uname -s)),$(BUILD)/host/refused_test $(BUILD)/host/video_producer_test)
+		$(BUILD)/host/picture_pace_test $(BUILD)/host/aa_relays_test $(BUILD)/host/keys_test \
+		$(BUILD)/host/mirror_gate_test $(BUILD)/host/mirror_setting_test
+# The control socket (accept4), the producer (pipe2) and the grabber's child (pipe2, /proc) are Linux's:
+# built and run on Linux only (make test-x86); so is the copy of the centre screen as main runs it.
+LINUX_TESTS = $(if $(filter Linux,$(shell uname -s)),$(BUILD)/host/refused_test $(BUILD)/host/video_producer_test \
+		$(BUILD)/host/screen_grab_test $(BUILD)/host/mirror_test)
 CPP_TESTS += $(LINUX_TESTS)
 
 all: test
@@ -144,11 +153,20 @@ test-cpp: $(CPP_TESTS)
 run-rtp_h264: $(BUILD)/host/rtp_h264_test
 	$(BUILD)/host/rtp_h264_test test/data/stream15_start.rtp
 
+# the copy of the centre screen's stream (tools/make_mirror_fixture.sh)
+MIRROR_FIXTURE = test/data/mirror_1280x480.h264
+
+run-nal_reader: $(BUILD)/host/nal_reader_test
+	$(BUILD)/host/nal_reader_test $(MIRROR_FIXTURE)
+
+run-decoder: $(BUILD)/host/decoder_test
+	$(BUILD)/host/decoder_test $(MIRROR_FIXTURE)
+
 run-%: $(BUILD)/host/%_test
 	$(BUILD)/host/$*_test
 
 run-linux: $(LINUX_TESTS)
-	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test: Linux only (make test-x86)')
+	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test, screen_grab_test, mirror_test: Linux only (make test-x86)')
 
 run-kit:
 	$(MAKE) -C $(CR) test-kit BUILD=$(abspath $(BUILD))/kit
@@ -175,9 +193,10 @@ $(BUILD)/host/source_crop_test: test/source_crop_test.cpp src/source_crop.h
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/source_crop_test.cpp
 
 # The decoder against a fake MSDK and libva.
-DEC_SRC = test/decoder_test.cpp test/fake_msdk.cpp src/decoder_msdk.cpp src/nal_reader.cpp $(KIT)/yuv_atlas.cpp $(CR)/src/log.cpp
+DEC_SRC = test/decoder_test.cpp test/fake_msdk.cpp src/decoder_msdk.cpp src/nal_reader.cpp src/sps_info.cpp $(KIT)/yuv_atlas.cpp \
+          $(CR)/src/log.cpp
 $(BUILD)/host/decoder_test: $(DEC_SRC) test/fake_msdk.h src/decoder_msdk.h src/source_crop.h src/map_rect.h src/nal_reader.h src/bit_reader.h \
-		$(KIT)/yuv_atlas.h
+		src/sps_info.h $(KIT)/yuv_atlas.h
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -I$(KIT) -I$(CR)/src -Iabi/include -o $@ $(DEC_SRC) -lpthread
 
@@ -193,9 +212,9 @@ $(BUILD)/host/map_rect_test: test/map_rect_test.cpp src/map_rect.h
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/map_rect_test.cpp
 
-$(BUILD)/host/nal_reader_test: test/nal_reader_test.cpp src/nal_reader.cpp src/nal_reader.h src/bit_reader.h
+$(BUILD)/host/nal_reader_test: test/nal_reader_test.cpp src/nal_reader.cpp src/nal_reader.h src/bit_reader.h src/sps_info.cpp src/sps_info.h
 	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/nal_reader_test.cpp src/nal_reader.cpp
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/nal_reader_test.cpp src/nal_reader.cpp src/sps_info.cpp
 
 $(BUILD)/host/rtp_h264_test: test/rtp_h264_test.cpp src/rtp_h264.cpp src/rtp_h264.h src/gap_settler.h src/nal_reader.cpp src/nal_reader.h \
 		src/bit_reader.h
@@ -234,6 +253,29 @@ $(MF)/%.o: %.cpp
 $(BUILD)/host/map_feed_test: $(call objs,$(MF_SRC),$(MF))
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
+# The copy of the centre screen as main runs it (Linux only): Mirror with the map feeds against the shared
+# renderer's service, as map_feed_test, its producer against the fake MSDK, as video_producer_test, and the
+# stand-in grabber, in real time.
+MI       = $(BUILD)/host/mirror
+MI_FLAGS = $(MF_FLAGS) -Iabi/include -Itest
+MI_SRC   = test/mirror_test.cpp src/mirror.cpp src/screen_grab.cpp src/mirror_setting.cpp src/alt_screen.cpp \
+           src/control.cpp test/fake_msdk.cpp src/video_producer.cpp src/decoder_msdk.cpp src/nal_reader.cpp \
+           src/rtp_h264.cpp src/framing_probe.cpp src/sps_info.cpp src/stream_health.cpp src/h264_source.cpp \
+           src/udp_source.cpp src/avb_source.cpp $(filter-out test/map_feed_test.cpp,$(MF_SRC)) $(CR)/src/config.cpp
+
+$(MI)/cr/%.o: $(CR)/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(MI_FLAGS) -MMD -MP -c -o $@ $<
+
+$(MI)/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(MI_FLAGS) -MMD -MP -c -o $@ $<
+
+-include $(wildcard $(MI)/*/*.d $(MI)/cr/*/*.d)
+
+$(BUILD)/host/mirror_test: $(call objs,$(MI_SRC),$(MI)) test/data/fake_grabber.sh test/data/mirror_1280x480.h264
+	$(CXX) $(CXXFLAGS) -o $@ $(call objs,$(MI_SRC),$(MI)) -lpthread
+
 $(BUILD)/host/sps_info_test: test/sps_info_test.cpp src/sps_info.cpp src/sps_info.h src/bit_reader.h
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/sps_info_test.cpp src/sps_info.cpp
@@ -253,6 +295,22 @@ $(BUILD)/host/freeze_watch_test: test/freeze_watch_test.cpp src/freeze_watch.cpp
 $(BUILD)/host/alt_screen_test: test/alt_screen_test.cpp src/alt_screen.cpp src/alt_screen.h
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/alt_screen_test.cpp src/alt_screen.cpp
+
+# The copy of the centre screen: its gate, its settings, and its grabber as a child process (a stand-in
+# script for winston-grabber, test/data/fake_grabber.sh; Linux only).
+$(BUILD)/host/mirror_gate_test: test/mirror_gate_test.cpp src/mirror_gate.h src/freeze_watch.h
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/mirror_gate_test.cpp
+
+$(BUILD)/host/mirror_setting_test: test/mirror_setting_test.cpp src/mirror_setting.cpp src/mirror_setting.h src/mirror_gate.h \
+		src/source_crop.h $(CR)/src/log.cpp
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/mirror_setting_test.cpp src/mirror_setting.cpp $(CR)/src/log.cpp -lpthread
+
+$(BUILD)/host/screen_grab_test: test/screen_grab_test.cpp src/screen_grab.cpp src/screen_grab.h src/mirror_gate.h \
+		test/data/fake_grabber.sh $(CR)/src/log.cpp
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/screen_grab_test.cpp src/screen_grab.cpp $(CR)/src/log.cpp -lpthread
 
 $(BUILD)/host/packet_queue_test: test/packet_queue_test.cpp src/packet_queue.h
 	mkdir -p $(@D)

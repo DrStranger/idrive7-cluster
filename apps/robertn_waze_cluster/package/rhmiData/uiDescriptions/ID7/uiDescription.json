@@ -95,6 +95,44 @@
             }
           ]
         },
+        "72": {
+          "type": "dropDownMenu",
+          "name": "wocMirror",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "cells": {
+            "HeaderText": {
+              "value": "On the cluster",
+              "type": "Text"
+            },
+            "SelectedItem": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "ItemText": {
+                "value": "Phone's map",
+                "type": "Text"
+              }
+            },
+            {
+              "ItemText": {
+                "value": "Copy of the CarPlay screen",
+                "type": "Text"
+              }
+            }
+          ]
+        },
         "35": {
           "type": "checkBox",
           "name": "wocGuide",
@@ -392,6 +430,116 @@
             {
               "Text": {
                 "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "96": {
+          "type": "label",
+          "name": "wocHeadMirror",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Screen copy (experimental)",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "73": {
+          "type": "label",
+          "name": "wocMirrorStatus",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Screen copy: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "74": {
+          "type": "button",
+          "name": "wocMirrorCrop",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Crop: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "75": {
+          "type": "button",
+          "name": "wocMirrorFps",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Frame rate: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "77": {
+          "type": "button",
+          "name": "wocMirrorTest",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Test without CarPlay (15 min)",
                 "type": "Text"
               }
             }
@@ -1036,6 +1184,72 @@
             {
               "Text": {
                 "value": "Details: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "76": {
+          "type": "label",
+          "name": "wocMirrorDetail",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Copy: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "78": {
+          "type": "label",
+          "name": "wocMirrorDetail2",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "79": {
+          "type": "label",
+          "name": "wocMirrorDetail3",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
                 "type": "Text"
               }
             }

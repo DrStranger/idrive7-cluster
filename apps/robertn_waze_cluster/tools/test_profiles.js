@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen
+// (mirror) apart from the driver profiles.
 'use strict';
 /**
  * profile_sync against the fake patch daemon (which keeps the map settings
@@ -22,7 +24,9 @@
  * read. The SessionManager reader: the field's id; none for good without
  * the proxy or the field; a value that is not an id, a read that fails, and
  * a proxy slow to set up or failing to start rejected (nothing changes), the
- * proxy set up again later.
+ * proxy set up again later. The copy of the centre screen is no profile's:
+ * its choice goes to the render alone whatever the profile, and a profile
+ * switch sends it none and keeps it.
  *
  *   node tools/test_profiles.js
  */
@@ -825,6 +829,37 @@ async function main() {
         await until('load polls immediately', () => count > beforeLoad, 500);
         assert(Date.now() - tLoad < 200, 'load reset backoff and polled immediately');
         boSync.stop();
+    });
+    await check('the copy of the centre screen: its choice to the render alone, whatever the driver profile; a profile switch sends it ' +
+        'none and keeps it', async () => {
+        render.mirror = { mode: 'off', crop: 'dock_left', fps: 10, state: 'off' };
+        patch.own.driverM2 = settings(1, 1, 50, 0, 0, 0);
+        let who = 'driverM1';
+        const ctrl = new WazeClusterControl({ renderPath: RSOCK, patchPath: PSOCK, retryMs: 50 });
+        const mSync = new ProfileSync({ control: ctrl, readProfile: () => Promise.resolve(who), patchPath: PSOCK, renderPath: RSOCK,
+            pollMs: POLL, log: quiet() });
+        ctrl.setWriteTarget(() => mSync.writeTarget(), (w) => mSync.confirmWrite(w), () => mSync.loading());
+        ctrl.open();
+        mSync.start();
+        await until('M1 settled, the copy said', () => mSync.profile === 'driverM1' && mSync.settled() && ctrl.mirrorMode() === 'off' &&
+            ctrl.canChooseMirror());
+        await sleep(POLL * 3);
+        const patchBefore = patch.received.length;
+        render.received.length = 0;
+        ctrl.setMirror('carplay');
+        await until('the copy chosen', () => render.mirror.mode === 'carplay' && ctrl.renderStatus.mirror === 'carplay');
+        assert.deepStrictEqual(render.received, [{ cmd: 'mirror', mode: 'carplay' }], 'one command to the render');
+        who = 'driverM2';
+        await until('M2 in effect, its own settings on the render', () => mSync.profile === 'driverM2' && render.hud === 1 &&
+            render.cluster === 1 && render.hudWidth === 50);
+        assert(render.received.length > 1 && !render.received.slice(1).some((m) => m.cmd === 'mirror'), 'a profile switch sends no mirror command');
+        assert.strictEqual(ctrl.mirrorMode(), 'carplay', 'the copy\'s choice kept');
+        assert(!patch.received.slice(patchBefore).some((m) => m.cmd === 'mirror' || 'mirror' in m || 'mode' in m),
+            'nothing of the copy to patchd');
+        mSync.stop();
+        ctrl.close();
+        delete patch.own.driverM2;
+        render.mirror = null;
     });
     await patch.close();
 

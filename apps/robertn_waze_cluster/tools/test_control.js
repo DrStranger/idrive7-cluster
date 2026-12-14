@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the main page's line
 // (summary) by its table, canFix, hostedMap and aaOffered. 2026-12-14, DrStranger: the HUD
-// map's size to 100 % on the F Series HUD, 85 % at the widest on the others.
+// map's size to 100 % on the F Series HUD, 85 % at the widest on the others. 2026-12-14,
+// DrStranger: the copy of the centre screen (mirror): its choice, rows and summary lines.
 'use strict';
 /**
  * Drives src/waze_cluster_control.js against tools/fakes.js.
@@ -52,6 +53,19 @@
  * while only frame rates change, the render's own words in detailText();
  * Android Auto's section offered unless not supported or built in with no
  * patch of ours left to remove.
+ * The copy of the centre screen: none from a render without the mirror
+ * field (every text a dash, nothing sent); its choice one command to the
+ * render and none to patchd, shown as asked until the render says, the
+ * render's own after a reconnect, sent again while the copy failed, none
+ * while Show on leaves the cluster out or a test runs; the crop and the frame
+ * rate in turn, the test and its minutes; the More page's line for every
+ * state and reason, the render's words about it in rows of at most 70;
+ * summary() with the copy on the cluster (before CarPlay's patch, after a
+ * restart waiting) and the phone's map while it is chosen; in a Cat
+ * Clusters theme the phone's map frozen, lost, starting or wrong, and a
+ * hidden window, as without the copy; the render's answers as it gives them
+ * (a second test, a test ended, a mode during a test, failed left by a
+ * choice, a test, a crop or a frame rate).
  * The Logs page's client (src/logs_control.js): the socket absent before the
  * logs service runs, Save logs sending one save and the list, the address
  * and the status following the service, its errors, and closing.
@@ -1776,6 +1790,374 @@ test('Android Auto\'s section offered unless Android Auto is not supported or bu
     assert.strictEqual(c.canDisableAa(), false, 'busy: Remove patch waits');
     assert.strictEqual(c.aaOffered(), true, 'busy: the section stays');
     patch.busy = false;
+    c.close();
+});
+
+/* ---- the copy of the centre screen (the render's mirror) ---- */
+
+const mirrorCmds = (server) => server.received.filter((m) => m.cmd === 'mirror');
+
+test('the copy of the centre screen from a render without it: not known, every text a dash, nothing sent; the main line as before',
+    async (render, patch) => {
+        const c = controlUp(() => 600);
+        assert.strictEqual(c.mirrorSupported(), null, 'closed: not known');
+        c.open();
+        patch.announce('patched', 'high', null);
+        render.stream(true);
+        await until('working', () => c.summary() === 'Cluster map: Working');
+        assert.strictEqual(c.mirrorSupported(), false, 'a render without the mirror field');
+        assert.deepStrictEqual([c.mirrorMode(), c.mirrorTesting(), c.canChooseMirror(), c.canSetMirror()], [null, false, false, false]);
+        assert.deepStrictEqual([c.mirrorText(), c.mirrorCropText(), c.mirrorFpsText(), c.mirrorDetailText()],
+            ['Screen copy: —', 'Crop: —', 'Frame rate: —', 'Copy: —']);
+        c.setMirror('carplay');
+        c.nextMirrorCrop();
+        c.nextMirrorFps();
+        c.testMirror();
+        await sleep(100);
+        assert.deepStrictEqual(mirrorCmds(render), [], 'nothing to a render without the copy');
+        assert.deepStrictEqual(mirrorCmds(patch), [], 'nor to patchd');
+        c.close();
+    });
+
+test('the copy\'s choice: one command to the render, none to patchd; shown as asked until the render says, the render\'s own after a reconnect; ' +
+    'none while Show on leaves the cluster out', async (render, patch) => {
+    render.mirror = { mode: 'off', crop: 'dock_left', fps: 10, state: 'off' };
+    const c = control();
+    c.open();
+    await until('the render has the copy', () => c.mirrorSupported() === true && c.mirrorMode() === 'off' && c.canChooseMirror() &&
+        c.canSetMirror() && c.mirrorText() === 'Screen copy: Off');
+    render.statusDelayMs = 150;
+    c.setMirror('carplay');
+    assert.strictEqual(c.mirrorMode(), 'carplay', 'as asked at once');
+    await sleep(50);
+    assert.strictEqual(c.renderStatus.mirror, 'off', 'the render not yet');
+    assert.strictEqual(c.mirrorMode(), 'carplay', 'still as asked');
+    c.setMirror('carplay');
+    c.setMirror('test');
+    c.setMirror(undefined);
+    await until('the render has it', () => c.renderStatus.mirror === 'carplay');
+    assert.strictEqual(c.mirrorMode(), 'carplay');
+    assert.deepStrictEqual(mirrorCmds(render), [{ cmd: 'mirror', mode: 'carplay' }], 'one command, only for a choice of the two');
+    render.statusDelayMs = 0;
+    /* a render that turns the choice down: as asked until the connection is new */
+    render.mirrorMute = true;
+    c.setMirror('off');
+    await sleep(50);
+    assert.strictEqual(c.mirrorMode(), 'off', 'as asked');
+    render.dropClients();
+    await until('reconnected: the render\'s own', () => c.connectedRender() && c.renderStatus && c.mirrorMode() === 'carplay');
+    render.mirrorMute = false;
+    /* failed: picking the choice it has sends it again, which is how the render leaves it */
+    render.mirror.state = 'failed';
+    render.mirror.why = 'crash';
+    render.announce(render.state, render.reason);
+    await until('failed', () => c.mirrorText() === 'Screen copy: Not working: map service restarted — choose the copy again');
+    const before = mirrorCmds(render).length;
+    c.setMirror('carplay');
+    await until('sent again', () => mirrorCmds(render).length === before + 1);
+    assert.deepStrictEqual(mirrorCmds(render).slice(-1), [{ cmd: 'mirror', mode: 'carplay' }]);
+    /* Show on without the cluster: no choice to make */
+    await sleep(450);
+    c.showOn('hud');
+    await until('the HUD alone', () => c.renderStatus.cluster === 0 && c.renderStatus.hud === 1 && patch.map.hud === 1);
+    assert.strictEqual(c.canChooseMirror(), false, 'Show on without the cluster');
+    assert.strictEqual(c.canSetMirror(), true, 'the More page\'s rows still act');
+    const n = mirrorCmds(render).length;
+    c.setMirror('off');
+    await sleep(50);
+    assert.strictEqual(mirrorCmds(render).length, n, 'nothing sent');
+    assert.deepStrictEqual(mirrorCmds(patch), [], 'never to patchd');
+    c.close();
+    assert.deepStrictEqual([c.mirrorSupported(), c.mirrorMode(), c.canChooseMirror(), c.canSetMirror()], [null, null, false, false],
+        'closed: greyed, not known');
+});
+
+test('the copy\'s crop and frame rate, each the next in turn (one of the render\'s own back to the first); the test: 15 minutes, ' +
+    'the choice greyed meanwhile, stopped by a second press; nothing to patchd, nothing while closed', async (render, patch) => {
+    render.mirror = { mode: 'carplay', crop: 'dock_left', fps: 10, state: 'waiting', why: 'other' };
+    const c = control();
+    c.open();
+    await until('the render has the copy', () => c.mirrorCropText() === 'Crop: CarPlay, panel on the left' &&
+        c.mirrorFpsText() === 'Frame rate: 10 fps');
+    for (const [crop, text] of [['dock_right', 'Crop: CarPlay, panel on the right'], ['full', 'Crop: Whole screen'],
+        ['dock_left', 'Crop: CarPlay, panel on the left']]) {
+        c.nextMirrorCrop();
+        await until(crop, () => render.mirror.crop === crop && c.mirrorCropText() === text);
+    }
+    render.mirror.crop = '128,0,1632,720';
+    render.announce(render.state, render.reason);
+    await until('one of its own', () => c.mirrorCropText() === 'Crop: Custom');
+    c.nextMirrorCrop();
+    await until('back to the first', () => render.mirror.crop === 'dock_left' && c.mirrorCropText() === 'Crop: CarPlay, panel on the left');
+    for (const fps of [15, 5, 10]) {
+        c.nextMirrorFps();
+        await until(`${fps} fps`, () => render.mirror.fps === fps && c.mirrorFpsText() === `Frame rate: ${fps} fps`);
+    }
+    render.mirror.fps = 12;
+    render.announce(render.state, render.reason);
+    await until('12 fps from the render\'s conf', () => c.mirrorFpsText() === 'Frame rate: 12 fps');
+    c.nextMirrorFps();
+    await until('the next up', () => render.mirror.fps === 15);
+    assert.strictEqual(c.mirrorTestText(), 'Test without CarPlay (15 min)');
+    c.testMirror();
+    await until('testing', () => c.mirrorTesting() && c.mirrorTestText() === 'Stop the test (15 min left)');
+    assert.deepStrictEqual([c.mirrorMode(), c.canChooseMirror(), c.canSetMirror()], [null, false, true],
+        'a test: the choice not known and greyed, the crop, the frame rate and Stop act');
+    c.setMirror('off');
+    render.mirror.test_min = 2.4;
+    render.announce(render.state, render.reason);
+    await until('minutes left, rounded up', () => c.mirrorTestText() === 'Stop the test (3 min left)');
+    c.testMirror();
+    await until('stopped: the choice as it was', () => !c.mirrorTesting() && c.mirrorMode() === 'carplay' &&
+        c.mirrorTestText() === 'Test without CarPlay (15 min)');
+    assert.deepStrictEqual(mirrorCmds(render), ['dock_right', 'full', 'dock_left', 'dock_left'].map((crop) => ({ cmd: 'mirror', crop }))
+        .concat(['15', '5', '10', '15'].map((fps) => ({ cmd: 'mirror', fps })), [{ cmd: 'mirror', test: '15' }, { cmd: 'mirror', test: '0' }]),
+    'one command a press, nothing for a choice during the test');
+    assert.deepStrictEqual(mirrorCmds(patch), [], 'never to patchd');
+    c.close();
+    c.nextMirrorCrop();
+    c.nextMirrorFps();
+    c.testMirror();
+    c.setMirror('off');
+    await sleep(50);
+    assert.strictEqual(mirrorCmds(render).length, 10, 'closed: nothing sent');
+});
+
+test('the More page\'s copy line: what the copy does, and why not, in words; the render\'s own words under For checks', async (render) => {
+    render.mirror = { mode: 'carplay', crop: 'dock_left', fps: 10, state: 'off' };
+    const c = control();
+    c.open();
+    await until('the render has the copy', () => c.mirrorSupported() === true);
+    const reasons = {
+        no_grabber: 'no screen grabber', no_access: 'no access to the screen', no_wayland: 'the screen is not ready yet',
+        exited: 'the screen grabber stopped', no_frames: 'no frames from the screen grabber', decoder: 'decoder error',
+        blank: 'the screen is black', crash: 'map service restarted — choose the copy again',
+        too_many: 'too many failures', resources: 'not enough resources', something_newer: 'something_newer'
+    };
+    const cases = [
+        [{ state: 'off' }, 'Off'],
+        [{ state: 'waiting', why: 'other' }, 'Waiting for CarPlay on the screen'],
+        [{ state: 'waiting', why: '' }, 'Waiting for CarPlay on the screen'],
+        [{ state: 'waiting', why: 'unknown' }, "Can't tell what is on the screen"],
+        [{ state: 'waiting', why: 'not_hosted' }, 'Only in the Cat Clusters map window'],
+        [{ state: 'waiting', why: 'cluster_off' }, 'Cluster map turned off'],
+        [{ state: 'waiting', why: 'blank' }, 'Stopped: the screen is black'],
+        [{ state: 'starting' }, 'Starting…'],
+        [{ state: 'showing', rate: 9.6 }, 'Running, 10 fps'],
+        [{ state: 'showing', rate: 0 }, 'Running, 0 fps'],
+        [{ state: 'retrying', why: 'exited', retry_s: 4 }, 'Stopped: the screen grabber stopped — retry in 4 s'],
+        [{ state: 'retrying', why: 'no_wayland' }, 'Stopped: the screen is not ready yet'],
+        [{ state: 'failed', why: '' }, 'Not working: —'],
+        [{ state: 'something_newer' }, 'something_newer']
+    ].concat(Object.keys(reasons).map((why) => [{ state: 'failed', why }, `Not working: ${reasons[why]}`]));
+    for (const [m, text] of cases) {
+        render.mirror = Object.assign({ mode: 'carplay', crop: 'dock_left', fps: 10 }, m);
+        render.announce(render.state, render.reason);
+        await until(JSON.stringify(m), () => c.mirrorText() === `Screen copy: ${text}`);
+    }
+    assert.strictEqual(c.mirrorDetailText(), 'Copy: —', 'no words: a dash');
+    render.mirror.detail = '6030 connected x3, carplay ports 5000 6030 7000, grabber pid 4242 up 12 s';
+    render.announce(render.state, render.reason);
+    await until('the render\'s own words', () => c.mirrorDetailText() === `Copy: ${render.mirror.detail}`);
+    /* in rows of at most 70 for the For checks line, broken between words, the last with the rest */
+    const rows = (detail) => {
+        c.renderStatus = Object.assign({}, c.renderStatus, { mirror_detail: detail });
+        return c.mirrorDetailRows();
+    };
+    assert.deepStrictEqual(rows('6030 connected x3'), ['Copy: 6030 connected x3', '', ''], 'short: one row');
+    assert.deepStrictEqual(rows(''), ['Copy: —', '', ''], 'none: a dash');
+    assert.deepStrictEqual(rows(`${'a'.repeat(63)} bc`), [`Copy: ${'a'.repeat(63)}`, 'bc', ''], 'at most 70: the next word on the next row');
+    assert.deepStrictEqual(rows(`${'a'.repeat(64)} bc`), [`Copy: ${'a'.repeat(64)}`, 'bc', ''], '70 exactly');
+    assert.deepStrictEqual(rows(`x ${'b'.repeat(150)}`), ['Copy: x', 'b'.repeat(70), 'b'.repeat(80)], 'a word longer than a row: broken in it');
+    assert.deepStrictEqual(rows(' one\n two   three '), ['Copy: one two three', '', ''], 'one space between words');
+    const long = rows('6030 connected (connected 3, absent 2 times); carplay ports 5000 6030 7000 7100; stream 1280x480; ' +
+        'crop 86,0,1088,480; grabber backoff exited, retry in 8 s; last: exited code 1 after 2 s: no wayland');
+    assert.deepStrictEqual(long, ['Copy: 6030 connected (connected 3, absent 2 times); carplay ports 5000',
+        '6030 7000 7100; stream 1280x480; crop 86,0,1088,480; grabber backoff', 'exited, retry in 8 s; last: exited code 1 after 2 s: no wayland'],
+    'the render\'s 200 characters: all of them, the grabber\'s failure in the last row');
+    c.close();
+});
+
+test('summary() with the copy: the copy on the cluster right after a restart waiting, with no patch needed, a test\'s minutes; ' +
+    'the phone\'s map while the copy is chosen, with why; as before with the copy off or the phone\'s map not shown', async (render, patch) => {
+    const c = controlUp(() => 600);
+    const line = (what, text) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}`);
+    const mirror = (m) => {
+        render.mirror = Object.assign({ mode: 'carplay', crop: 'dock_left', fps: 10, source: 'phone' }, m);
+        render.announce(render.state, render.reason);
+    };
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await line('the phone\'s map, a render without the copy', 'Working');
+    mirror({ mode: 'off', state: 'off' });
+    await line('the copy off', 'Working');
+    mirror({ state: 'waiting', why: 'other' });
+    await line('CarPlay not in front', "Phone's map — CarPlay is not on the screen");
+    mirror({ state: 'waiting', why: 'unknown' });
+    await line('the screen not known', "Phone's map — can't tell what is on the screen");
+    mirror({ state: 'waiting', why: 'not_hosted' });
+    await line('no theme window', "Phone's map — the copy shows only in Cat Clusters");
+    mirror({ state: 'starting' });
+    await line('starting', "Phone's map — the copy is starting…");
+    mirror({ state: 'retrying', why: 'exited', retry_s: 2 });
+    await line('retrying', "Phone's map — the copy is not working, see More");
+    mirror({ state: 'failed', why: 'too_many' });
+    await line('failed', "Phone's map — the copy is not working, see More");
+    mirror({ state: 'waiting', why: 'blank' });
+    await line('a black screen', "Phone's map — the copy is not working, see More");
+    mirror({ state: 'off' });
+    await line('carplay, the copy says nothing', 'Working');
+    mirror({ state: 'showing', source: 'mirror', rate: 10 });
+    await line('the copy on the cluster', 'Copy of the centre screen');
+    render._broadcast(Object.assign(render._status(), { hosted: 1 }));
+    await line('the copy in the theme\'s window', 'Copy of the centre screen');
+    mirror({ mode: 'test', state: 'showing', source: 'mirror', test_min: 12 });
+    await line('a test', 'Copy of the centre screen (test, 12 min left)');
+    mirror({ state: 'waiting', why: 'other' });
+    render._broadcast(Object.assign(render._status(), { hosted: 1 }));
+    await line('the phone\'s map in the theme\'s window', "Phone's map — CarPlay is not on the screen");
+    /* the copy needs no patch; a change waiting for the restart still comes first */
+    mirror({ state: 'showing', source: 'mirror' });
+    patch.announce('original', null, null);
+    await until('not patched', () => c.statusText() === 'Status: Not patched');
+    await line('the copy with CarPlay\'s patch removed', 'Copy of the centre screen');
+    mirror({ state: 'waiting', why: 'other' });
+    await line('the phone\'s map with CarPlay\'s patch removed', 'Not connected to CarPlay — press Patch');
+    mirror({ state: 'showing', source: 'mirror' });
+    patch.pending = 'apply';
+    patch.announce('unknown', 'high', 'patch written; takes effect at the next head-unit start', 'deferred');
+    await line('a change waiting for the restart', 'Restart iDrive to finish');
+    patch.pending = null;
+    patch.announce('patched', 'high', null);
+    await line('the copy again', 'Copy of the centre screen');
+    /* the phone's map not shown: as before */
+    render.stream(false);
+    mirror({ state: 'waiting', why: 'other' });
+    await line('no phone map, CarPlay not in front', 'Waiting for the map — open it in CarPlay');
+    render.stream(true);
+    await line('the phone\'s map back', "Phone's map — CarPlay is not on the screen");
+    await sleep(450);
+    c.showOn('hud');
+    await until('the HUD alone', () => c.renderStatus.cluster === 0 && patch.map.hud === 1);
+    await line('the HUD alone', 'Working on the HUD');
+    mirror({ state: 'showing', source: 'mirror' });
+    await sleep(50);
+    assert.strictEqual(c.summary(), 'Cluster map: Working on the HUD', 'the cluster off: never the copy');
+    await sleep(450);
+    c.showOn('off');
+    await line('Show on Off', 'Turned off in Show on');
+    c.close();
+});
+
+test('summary() with the copy chosen and the map in a Cat Clusters theme: the phone\'s map frozen, lost, starting or wrong keeps ' +
+    'its own line, whatever the copy does; a theme that hides its window reads as working inside the theme', async (render, patch) => {
+    const c = controlUp(() => 600);
+    const line = (what, text) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}`);
+    /* the phone's map (state, reason) and the copy (m) as the render says them while a theme hosts the map */
+    const hosted = (state, reason, m) => {
+        render.mirror = Object.assign({ mode: 'carplay', crop: 'dock_left', fps: 10, source: 'phone' }, m);
+        render.state = state;
+        render.page = state === 'showing' ? RENDER_PAGE : null;
+        render.reason = reason;
+        render._broadcast(Object.assign(render._status(), { hosted: 1 }));
+    };
+    c.open();
+    patch.announce('patched', 'high', null);
+    await until('patched', () => c.statusText() === 'Status: Patched');
+    const copies = [
+        { state: 'waiting', why: 'other' },
+        { state: 'waiting', why: 'unknown' },
+        { state: 'starting' },
+        { state: 'retrying', why: 'exited', retry_s: 4 },
+        { state: 'failed', why: 'too_many' },
+        { state: 'waiting', why: 'blank' },
+        { mode: 'test', state: 'starting', test_min: 12 }
+    ];
+    for (const m of copies) {
+        const what = JSON.stringify(m);
+        hosted('showing', RENDER_FPS, m);
+        await until(`${what}, the phone's map showing: the copy's line`, () => /^Cluster map: Phone's map — /.test(c.summary()));
+        hosted('frozen', 'the phone\'s cluster stream froze', m);
+        await line(`${what}, frozen`, 'Picture frozen — reconnect the phone');
+        hosted('idle', '', m);
+        await line(`${what}, no phone's map`, 'Waiting for the map — open it in CarPlay');
+        hosted('error', 'layer refused', m);
+        await line(`${what}, an error`, 'Something is wrong — see More › Logs');
+        hosted('starting', 'the stock map holds the slot', m);
+        await line(`${what}, the phone's map starting`, 'Starting…');
+    }
+    /* the theme hides its window: the copy waits for it (not_hosted), the user is in the theme */
+    hosted('idle', 'hidden by the app it is shown in', { state: 'waiting', why: 'not_hosted' });
+    await line('the window hidden', 'Working inside the Cat Clusters theme');
+    hosted('idle', 'hidden by the app it is shown in', { mode: 'test', state: 'waiting', why: 'not_hosted', test_min: 12 });
+    await line('the window hidden during a test', 'Working inside the Cat Clusters theme');
+    /* as without the copy */
+    hosted('showing', RENDER_FPS, { mode: 'off', state: 'off' });
+    await line('the copy off', 'Working inside the Cat Clusters theme');
+    hosted('frozen', 'the phone\'s cluster stream froze', { mode: 'off', state: 'off' });
+    await line('the copy off, frozen', 'Picture frozen — reconnect the phone');
+    /* the copy on the cluster: its own line */
+    hosted('showing', RENDER_FPS, { state: 'showing', source: 'mirror', rate: 10 });
+    await line('the copy in the window', 'Copy of the centre screen');
+    c.close();
+});
+
+test('the copy as the render takes its commands: a second test starts again from 15 minutes, a test ended without CarPlay on the ' +
+    'screen gives the phone\'s map, a mode ends a test; a choice or a test takes the copy out of failed, a crop or a frame rate only ' +
+    'out of the grabber\'s own failures', async (render, patch) => {
+    render.mirror = { mode: 'carplay', crop: 'dock_left', fps: 10, state: 'waiting', why: 'other' };
+    const c = controlUp(() => 600);
+    const say = (m) => {
+        Object.assign(render.mirror, m);
+        render.announce(render.state, render.reason);
+    };
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await until('the phone\'s map, the copy waiting', () => c.summary() === "Cluster map: Phone's map — CarPlay is not on the screen");
+    c.testMirror();
+    await until('a test', () => c.mirrorTesting() && c.mirrorText() === 'Screen copy: Starting…');
+    say({ state: 'showing', source: 'mirror', rate: 10, test_min: 3 });
+    await until('the copy in a test', () => c.summary() === 'Cluster map: Copy of the centre screen (test, 3 min left)');
+    /* the app sends a test only while none runs: the render's answer to a second one, as it is */
+    c.render.send({ cmd: 'mirror', test: '15' });
+    await until('again from 15 minutes', () => c.mirrorTestText() === 'Stop the test (15 min left)' &&
+        c.summary() === 'Cluster map: Copy of the centre screen (test, 15 min left)');
+    c.testMirror();
+    await until('the test ended, CarPlay not on the screen: the phone\'s map', () => !c.mirrorTesting() && c.mirrorMode() === 'carplay' &&
+        c.renderStatus.source === 'phone' && c.mirrorText() === 'Screen copy: Waiting for CarPlay on the screen' &&
+        c.summary() === "Cluster map: Phone's map — CarPlay is not on the screen");
+    /* the app sends no mode during a test: the render's answer to one, as it is */
+    c.testMirror();
+    await until('a test again', () => c.mirrorTesting());
+    c.render.send({ cmd: 'mirror', mode: 'off' });
+    await until('a mode ends the test', () => !c.mirrorTesting() && c.mirrorMode() === 'off' && c.renderStatus.mirror_test_min === 0 &&
+        c.mirrorText() === 'Screen copy: Off' && c.summary() === 'Cluster map: Working');
+    c.setMirror('carplay');
+    await until('the copy chosen', () => c.renderStatus.mirror === 'carplay');
+    /* the grabber failed too often: the next frame rate lets go of it */
+    say({ state: 'failed', why: 'too_many' });
+    await until('too many failures', () => c.mirrorText() === 'Screen copy: Not working: too many failures');
+    c.nextMirrorFps();
+    await until('a frame rate: no longer failed', () => c.renderStatus.mirror_fps === 15 &&
+        c.mirrorText() === 'Screen copy: Waiting for CarPlay on the screen');
+    /* the render restarted during the copy: a crop does not let go of it, a test or the choice does */
+    say({ state: 'failed', why: 'crash' });
+    await until('held off', () => c.renderStatus.mirror_why === 'crash');
+    const held = c.mirrorText();
+    c.nextMirrorCrop();
+    await until('a crop', () => c.renderStatus.mirror_crop === 'dock_right');
+    assert.strictEqual(c.mirrorText(), held, 'a crop: still held off');
+    c.testMirror();
+    await until('a test lets go', () => c.mirrorTesting() && c.mirrorText() === 'Screen copy: Starting…');
+    c.testMirror();
+    await until('the test ended', () => !c.mirrorTesting() && c.mirrorText() === 'Screen copy: Waiting for CarPlay on the screen');
+    say({ state: 'failed', why: 'crash' });
+    await until('held off again', () => c.mirrorText() === held);
+    c.setMirror('carplay');
+    await until('the choice again lets go', () => c.mirrorText() === 'Screen copy: Waiting for CarPlay on the screen');
+    assert.deepStrictEqual(mirrorCmds(patch), [], 'never to patchd');
     c.close();
 });
 

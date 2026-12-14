@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: a session of its own for each
+// MFXInit/MFXInitEx, every call under one lock (two decoders on two threads), corrupted pictures (corrupt),
+// and an SPS of a real stream read for its size; pictures with a pattern (pattern), for the copy's test.
 /* A stand-in for the unit's MSDK and libva, for decoder_msdk.cpp on the host.
  *
  * Its stream is not H.264 past the NAL headers: an SPS (type 7) carries its
@@ -8,7 +11,13 @@
  * picture's content. A picture decodes to every luma and chroma byte equal
  * to that content, its surface carrying the bitstream's TimeStamp. An SPS
  * larger than the surfaces the decoder was set up for is incompatible (MFX_ERR_INCOMPATIBLE_VIDEO_PARAM); a smaller one
- * changes the pictures' size in the running sequence.
+ * changes the pictures' size in the running sequence. A real stream's SPS
+ * (test/data/mirror_1280x480.h264) gives its size as parse_sps reads it,
+ * and its slices their second byte as their content.
+ *
+ * Each MFXInit and MFXInitEx makes a session of its own (its surfaces, its
+ * sequence, its tasks), gone at MFXClose, so that two decoders, each on its
+ * thread, run side by side as on the unit; every call takes one lock.
  *
  * Every call that matters goes to `calls`, in order:
  *   "session"           MFXInit
@@ -24,11 +33,13 @@
  *   "vpp-out unaligned" VPP's output surface not page-aligned, or its pitch
  *                       not a multiple of 64, while 16-byte aligned
  *   "vpp-out shifted"   VPP's output planes off 16-byte alignment (the unit's
- *                       library copies into them on the CPU) */
+ *                       library copies into them on the CPU)
+ * While decoders run on other threads, read it with snapshot() or count(). */
 #ifndef WOC_FAKE_MSDK_H
 #define WOC_FAKE_MSDK_H
 
 #include <stdint.h>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -58,6 +69,17 @@ extern int delay;
 extern uint8_t swallow;
 extern bool timestamps;
 
+/* A picture whose content is `corrupt` (0: none) comes out with its
+ * Corrupted flags set (kCorrupted), as one decoded from a damaged access
+ * unit does. Set from any thread. */
+extern std::atomic<int> corrupt;
+const uint16_t kCorrupted = 0x0002;   /* MFX_CORRUPTION_MAJOR */
+
+/* With pattern, each picture's luma rises across it (its content plus a
+ * level every 4 pixels), so it is not blank (ChangeSampler); without, all
+ * of it is the content. Set from any thread. */
+extern std::atomic<bool> pattern;
+
 /* The newest `refs` decoded pictures stay locked as references (0: none),
  * so the decoder hands other surfaces as work surfaces. */
 extern int refs;
@@ -70,8 +92,13 @@ extern int reset_status, reset_faults;
  * content (1-127). */
 std::string access_unit(const char *sps, bool idr, uint8_t content);
 
-/* How many entries of calls equal s. */
+/* How many entries of calls equal s; calls as they are now. Both under the
+ * lock, from any thread. */
 int count(const std::string &s);
+std::vector<std::string> snapshot();
+
+/* Sessions made and not closed. */
+int open_sessions();
 
 }  // namespace fake_msdk
 

@@ -65,10 +65,16 @@ The app is in the head unit's display language.
   `Working on the HUD`, `Working inside the Cat Clusters theme`, `Not
   connected to CarPlay — press Patch`, `Restart iDrive to finish`,
   `Turned off in Show on` and the others in
-  [If the map doesn't show](#if-the-map-doesnt-show).
+  [If the map doesn't show](#if-the-map-doesnt-show); with the copy of the
+  centre screen, `Copy of the centre screen` or why the phone's map shows
+  instead (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental)).
 - **Show on:** where the map shows: **Cluster** (the default), **HUD
   (experimental)**, **Cluster and HUD (experimental)** or **Off**. The
   change is immediate. **Off** shows BMW's own content on both.
+- **On the cluster:** **Phone's map** (the default) or **Copy of the CarPlay
+  screen** (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental)).
+  Shown while **Show on** includes the cluster, with a waze-on-cluster that
+  has the copy.
 - **Hide BMW's turn box:** ticked (the default), BMW's turn-by-turn box on
   the cluster is hidden while the map shows.
 - **Patch:** only when CarPlay needs it (see
@@ -98,6 +104,24 @@ The app is in the head unit's display language.
   says what to set: `Instrument cluster › Central display area: Map view or
   Route preview`. While a Cat Clusters theme shows the map, there is no
   turn card: these rows are greyed and the line says so.
+
+**Screen copy (experimental)**, shown with a waze-on-cluster that has the
+copy (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental))
+
+- **Screen copy:** what the copy is doing, and why not.
+- **Crop:** what of the centre screen the copy shows: **CarPlay, panel on
+  the left** (the default: CarPlay's dock on the left and Google Maps'
+  buttons on the right cut off), **CarPlay, panel on the right** (the dock on
+  the right) or **Whole screen**; **Custom** for a crop set another way (a
+  press takes it back to the first). Each press takes the next one; the
+  cluster shows the phone's map for a second or two meanwhile.
+- **Frame rate:** 5, 10 (the default) or 15 frames/s, each press the next.
+  Lower it if iDrive's menus stutter while the copy runs.
+- **Test without CarPlay (15 min):** the copy whatever the centre screen
+  shows, for 15 minutes; to check the copy and its crop when it does not
+  start with CarPlay. While it runs the button reads `Stop the test (N min
+  left)` and **On the cluster** is greyed. It is never saved, and ends
+  when the map service restarts.
 
 **HUD (experimental)**, shown only while **Show on** includes the HUD
 
@@ -134,6 +158,10 @@ patch from before is left for **Remove patch**)
 
 - **Details:** what the map service says, word for word (frame rate and
   all), for a report.
+- **Copy:** what the map service says about the copy of the centre screen,
+  word for word (CarPlay's screen connection, the screen grabber), over up
+  to three rows so that all of it fits in a photo; with a waze-on-cluster
+  that has the copy.
 - **Logs:** opens the Logs page (see below).
 
 **Restart head unit** shows, on the main page and under CarPlay in More,
@@ -184,6 +212,56 @@ Under **More**:
 | `Details: Error` or `Unavailable` | [Report it](#logs-and-reporting-a-problem). |
 | `HUD map: Disabled after errors` | Update **Cluster renderer** in the Store. The cluster map keeps working. |
 | CarPlay audio cuts out and `CarPlay Wi-Fi: 2.4 GHz` | On your iPhone, turn Wi-Fi off and on. |
+
+## Copy of the centre screen (experimental)
+
+Instead of the phone's map, the cluster can show a copy of the head unit's
+centre screen while CarPlay is on it: the map as your navigation app draws
+it there, with its own cards, whatever the app. It is off until you set
+**On the cluster** on the main page to **Copy of the CarPlay screen**; the
+map service keeps the choice.
+
+- The copy shows only in the map window of a Cat Clusters theme. On the
+  standard cluster and on the HUD the phone's map shows, as before.
+- When CarPlay leaves the centre screen (MENU, BMW's own screens), the
+  phone's map is back on the cluster at once; when it comes back, so does
+  the copy, after about a second. BMW's menu may flash in the window for a
+  moment after MENU.
+- The copy is everything on the centre screen while CarPlay is on it:
+  pop-ups, calls and CarPlay screens other than the map too.
+- Needs a waze-on-cluster that has the copy; with an older one none of its
+  rows show.
+
+On the main page, while the copy is chosen (while the phone's map is
+frozen, missing or wrong, or a Cat Clusters theme hides its map window, the
+line is the one it would be without the copy: see
+[If the map doesn't show](#if-the-map-doesnt-show)):
+
+| If you see | It means |
+|---|---|
+| `Cluster map: Copy of the centre screen` | The copy is on the cluster. |
+| `Cluster map: Copy of the centre screen (test, N min left)` | The test (**More**) is on. |
+| `Cluster map: Phone's map — CarPlay is not on the screen` | CarPlay is not on the centre screen. Open CarPlay. |
+| `Cluster map: Phone's map — can't tell what is on the screen` | The map service can't see what the centre screen shows, so it keeps the phone's map. [Report it](#logs-and-reporting-a-problem) with a photo of **More**. |
+| `Cluster map: Phone's map — the copy is starting…` | Wait a few seconds. |
+| `Cluster map: Phone's map — the copy shows only in Cat Clusters` | Show the map in a Cat Clusters theme. |
+| `Cluster map: Phone's map — the copy is not working, see More` | See **Screen copy** under **More**. |
+
+Under **More**, **Screen copy:**
+
+| If you see | Do this |
+|---|---|
+| `Off` | Choose **Copy of the CarPlay screen** under **On the cluster**. |
+| `Waiting for CarPlay on the screen` | Open CarPlay. If CarPlay is on the centre screen and it stays, press **Test without CarPlay (15 min)**: if the copy then shows, the map service does not see CarPlay on the screen; [report it](#logs-and-reporting-a-problem) with a photo of the **Copy** line. |
+| `Can't tell what is on the screen` | As above. |
+| `Only in the Cat Clusters map window` | Show the map in a Cat Clusters theme. |
+| `Cluster map turned off` | Set **Show on** to include the cluster. |
+| `Starting…`, `Running, N fps` | The copy starts, or runs. |
+| `Stopped: … — retry in N s` | The copy stopped and starts again by itself. |
+| `Not working: too many failures` | It stopped too often; it tries again after 10 minutes or when you choose on the main page again. |
+| `Not working: map service restarted — choose the copy again` | The map service restarted while the copy ran. Choose **Copy of the CarPlay screen** again on the main page. If it happens again, choose **Phone's map** and [report it](#logs-and-reporting-a-problem). |
+| `Not working: no screen grabber`, `no access to the screen` | The copy does not work on this head unit. [Report it](#logs-and-reporting-a-problem). |
+| Any other `Stopped:` or `Not working:` | [Report it](#logs-and-reporting-a-problem) with a photo of **Screen copy** and **Copy**, then **Save logs**. |
 
 ## Logs and reporting a problem
 
@@ -306,4 +384,5 @@ GPL-3.0-or-later (`LICENSE`). Third-party files keep their own licenses.
 Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler
 page (the main page, the More page, Logs under More), as `package/CHANGELOG.md`
 lists them. 2026-12-14, DrStranger: the HUD map's Size up to 100 % on the F
-Series HUD.
+Series HUD. 2026-12-14, DrStranger: the copy of the centre screen (On the
+cluster, Screen copy (experimental), Copy).

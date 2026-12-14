@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 mlurker@gmail.com
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: scale_source_crop, source_crop_text and
+// aspect_off_pct.
 #include "source_crop.h"
 
 #include <stdio.h>
@@ -11,6 +13,9 @@ using woc::parse_source_crop;
 using woc::rect_needs_reset;
 using woc::RectRestarts;
 using woc::sequence_needs_check;
+using woc::scale_source_crop;
+using woc::source_crop_text;
+using woc::aspect_off_pct;
 
 static int failures = 0;
 
@@ -98,6 +103,47 @@ int main()
     expect(rr.warn() && !rr.warn(), "with one warning");
     expect(!rr.restart(false), "a picture that fits");
     expect(rr.restart(true), "then a size change restarts again (android auto, carplay, android auto)");
+
+    /* A rect of the 1920x720 centre screen as the crop of a scaled stream:
+     * edges to the nearest even number, inside the stream. */
+    SourceCrop sc;
+    expect(scale_source_crop(1920, 720, 128, 0, 1632, 720, 1280, 480, &sc) == nullptr &&
+               source_crop_text(sc) == "1280x480:86,0,1088,480",
+           "the dock on the left of 1920x720 in 1280x480: 86,0,1088,480, 1:1 with the map");
+    expect(scale_source_crop(1920, 720, 128, 0, 1632, 720, 1920, 720, &sc) == nullptr &&
+               source_crop_text(sc) == "1920x720:128,0,1632,720",
+           "the same in a 1920x720 stream: as it is");
+    expect(scale_source_crop(1920, 720, 160, 0, 1632, 720, 1280, 480, &sc) == nullptr &&
+               source_crop_text(sc) == "1280x480:106,0,1088,480",
+           "the dock on the right: 106,0,1088,480");
+    expect(scale_source_crop(1920, 720, 0, 0, 1920, 720, 1280, 480, &sc) == nullptr &&
+               source_crop_text(sc) == "1280x480:0,0,1280,480",
+           "the whole screen");
+    expect(scale_source_crop(1920, 720, 100, 50, 900, 400, 1600, 600, &sc) == nullptr &&
+               (sc.x | sc.y | sc.w | sc.h) % 2 == 0 && sc.x + sc.w <= 1600 && sc.y + sc.h <= 600,
+           "1600x600: every number even, inside the stream");
+    expect(scale_source_crop(1920, 720, 1800, 0, 120, 720, 1280, 480, &sc) == nullptr && sc.x + sc.w == 1280,
+           "a rect at the right edge ends at the stream's");
+    expect(scale_source_crop(1920, 720, 128, 0, 1800, 720, 1280, 480, &sc) != nullptr && !sc.enabled(),
+           "a rect past the screen's edge: refused, no crop");
+    expect(scale_source_crop(1920, 720, 0, 0, 20, 20, 1280, 480, &sc) != nullptr && !sc.enabled(),
+           "a rect under 16x16 in the stream: refused");
+    expect(scale_source_crop(1920, 720, 0, 0, 1920, 720, 1281, 480, &sc) != nullptr, "a stream of an odd size: refused");
+    expect(scale_source_crop(0, 720, 0, 0, 16, 16, 1280, 480, &sc) != nullptr, "a screen of no size: refused");
+    expect(source_crop_text(SourceCrop()).empty(), "no crop: no text");
+
+    /* The shape against the map's 1088x480. */
+    SourceCrop dl, whole;
+    scale_source_crop(1920, 720, 128, 0, 1632, 720, 1280, 480, &dl);
+    scale_source_crop(1920, 720, 0, 0, 1920, 720, 1280, 480, &whole);
+    expect(aspect_off_pct(dl, 1088, 480) == 0, "the dock-left crop has the map's shape");
+    const double sq = aspect_off_pct(whole, 1088, 480);
+    expect(sq < -14.9 && sq > -15.1, "the whole screen is squeezed across by 15 %");
+    SourceCrop track;
+    parse_source_crop("1088x480:0,0,1088,480", &track);
+    const double st = aspect_off_pct(track, 678, 288);
+    expect(st > 3.8 && st < 3.9, "1088x480 in Track's 678x288 window: stretched across by about 3.9 %");
+    expect(aspect_off_pct(SourceCrop(), 1088, 480) == 0 && aspect_off_pct(dl, 0, 480) == 0, "no crop or no size: 0");
 
     if (failures)
         return 1;

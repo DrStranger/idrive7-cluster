@@ -2,6 +2,11 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
 // HUD's size (hud_max_pct: 100 % on the F Series HUD's 480x240, 85 % on the others), in the status.
+// 2026-12-14, DrStranger: the whole frame in a host's rect (set_whole_in_host), the source in the status
+// (FeedStatus::source), the newest whole picture for another source's turn (newest_whole), for the centre
+// screen's copy. 2026-12-14, DrStranger: a picture of the source left forgotten (forget_picture), the newest
+// VPP-made part for the phone's standby (newest_part), the whole frame kept to its shape in a host of
+// another shape (whole_place).
 /* MapFeed: the decoded map as a video layer of the shared cluster renderer
  * (cluster-render, its PROTOCOL.md), and what the app is told about it.
  *
@@ -61,6 +66,20 @@
  * through the worker. A layer made for another part, or for none, starts
  * from the next frame, not a part of the old one.
  *
+ * Whole in a host (set_whole_in_host, the centre screen's copy): hosted,
+ * the layer shows the whole decoded frame over the host's rect instead of
+ * the host's part of the map, scaled by the worker (no part is asked of
+ * the decoder): stretched over all of it while the two shapes differ by at
+ * most kWholeStretchPct (Track's 678x288 against 1088x480: 3.9 %), else at
+ * its own shape, centred, the rest of the rect left to the host (whole_place:
+ * a tall window gets bands above and below, a wide one at its sides). The
+ * log says which, and by how much. Switched while hosted, a layer of the same size
+ * stays: only what the worker makes of a frame changes (and the quad's
+ * place, if it moved), and the newest picture is scaled again for it; a
+ * layer of another size (a host's rect larger than the frame) is made
+ * again. Not hosted, there is no layer at all, as while a host hides it:
+ * the whole frame is for a host's rect only, never the feed's own slot.
+ *
  * Unseen: while the renderer reports the visible layer waiting with its
  * target parked, waiting or unavailable (the cluster shows other content
  * in the slot, the slot is locked, the HUD gives way to BMW's lists, the
@@ -94,6 +113,15 @@
 #include "map_geometry.h"
 
 namespace woc {
+
+/* Whole in a host: the most the frame is stretched to fill the host's
+ * rect, % (of its width against its height); more, and it keeps its shape. */
+const double kWholeStretchPct = 5.0;
+/* Where a whole fw x fh frame goes in a host's rect r: all of r while
+ * their shapes differ by at most kWholeStretchPct, else the largest rect
+ * of the frame's shape centred in r. *off_pct (if given): how much r's
+ * shape differs from the frame's, % (+: wider). */
+MapRect whole_place(const MapRect &r, uint32_t fw, uint32_t fh, double *off_pct = nullptr);
 
 /* The F Series HUD's scene (cluster-render's hud target in slot 0x373), and
  * the HUD map's default width there, % of the HUD's width: about the share
@@ -176,6 +204,7 @@ struct FeedStatus {
     unsigned hud_width_asked = 0;  /* the size and place as asked (the settings), which the HUD */
     int hud_x_asked = 0, hud_y_asked = 0;    /* in effect may hold to less */
     bool hud_keep_shown = false;   /* the HUD map kept shown over the stock HMI's pop-ups */
+    std::string source = "phone";  /* whose picture the cluster shows (MapFeeds): phone or mirror */
 };
 
 /* Whether a status is worth a log line: its state, reason or target differs
@@ -211,6 +240,9 @@ public:
     /* Seen again: how long the picture at hand waits for the producer's
      * newest, within kFreshMs. */
     static const int64_t kAwaitMs = 200;
+    /* newest_whole: how long it waits for the worker to give the newest
+     * picture back. */
+    static const int64_t kTakeBackMs = 50;
 
     explicit MapFeed(const FeedConfig &cfg);
 
@@ -269,8 +301,8 @@ public:
      * shown and vpp_scale. */
     const OutputPart &part() const { return part_; }
     /* The newest decoded frame as that part (part's size), taken as offer()
-     * takes it; dropped unless it is part(). */
-    void offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputPart &part, int64_t now_ms);
+     * takes it; dropped unless it is part() (false). */
+    bool offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputPart &part, int64_t now_ms);
     /* The newest decoded frame, held for the layer to take when it can
      * (swapped, as offer does): a feed made after it starts from it. */
     void hold(std::vector<uint8_t> *atlas, uint64_t id);
@@ -284,6 +316,27 @@ public:
     /* A copy of the newest picture into *out; false when this feed has none
      * at hand. */
     bool latest(std::vector<uint8_t> *out) const;
+    /* As latest(), for the moment the feed goes over to another picture
+     * (MapFeeds' other source): while the worker scales the newest, it is
+     * waited for (kTakeBackMs at most, by poll on its fd), its frame sent
+     * and the picture taken back. False also for a VPP-made part (not a
+     * whole picture). */
+    bool newest_whole(std::vector<uint8_t> *out, int64_t now_ms);
+    /* hosted_vpp_scale: the newest picture when it is a VPP-made part (not
+     * sent yet, or the layer's last frame) into *out, and its part into
+     * *part; false otherwise. For the phone's standby while the copy is on
+     * the cluster (MapFeeds), given back with offer_part. */
+    bool newest_part(std::vector<uint8_t> *out, OutputPart *part) const;
+    /* The feed's pictures are another source's from now on, and it has none
+     * of the new one's yet (MapFeeds' switch): the newest picture (held, in
+     * the worker, the layer's last frame) forgotten. latest(), newest_whole()
+     * and newest_part() have none, a repeat or a new layer sends nothing of
+     * it, and a frame the worker scales from it is not sent, until the next
+     * offer(), offer_part() or hold(). */
+    void forget_picture();
+    /* Every id the feed has been given, OR-ed (the tests: kMirrorIdBit never
+     * reaches the HUD's). */
+    uint64_t id_bits() const { return id_bits_; }
     /* cluster-render reports the target disabled. */
     bool disabled() const;
     /* Nothing of the map is seen (the header's "Unseen"). */
@@ -301,6 +354,19 @@ public:
      * what it has to show: the layer is visible only while it is live, not
      * frozen and shows a picture. */
     void set_stream(bool live, bool frozen, Picture picture);
+    /* What the stream is called in the log ("CarPlay's cluster stream" by
+     * default); its next state is logged under it. */
+    void set_stream_name(const char *name);
+
+    /* Whole in a host (the header's "Whole in a host") from now on, or the
+     * host's part of the map again. */
+    void set_whole_in_host(bool whole);
+    bool whole_in_host() const { return whole_in_host_; }
+    /* Hosted, and the host's place can be drawn (else on the feed's own
+     * target until the host changes: the map is never nowhere). */
+    bool hosted() const { return !host_.into.empty() && !host_unusable_; }
+    /* Hosted and not hidden by the host. */
+    bool host_shown() const { return hosted() && host_.shown; }
 
     /* The status for the app, with decode the capture and decode part of
      * the line and stream why the picture is not whole (empty: it is). */
@@ -322,9 +388,17 @@ private:
     /* The host of the feed's target from now on (into empty: none): the
      * layer made again where it goes, or none while hidden. */
     void set_host(const cr::Host &h);
-    /* Hosted, and the host's place can be drawn (else on the feed's own
-     * target until the host changes: the map is never nowhere). */
-    bool hosted() const { return !host_.into.empty() && !host_unusable_; }
+    /* The map's quad on a target of tw x th: map_rect when it fits, else the
+     * map area (quad). */
+    crk::QuadRect map_area(uint32_t tw, uint32_t th) const;
+    /* Hosted, with q the map's quad on the feed's own target: the part of
+     * the frame the layer shows (*crop: the host's part of q, or the whole
+     * frame while whole_in_host_), where it lands in the host's rect
+     * (*place) and the size it is sent at (*dw x *dh). Empty, or why the
+     * host's place cannot be drawn. */
+    std::string host_layout(const crk::QuadRect &q, MapRect *crop, MapRect *place, uint32_t *dw, uint32_t *dh) const;
+    /* What the worker makes of a frame for the host: crop at dw x dh. */
+    ScaleShape host_shape(const MapRect &crop, uint32_t dw, uint32_t dh) const;
     /* The target the layer is on: the host's, or the feed's own. */
     const std::string &drawn_target() const { return hosted() ? host_.into : cfg_.target; }
     /* A layer that scales: the scaled frame to the renderer, and the newest
@@ -387,6 +461,7 @@ private:
     bool live_ = false, frozen_ = false;
     Picture picture_ = Picture::None;
     const char *stream_line_ = nullptr;   /* the stream's state as last logged */
+    const char *stream_name_ = "CarPlay's cluster stream";
     std::string layer_state_ = "stalled", layer_reason_;
     std::string target_state_, holder_;
     /* the HUD map's offset as quad() last placed it; as asked until then */
@@ -423,6 +498,10 @@ private:
     uint32_t made_w_ = 0, made_h_ = 0;
     uint64_t await_id_ = 0;                /* awaiting: the picture at hand's id */
     int64_t await_until_ms_ = -1;
+    bool whole_in_host_ = false;           /* set_whole_in_host */
+    uint64_t id_bits_ = 0;                 /* id_bits() */
+    bool no_picture_ = false;              /* forget_picture(), until a picture is given */
+    bool stale_scaled_ = false;            /* the worker's frame on its way is of a picture forgotten */
 };
 
 }  // namespace woc

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: end_of_au keeps a start code just begun,
+// or its first zero bytes, for the next push (an idle flush's end of an access unit).
 /* H.264 Annex-B byte stream to access units.
  *
  * NAL units are split at start codes (00 00 01, with or without a leading
@@ -46,9 +48,12 @@ public:
     using Sink = std::function<void(const AccessUnit &)>;
 
     /* end_of_au: the bytes end exactly at the end of an access unit (one
-     * whole frame per push). The last NAL unit is then complete and the access
+     * whole frame per push), or are taken to (an idle flush, with data
+     * null and len 0). The last NAL unit is then complete and the access
      * unit is delivered now. An access unit with no slice yet (SPS and PPS
-     * sent on their own) is held and joins the next one. */
+     * sent on their own) is held and joins the next one. A start code at
+     * the very end begins the next NAL unit, and up to two zero bytes at
+     * the end may begin one: both are kept for the next push. */
     void push(const uint8_t *data, size_t len, bool end_of_au, const Sink &sink);
 
     /* Feeds one already-framed NAL unit (starting at its header byte, without

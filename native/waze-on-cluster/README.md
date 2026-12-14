@@ -307,9 +307,10 @@ own slot.
 Settings are in `waze-on-cluster.conf` (documented inline), which each
 install writes anew. Besides it and the command line (the Android Auto
 crop, PATCH.md), the service reads only the app's saved choices
-(`/var/opt/waze-on-cluster/map.state.conf` and the turn-box setting) and
-the opt-in settings in `/var/opt/waze-on-cluster/features.conf`. On the
-cluster the map goes on its map slot, or into a hosting app's scene or theme.
+(`/var/opt/waze-on-cluster/map.state.conf`, the turn-box setting, the turn
+card's and the copy of the centre screen's) and the opt-in settings in
+`/var/opt/waze-on-cluster/features.conf`. On the cluster the map goes on its
+map slot, or into a hosting app's scene or theme.
 
 `/var/opt/waze-on-cluster/waze-on-cluster.local.conf`, which versions up to
 0.10.9 read, is not read; it stays on the unit for a downgrade, and the log
@@ -406,6 +407,116 @@ Not yet measured on a car: the unit's VPP with a part, the packed picture
 and the CPU and GPU cost. `waze-on-cluster.conf` has the details for each
 key.
 
+### Copy of the centre screen
+
+Experimental, and off until the app turns it on (**On the cluster** →
+**Copy of the CarPlay screen** on its main page). While CarPlay is on the
+centre screen, a cluster theme's map window (Cat Clusters' Track layout, or any
+app that hosts the map: "Inside another app's scene" above) shows a copy
+of the centre screen instead of the phone's cluster map: the phone's
+navigation app as the driver sees it, with its cards, whatever app it is.
+No CarPlay patch is needed for it. In every other case the window shows
+the phone's map, as without the copy: CarPlay not on the centre screen, the
+screen not known, any failure of the grabber or its decoder, the copy off.
+The stock cluster without a theme and the HUD always show the phone's map:
+the stock cluster shows only the middle 504x368 of the map's slot
+(patch/safe_area.js), where a copy of the 1920x720 screen would be too
+small to read.
+
+**How it works.** The render (`hmi_5000`) runs the head unit's own screen
+grabber as its child, only while the copy is wanted and for 10 s after
+(`mirror_hold_ms`), so it costs nothing while CarPlay is not on the screen:
+
+```
+/usr/bin/winston-grabber --screen=center --geometry=1280x480 --fps=10 --num-frames=0
+    --pipeline=h264_msdk(gop=10,gop_ref_dist=1,cbr=2M),file /run/waze-on-cluster/screen.h264
+```
+
+It writes H.264 into a FIFO that a second producer reads and decodes
+beside the phone's stream, with an MSDK session of its own (`mirror:`,
+`mirror decoder:`, `mirror h264:` in the log). The phone's stream is
+decoded throughout, one picture a second while the copy is shown (the HUD's
+rate with the HUD on), so the phone's map is back in the same pass when the
+copy ends. The copy's crop
+of the 1280x480 stream, 86,0,1088,480 by default, is the map's 1088x480
+at 1:1; the whole of it is scaled into the window (678x288 in Track:
+0.62, stretched across by 3.9 %). A window whose shape differs from it by
+more than 5 % gets it at its own shape, centred, with the theme's window
+showing above and below it or at its sides (the log's `render: hosted
+on ...` line says which, and by how much).
+
+**CarPlay on the centre screen** is told by carplay's established
+connection on local port 6030 (`mirror_screen_port`), the phone's
+main-screen stream, which the phone tears down when the iDrive takes the
+screen back. It is read from `/proc/net/tcp6` and `tcp` every 250 ms while
+it decides, and its changes are logged whenever the copy is there, even
+off (`mirror: CarPlay's main-screen connection (6030): ...`). A table that
+cannot be read counts as not CarPlay: the screen is never copied blind.
+The copy goes on with a picture taken a second after CarPlay came back
+(`mirror_settle_ms`; the capture lags and the HMI animates), stays while the
+grabber runs (a still screen is no failure), and goes off at once when
+CarPlay leaves, the grabber or the decoder fails, or the picture stays black
+for a second. A theme that drops its layers and makes them again (Cat
+Clusters' layouts whose window opens and closes with a rebuild) takes the
+window away for a moment: the copy stays on the cluster for up to 8 s with
+nothing drawn, the status still `showing`, so the theme keeps its window
+open, and is back in it as soon as the window is; still gone after 8 s,
+the phone's map. NOT VERIFIED on the F40: that the connection ends with
+MENU and with the reversing camera; between MENU and its end BMW's menu
+may show in the window for a moment.
+
+**Choices** (the app's **More**, **Screen copy (experimental)**, kept by
+the render in `/var/opt/waze-on-cluster/state/mirror.state.conf`, as the
+turn card's):
+the crop (`dock_left`, CarPlay's dock on the left of a left-hand-drive
+car, cut off: 128,0,1632,720 of the screen; `dock_right` 160,0,1632,720;
+`full`, squeezed across by 15 %, to check; X,Y,W,H by command only), and
+5, 10 or 15 frames a second. A new crop or rate restarts the grabber (a
+new crop also the copy's producer, once the old grabber is gone): the copy
+stays in the window with its last picture until the new one's first.
+**Test without CarPlay (15 min)** copies
+the screen whatever it shows, still only in a theme's window, to check the
+grabber, the decoder and the crop where the CarPlay check does not work;
+it is never kept and ends after 15 minutes or at a restart. Commands and
+status fields: `src/control.h`; every key: `waze-on-cluster.conf`,
+"centre-screen copy".
+
+**What the app shows** (the status's `mirror_state` and `mirror_why`):
+
+| What happens | In the window | `mirror_state` (`mirror_why`) |
+|---|---|---|
+| CarPlay not on the centre screen | the phone's map | `waiting` (`other`) |
+| the connection tables do not read | the phone's map | `waiting` (`unknown`) |
+| no theme's window, or it is hidden | the phone's map, on its own slot | `waiting` (`not_hosted`) |
+| the map on the cluster off | no map on the cluster | `waiting` (`cluster_off`) |
+| the grabber starting, no picture yet | the phone's map | `starting` |
+| the copy shown | the copy | `showing` |
+| the picture black for a second | the phone's map | `waiting` (`blank`) |
+| the grabber exits, sends nothing in 5 s, or bytes come but none of them is decoded in 3 s | the phone's map | `retrying` (`exited`, `no_frames`, `decoder`), again after 2 s, doubling up to 60 s; back to 2 s once a grabber's picture is decoded |
+| no Wayland socket yet | the phone's map | `retrying` (`no_wayland`), not counted as a failure |
+| no grabber, no access to the screen | the phone's map | `failed` (`no_grabber`, `no_access`) |
+| 5 failures in a row (a grabber whose picture was decoded breaks the row), or 30 starts in 10 minutes | the phone's map | `failed` (`too_many`), 10 minutes or until chosen again |
+| the render stopped during a copy in this boot | the phone's map | `failed` (`crash`) until chosen again |
+| a thread, the FIFO or a pipe cannot be had | the phone's map | `failed` or `retrying` (`resources`) |
+
+**Kept from harm.** The grabber runs with `oom_score_adj` 1000 in the
+render's cgroup (MemoryLimit 384M, TasksMax 192): at the limit it goes,
+not the render. It is stopped with SIGTERM to its process group and
+SIGKILL a second later, and only its own pid is ever waited for. Each
+decoder keeps its own GPU-copy fallback, so a failure in the copy's never
+changes the phone's. While a grabber runs, `state/mirror.running` holds
+the boot's id: found at start from the same boot, the render stopped during
+a copy, and the copy stays `failed` (`crash`) until the app chooses it
+again, so a crash cannot repeat in a loop. A grabber crash does not restart
+the head unit (it is not a recovery-manager service, and `LimitCORE=1`).
+
+Not verified on a car (the design's own list): anything on the F40;
+`hmi_5000`'s access to `/run/wayland` (group `mgu_wayland`; probe.txt's
+`access:` line says); h264_msdk at 1280x480 and 2M, and how often it sends
+a frame of a still screen; two MSDK decode sessions and the encoder at
+once; the memory and tasks in the cgroup; the load on the HMI; the crop;
+VPP's crop of each picture on the unit's hardware.
+
 ### Logs
 
 For a report, use the app's **Logs** page (Maps on cluster README, "Logs
@@ -435,6 +546,22 @@ sources are left out.
   (and `.log.1`), in UTC.
 - Its status, once a second: `/run/waze-on-cluster/status.json` (what the
   app shows) and `probe.txt` (the sources, the decoder, losses, timing).
+  With the copy of the centre screen, probe.txt ends with a `--- mirror`
+  section: the mode, state and why, CarPlay's main-screen connection and
+  carplay's ports, the gate, the grabber (its command, state, starts and
+  failures, memory, threads, CPU and its share of a core over the last
+  10 s or so, its last stderr line and failure), the copy's producer (its
+  own lines with `mirror ` before each, `mirror rtp:`, `mirror fifo:` and
+  so on, so the phone's `rtp:` and `counters:` stay the phone's; its
+  FIFO's pipe size, decoder, crop, corrupted pictures held back), the
+  render's memory, threads and share of a core, the cgroup's memory and
+  tasks against their limits, and what `hmi_5000` may do (its groups,
+  access to the Wayland socket, the grabber's mode). The log's `mirror:`
+  lines say when the copy goes on and off the cluster and why, the
+  connection's changes, each grabber's start and end, and a line a minute
+  while there is something to say (pictures decoded, a grabber up, the copy
+  on the cluster, a start or a failure; with the grabber's share of a core
+  over the minute).
 - The journal service keeps in RAM, in `/run/waze-on-cluster-journal/`
   (10 files of 384 KiB), the tools' journal, the lines of carplay, aapd,
   recmgr and the crash handler, systemd's lines about any unit that starts,
@@ -515,6 +642,14 @@ as few as it safely can, and native code where it can:
 | `waze-on-cluster-journal` | the journal keeper and the samples (`woc-journal`, Rust), from 10 s after boot | dynamic user |
 | `waze-on-cluster-logs`, `-logs-fw` | Save logs, only while the Logs page needs them | dynamic user, root |
 
+The render also runs the head unit's screen grabber
+(`/usr/bin/winston-grabber`) as its own child for the copy of the centre
+screen, only while the copy is wanted: as `hmi_5000`, in the render's cgroup,
+with `oom_score_adj` 1000 ("Copy of the centre screen" above). It is no
+service of its own: a service would start only at the next head-unit start
+(the recovery manager reads its list at boot), and patchd (root, Node 8)
+cannot give a child both the GPU's and the Wayland socket's groups.
+
 The DLT capture runs inside patchd: both run as root, and a failure of the
 capture restarts the capture, not patchd. Boot recovery stays a process of
 its own, so a hang, crash or out-of-memory in any other part can never
@@ -587,4 +722,6 @@ Third-party files keep their own licenses.
 
 Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD
 map up to 100 % of the F Series HUD's width (Size, above), as `CHANGELOG.md`
-lists it.
+lists it. 2026-12-14, DrStranger: the copy of the centre screen ("Copy of
+the centre screen", above); its grabber's code follows JustAnotherPU's
+screen_grab (`SOURCE.md`).

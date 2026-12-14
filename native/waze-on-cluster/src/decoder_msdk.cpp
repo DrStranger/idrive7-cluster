@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: GPU copy failing ends it for its decoder,
+// not the process (gpu_copy_failed); the log lines' name (set_log_name).
 #include "decoder_msdk.h"
 #include "nal_reader.h"
 #include "log.h"
@@ -15,7 +17,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <atomic>
 #include <fstream>
 #include <memory>
 #include <vector>
@@ -64,10 +65,6 @@ bool cm_runtime_loaded()
 struct Free {
     void operator()(uint8_t *p) const { free(p); }
 };
-
-/* GPU copy failed once in this process: no session asks for it again,
- * whatever a decoder is set up with. */
-std::atomic<bool> g_gpu_copy_failed{false};
 
 /* How far VPP's output planes are moved off 16-byte alignment, so that the
  * unit's library copies into them on the CPU. */
@@ -266,7 +263,12 @@ struct Decoder::State {
     mfxFrameSurface1 *skipped_out = nullptr;
     unsigned level_bits = 0;
     crk::Spread pack_us, vpp_us;
-    bool gpu_copy = false;           /* asked for (g_gpu_copy_failed decides) */
+    bool gpu_copy = false;           /* asked for (*gpu_copy_failed decides) */
+    /* The decoder's: GPU copy failed once, and no session of its asks for
+     * it again (Decoder::gpu_copy_failed). */
+    bool *gpu_copy_failed = nullptr;
+    const std::string *log_name = nullptr;   /* Decoder::set_log_name */
+    const char *who() const { return log_name->c_str(); }
     bool session_gpu_copy = false;   /* the open session was made with it */
     /* VPP's output planes moved off 16-byte alignment (kCpuCopyShift) after
      * kVppFailLimit VPP runs in a row failed with GPU copy. */
@@ -331,8 +333,8 @@ struct Decoder::State {
     }
     void cpu_copy(const std::string &why)
     {
-        log_warn("decoder: %s with GPU copy; VPP's output is copied on the CPU from now on", why.c_str());
-        g_gpu_copy_failed = true;
+        log_warn("%s: %s with GPU copy; VPP's output is copied on the CPU from now on", who(), why.c_str());
+        *gpu_copy_failed = true;
     }
     /* A failed VPP run loses its picture. With a part, the part is refused.
      * In a session with GPU copy, the kVppFailLimit-th in a row moves the
@@ -365,7 +367,7 @@ Decoder::State::~State()
 bool Decoder::State::open_session()
 {
     std::string why;
-    if (gpu_copy && !g_gpu_copy_failed) {
+    if (gpu_copy && !*gpu_copy_failed) {
         if (session_up(true, &why))
             return true;
         cpu_copy(why);
@@ -454,7 +456,7 @@ void Decoder::State::access_unit(const AccessUnit &au, const FrameSink &cb)
      * in display order at the next SPS. Until then B frames come out in
      * decoding order. */
     if (au.b && !reorder)
-        log_info("decoder: B slices in the stream: output in display order from the next SPS");
+        log_info("%s: B slices in the stream: output in display order from the next SPS", who());
     reorder = reorder || au.b;
     if (running && au.sps && reorder && dec.mfx.DecodedOrder) {
         decode(nullptr, cb);
@@ -532,8 +534,7 @@ bool Decoder::State::start(const AccessUnit &au)
     dec.mfx.DecodedOrder = reorder ? 0 : 1;
     if (reorder != display_order) {
         display_order = reorder;
-        log_info(display_order ? "decoder: output in display order from this sequence"
-                               : "decoder: output in decoding order from this sequence");
+        log_info("%s: output in %s order from this sequence", who(), display_order ? "display" : "decoding");
     }
     given = 0;
 
@@ -555,7 +556,7 @@ bool Decoder::State::start(const AccessUnit &au)
     rects.started(start_by_rect);
     start_by_rect = false;
     if (crop.enabled())
-        log_info("decoder: sequence %ux%u, to %ux%u", in.CropW, in.CropH, w, h);
+        log_info("%s: sequence %ux%u, to %ux%u", who(), in.CropW, in.CropH, w, h);
     mfxFrameInfo &out = vpp.vpp.Out;
     out = in;
     out.FourCC = MFX_FOURCC_NV12;
@@ -781,10 +782,10 @@ bool Decoder::State::convert(mfxFrameSurface1 *in, mfxSyncPoint decoded, const F
         seen_w = own.CropW;
         seen_h = own.CropH;
         if (cropped)
-            log_info("decoder: picture %ux%u, map from its %ux%u at %u,%u, to %ux%u", own.CropW, own.CropH, crop.w, crop.h,
-                     crop.x, crop.y, w, h);
+            log_info("%s: picture %ux%u, map from its %ux%u at %u,%u, to %ux%u", who(), own.CropW, own.CropH, crop.w,
+                     crop.h, crop.x, crop.y, w, h);
         else
-            log_info("decoder: picture %ux%u, to %ux%u", own.CropW, own.CropH, w, h);
+            log_info("%s: picture %ux%u, to %ux%u", who(), own.CropW, own.CropH, w, h);
     }
     /* VPP was set up for one input rect. A picture of another (a compatible
      * sequence after a cropped one, or the reverse) is not converted: the
@@ -794,14 +795,15 @@ bool Decoder::State::convert(mfxFrameSurface1 *in, mfxSyncPoint decoded, const F
     const bool other = check && rect_needs_reset(crop, vpp.vpp.In.CropW, vpp.vpp.In.CropH, own.CropW, own.CropH);
     if (rects.restart(other)) {
         if (!rect_restart)
-            log_info("decoder: picture %ux%u needs another VPP input rect: restarting at this sequence", own.CropW, own.CropH);
+            log_info("%s: picture %ux%u needs another VPP input rect: restarting at this sequence", who(), own.CropW,
+                     own.CropH);
         rect_restart = true;
         return true;
     }
     if (other) {
         if (rects.warn())
-            log_warn("decoder: picture %ux%u still differs from its sequence's VPP input rect after a restart: "
-                     "converted as VPP is set up", own.CropW, own.CropH);
+            log_warn("%s: picture %ux%u still differs from its sequence's VPP input rect after a restart: "
+                     "converted as VPP is set up", who(), own.CropW, own.CropH);
     }
     return run_vpp(in, cb);
 }
@@ -842,10 +844,11 @@ bool Decoder::State::run_vpp(mfxFrameSurface1 *in, const FrameSink &cb)
     vpp_fails = 0;
     if (!copy_logged) {
         copy_logged = true;
-        log_info(!session_gpu_copy || cpu_layout ? "decoder: VPP output copied on the CPU"
-                 : cm_runtime_loaded()           ? "decoder: GPU copy asked for; MSDK loaded its CM runtime"
-                                                 : "decoder: GPU copy asked for, but MSDK did not load its CM "
-                                                   "runtime: VPP output copied on the CPU");
+        log_info("%s: %s", who(),
+                 !session_gpu_copy || cpu_layout ? "VPP output copied on the CPU"
+                 : cm_runtime_loaded()           ? "GPU copy asked for; MSDK loaded its CM runtime"
+                                                 : "GPU copy asked for, but MSDK did not load its CM runtime: VPP "
+                                                   "output copied on the CPU");
     }
 
     const int64_t t0 = now_us();
@@ -879,15 +882,15 @@ void Decoder::State::use_part()
         refuse_part(p, unfit, part.set());
     } else if (reset_vpp(p, &why)) {
         if (p.set())
-            log_info("decoder: VPP makes the output's %ux%u at %u,%u as %ux%u (hosted_vpp_scale)", p.w, p.h, p.x, p.y,
-                     p.dw, p.dh);
+            log_info("%s: VPP makes the output's %ux%u at %u,%u as %ux%u (hosted_vpp_scale)", who(), p.w, p.h, p.x,
+                     p.y, p.dw, p.dh);
         else
-            log_info("decoder: VPP makes the whole %ux%u output again", full_w, full_h);
+            log_info("%s: VPP makes the whole %ux%u output again", who(), full_w, full_h);
     } else if (p.set()) {
         refuse_part(p, why, true);
     } else {
-        log_error("decoder: VPP not set up for the whole output again (%s): its pictures may fail until the next "
-                  "sequence", why.c_str());
+        log_error("%s: VPP not set up for the whole output again (%s): its pictures may fail until the next "
+                  "sequence", who(), why.c_str());
     }
 }
 
@@ -938,12 +941,12 @@ bool Decoder::State::reset_vpp(const OutputPart &p, std::string *why)
 void Decoder::State::refuse_part(const OutputPart &p, const std::string &why, bool reset)
 {
     part_refused = p;
-    log_warn("decoder: VPP cannot make the output's %ux%u at %u,%u as %ux%u (%s): whole pictures for this stream, "
-             "the part scaled on the CPU", p.w, p.h, p.x, p.y, p.dw, p.dh, why.c_str());
+    log_warn("%s: VPP cannot make the output's %ux%u at %u,%u as %ux%u (%s): whole pictures for this stream, "
+             "the part scaled on the CPU", who(), p.w, p.h, p.x, p.y, p.dw, p.dh, why.c_str());
     std::string whole;
     if (reset && !reset_vpp(OutputPart(), &whole))
-        log_error("decoder: VPP not set up for the whole output again (%s): its pictures may fail until the next "
-                  "sequence", whole.c_str());
+        log_error("%s: VPP not set up for the whole output again (%s): its pictures may fail until the next "
+                  "sequence", who(), whole.c_str());
 }
 
 /* A frame without a picture: no VPP. The wait costs nothing the next frame
@@ -986,6 +989,8 @@ bool Decoder::init(const char *dev, uint32_t out_w, uint32_t out_h, unsigned lev
     s->crop = crop;
     s->part_wanted = part_;
     s->sps_sink = &sps_sink_;
+    s->gpu_copy_failed = &gpu_copy_failed_;
+    s->log_name = &log_name_;
 
     s->fd = open(dev, O_RDWR | O_CLOEXEC);
     if (s->fd < 0) {

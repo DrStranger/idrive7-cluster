@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen's
+// lines no wider than a row (71 characters, or the main page's widest line before the copy).
 'use strict';
 /**
  * Offline check of the app's languages (src/i18n.js, locales/*.json and
@@ -11,7 +13,11 @@
  * same {n} placeholders and no other; src/locales.js and the RHMI text
  * files are as the tool writes them, one for each HMI display language;
  * the HMI's display language picks the locale, English for any other; a
- * word a language lacks is its English; arguments are data.
+ * word a language lacks is its English; arguments are data; every line of
+ * the copy of the centre screen (the main page's and the More page's, as
+ * the app writes them) fits one row in every language: at most 71
+ * characters (CJK twice as wide), or the main page's widest line before
+ * the copy in that language.
  *
  *   node tools/test_i18n.js
  */
@@ -144,6 +150,60 @@ eq(i18n.t('Not a word the app has'), 'Not a word the app has', 'an unknown word:
     eq([i18n.language(), i18n.t('Status: {0}', i18n.t('Patched'))], ['en', 'Status: Patched'], `${JSON.stringify(v)}: English`);
 });
 de.words = deWords;
+
+/* ---- the copy of the centre screen's lines fit a row ---- */
+// The main page's line and the More page's rows are single rows that do not scroll: one shows about 71
+// characters (a CJK one is twice as wide, a combining mark takes none). No line of the copy is wider than 71,
+// or than the widest main-page line the app had before the copy in that language. Its lines as the app writes
+// them, for every state and reason the render says (mirror_gate.h), with two-digit numbers.
+const ROW_WIDTH = 71;
+const wide = (c) => (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0x33FF) ||
+    (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) ||
+    (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6);
+const mark = (c) => (c >= 0x0300 && c <= 0x036F) || (c >= 0x0591 && c <= 0x05C7) || (c >= 0x0610 && c <= 0x061A) ||
+    (c >= 0x064B && c <= 0x065F) || c === 0x0670 || c === 0x0E31 || (c >= 0x0E34 && c <= 0x0E3A) || (c >= 0x0E47 && c <= 0x0E4E);
+const width = (s) => Array.from(s).reduce((n, ch) => n + (mark(ch.codePointAt(0)) ? 0 : wide(ch.codePointAt(0)) ? 2 : 1), 0);
+eq([width('Cluster map: Working'), width('屏幕副本'), width('แผนที่'), width('Ελλάδα'), width('שָׁלוֹם')], [20, 8, 4, 6, 4], 'widths');
+// the main page's lines before the copy (summary())
+const BEFORE = ['Restart iDrive to finish', 'Not supported in this car', 'Built into this car', ['Not connected to CarPlay — press {0}', 'Patch'],
+    'Connects after a restart', 'Connecting to CarPlay…', 'Disconnecting from CarPlay…', ['Turned off in {0}', 'Show on'], 'Connecting…',
+    'Waiting for iDrive to start', 'No link to Cluster renderer — update it in the Store', 'Working inside the Cat Clusters theme',
+    'Working on the HUD', 'Working on the cluster and the HUD', 'Working', 'Starting…', 'Picture frozen — reconnect the phone',
+    'Something is wrong — see More › Logs', 'Waiting for the map — open it in CarPlay'];
+BEFORE.forEach((w) => ok(used.has(Array.isArray(w) ? w[0] : w), `"${w}" is still a word of the main page's line`));
+const { WazeClusterControl } = require(path.join(SRC, 'waze_cluster_control.js'));
+const copy = new WazeClusterControl({ renderPath: '/nonexistent/r', patchPath: '/nonexistent/p', pendingPath: '/nonexistent/x',
+    uptime: () => 600 });
+copy.render.link = 'up';
+copy.patch.link = 'up';
+copy._onPatch({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb' });
+const WHY = {
+    waiting: ['other', 'unknown', 'not_hosted', 'cluster_off', 'blank', ''], starting: [''], showing: [''],
+    retrying: ['no_wayland', 'exited', 'no_frames', 'decoder', 'resources'], failed: ['crash', 'resources', 'no_grabber', 'no_access', 'too_many']
+};
+const copyLines = () => {
+    const lines = new Set();
+    ['carplay', 'test'].forEach((mode) => Object.keys(WHY).forEach((state) => WHY[state].forEach((why) => ['phone', 'mirror'].forEach((source) =>
+        ['dock_left', 'dock_right', 'full', '128,0,1632,720'].forEach((crop) => {
+            copy._onRender({ ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 0, hud_state: 'off',
+                hosted: 1, source, mirror: mode, mirror_state: state, mirror_why: why, mirror_screen: 'other', mirror_crop: crop, mirror_fps: 15,
+                mirror_rate: 15, mirror_test_min: 15, mirror_retry_s: 60, mirror_detail: '' });
+            [copy.summary(), copy.mirrorText(), copy.mirrorCropText(), copy.mirrorFpsText(), copy.mirrorTestText()].forEach((l) => lines.add(l));
+        })))));
+    return Array.from(lines);
+};
+const tooWide = [];
+[{ code: 'en', hmiLanguages: ['ENGLISCH__UK'] }].concat(all).forEach((l) => {
+    i18n.setHmiLanguage(l.hmiLanguages[0]);
+    const before = Math.max(...BEFORE.map((w) => width(i18n.t('Cluster map: {0}', Array.isArray(w) ? i18n.t(w[0], i18n.t(w[1])) : i18n.t(w)))));
+    const most = Math.max(ROW_WIDTH, before);
+    const lines = copyLines();
+    ok(lines.length > 30, `${l.code}: the copy's lines (${lines.length})`);
+    lines.filter((line) => width(line) > most).forEach((line) => tooWide.push(`${l.code} (at most ${most}): ${width(line)} "${line}"`));
+});
+i18n.setHmiLanguage('ENGLISCH__UK');
+copy.close();
+eq(tooWide, [], 'every line of the copy fits a row');
 
 console.log(`i18n: ${all.length} locales, ${used.size} words, ${checks} checks pass`);
 assert(!untranslated.length, `every locale needs a translation of every word:\n  ${untranslated.join('\n  ')}`);

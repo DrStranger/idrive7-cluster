@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: sizes up to 100 % kept; the status
 // reports the size in effect and the HUD's widest (hud_max_pct) from the HUD map's feed, and the size
-// and place as asked (hud_width_asked, hud_x_asked, hud_y_asked).
+// and place as asked (hud_width_asked, hud_x_asked, hud_y_asked). 2026-12-14, DrStranger: the cluster's
+// source (the phone's map or the centre screen's copy), each one's standby, the HUD the phone's only.
+// 2026-12-14, DrStranger: the source left forgotten by the cluster's feed at a switch; the phone's VPP-made
+// part as its standby; the copy kept through its host's short gap.
 #include "map_feeds.h"
 
 #include <algorithm>
@@ -11,6 +14,18 @@
 #include "log.h"
 
 namespace woc {
+
+const int64_t MapFeeds::kHostGraceMs;
+
+namespace {
+
+/* What the cluster's feed calls its source's stream in the log. */
+const char *stream_name(Source s)
+{
+    return s == Source::Mirror ? "the centre screen's copy" : "CarPlay's cluster stream";
+}
+
+}  // namespace
 
 MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps)
     : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud)
@@ -24,7 +39,11 @@ MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_
 void MapFeeds::follow()
 {
     /* A feed made while the other is there starts from its newest picture:
-     * the HUD's is made first, so it can still take the cluster's. */
+     * the HUD's is made first, so it can still take the cluster's. While
+     * the copy is on the cluster neither takes the other's: the HUD starts
+     * from the phone's standby, the cluster from the copy's. */
+    const bool phone = cluster_source_ == Source::Phone;
+    const Stream &hs = stream_[at(Source::Phone)];
     if (hud_on_ && !hud_) {
         FeedConfig fc = base_;
         fc.target = "hud";
@@ -37,23 +56,55 @@ void MapFeeds::follow()
         fc.vpp_scale = false;   /* the HUD scales whole frames */
         fc.always_packed = false;   /* cluster map only */
         hud_.reset(new MapFeed(fc));
-        hud_->set_stream(live_, frozen_, picture_);
-        hud_->changed(id_);
+        hud_->set_stream(hs.live, hs.frozen, hs.picture);
+        /* the cluster's picture only while it has one of the phone's (not
+         * while it waits for the phone's first frame); a standby only whole */
+        if (phone) {
+            if (!need_whole_)
+                hud_->changed(id_[at(Source::Phone)]);
+        } else if (have_[at(Source::Phone)] && !standby_part_.set()) {
+            copy_ = standby_[at(Source::Phone)];
+            hud_->hold(&copy_, id_[at(Source::Phone)]);
+        }
         log_info("hud: on, at most %u frames a second", hud_fps_);
     }
     if (cluster_on_ != !!cluster_) {
         /* off, its connection closes: the renderer drops its layer and the
          * KOMBI shows its own content again */
+        const size_t c = at(cluster_source_);
         if (cluster_on_) {
             cluster_.reset(new MapFeed(base_));
-            cluster_->set_stream(live_, frozen_, picture_);
+            cluster_->set_whole_in_host(!phone);
+            cluster_->set_stream_name(stream_name(cluster_source_));
+            need_whole_ = false;
+            copy_in_host_ = false;   /* not hosted yet: the copy not kept for a host */
+            host_lost_ms_ = -1;
+            if (phone && hud_ && hud_->latest(&copy_)) {
+                cluster_->hold(&copy_, id_[c]);
+            } else if (have_[c] && !(phone && standby_part_.set())) {
+                copy_ = standby_[c];
+                cluster_->hold(&copy_, id_[c]);
+            } else if (!phone) {
+                need_whole_ = true;
+            }
+            stream_to_cluster();
+            cluster_->set_picture_coming(coming_[c]);
             send_card();
-            if (hud_ && hud_->latest(&copy_))
-                cluster_->hold(&copy_, id_);
         } else {
-            if (hud_ && hud_->picture_elsewhere() && cluster_->latest(&copy_))
-                hud_->hold(&copy_, id_);
+            /* nothing while the cluster waits for its source's first frame:
+             * its feed has no picture of it */
+            if (!need_whole_ && phone) {
+                if (hud_ && hud_->picture_elsewhere() && cluster_->latest(&copy_))
+                    hud_->hold(&copy_, id_[c]);
+            } else if (!need_whole_) {
+                /* the copy's newest, for the cluster's next feed or the
+                 * copy's next turn */
+                have_[c] = cluster_->newest_whole(&standby_[c], now_ms_);
+            }
             cluster_.reset();
+            need_whole_ = false;
+            copy_in_host_ = false;
+            host_lost_ms_ = -1;
         }
         log_info("cluster: %s", cluster_on_ ? "on" : "off");
     }
@@ -78,22 +129,143 @@ void MapFeeds::set_hud(bool on)
     follow();
 }
 
-bool MapFeeds::wants_frames() const
+bool MapFeeds::wants_frames(Source s) const
 {
+    if (s == Source::Mirror)
+        return !!cluster_;
     return cluster_ || (hud_ && hud_->takes_frames());
 }
 
-bool MapFeeds::unseen() const
+bool MapFeeds::unseen(Source s) const
 {
+    if (s == Source::Mirror)
+        return cluster_ && cluster_->unseen();
     const bool hud = hud_ && hud_->takes_frames();
+    if (cluster_source_ == Source::Mirror)
+        return hud ? hud_->unseen() : !!cluster_;
     return (cluster_ || hud) && (!cluster_ || cluster_->unseen()) && (!hud || hud_->unseen());
 }
 
-void MapFeeds::set_picture_coming(bool coming)
+void MapFeeds::set_picture_coming(Source s, bool coming)
 {
-    for (MapFeed *f : {cluster_.get(), hud_.get()})
-        if (f)
-            f->set_picture_coming(coming);
+    coming_[at(s)] = coming;
+    if (cluster_ && cluster_source_ == s)
+        cluster_->set_picture_coming(coming);
+    if (hud_ && s == Source::Phone)
+        hud_->set_picture_coming(coming);
+}
+
+bool MapFeeds::set_cluster_source(Source s, int64_t now_ms)
+{
+    now_ms_ = now_ms;
+    if (s == cluster_source_)
+        return true;
+    const bool copy = s == Source::Mirror;
+    if (copy && cluster_ && !cluster_->hosted()) {
+        if (!refused_mirror_)
+            log_info("cluster: not in a host's window: the centre screen's copy not shown, the phone's map kept");
+        refused_mirror_ = true;
+        return false;
+    }
+    refused_mirror_ = false;
+    const size_t from = at(cluster_source_), to = at(s), phone = at(Source::Phone);
+    /* the newest picture of the source leaving, for its return: none
+     * rather than an older one. The cluster's only while it has one of that
+     * source (not while it waits for its first frame: what it holds then
+     * is the other's); the phone's a VPP-made part if that is what the
+     * window shows; with no cluster, or nothing of the phone's on it, the
+     * phone's is the HUD's. */
+    if (from == phone && standby_part_.set()) {
+        have_[from] = false;   /* a part of another time: made again below, or none */
+        standby_part_ = OutputPart();
+    }
+    if (cluster_ && !need_whole_) {
+        have_[from] = cluster_->newest_whole(&standby_[from], now_ms);
+        if (!have_[from] && from == phone)
+            have_[from] = cluster_->newest_part(&standby_[from], &standby_part_);
+    } else if (from == phone && hud_) {
+        have_[from] = hud_->newest_whole(&standby_[from], now_ms);
+    }
+    cluster_source_ = s;
+    copy_in_host_ = copy && cluster_;   /* taken only while hosted */
+    host_lost_ms_ = -1;
+    /* the HUD waiting for the cluster's picture takes the phone's now (a
+     * whole one) */
+    if (copy && hud_ && hud_->picture_elsewhere() && have_[from] && !standby_part_.set()) {
+        copy_ = standby_[from];
+        hud_->hold(&copy_, id_[from]);
+    }
+    const char *start = "";
+    if (cluster_) {
+        cluster_->set_whole_in_host(copy);
+        cluster_->set_stream_name(stream_name(s));
+        /* nothing of the source leaving stays on the cluster's feed: not
+         * shown again, given to the HUD or put aside as the other's */
+        cluster_->forget_picture();
+        bool started = false;
+        if (have_[to]) {
+            /* the cluster takes it as a frame (or as the part it is, if the
+             * window's part is the same again); its buffer comes back spare */
+            if (to == phone && standby_part_.set()) {
+                started = cluster_->offer_part(&standby_[to], id_[to], standby_part_, now_ms);
+            } else {
+                cluster_->offer(&standby_[to], id_[to], now_ms);
+                started = true;
+            }
+            have_[to] = false;
+            if (to == phone)
+                standby_part_ = OutputPart();
+        }
+        need_whole_ = !started;
+        start = started ? ", from its newest picture" : ", hidden until its first frame";
+        stream_to_cluster();
+        cluster_->set_picture_coming(coming_[to]);
+        send_card();
+    }
+    log_info("cluster: %s%s", copy ? "the centre screen's copy" : "the phone's map", start);
+    return true;
+}
+
+void MapFeeds::stream_to_cluster()
+{
+    if (!cluster_)
+        return;
+    const Stream &st = stream_[at(cluster_source_)];
+    cluster_->set_stream(st.live, st.frozen, need_whole_ ? Picture::None : st.picture);
+}
+
+void MapFeeds::keep_copy_hosted(int64_t now_ms)
+{
+    if (cluster_source_ != Source::Mirror || !cluster_)
+        return;
+    if (cluster_->hosted()) {
+        if (host_lost_ms_ >= 0)
+            log_info("cluster: in a host's window again after %lld ms: the centre screen's copy there again",
+                     (long long)(now_ms - host_lost_ms_));
+        host_lost_ms_ = -1;
+        copy_in_host_ = true;
+        return;
+    }
+    if (copy_in_host_ && host_lost_ms_ < 0) {
+        host_lost_ms_ = now_ms;
+        log_info("cluster: not in a host's window any more: the centre screen's copy kept for %lld s for it to come "
+                 "back (a theme's rebuild), with no layer meanwhile",
+                 (long long)(kHostGraceMs / 1000));
+    }
+    if (copy_in_host_ && now_ms - host_lost_ms_ < kHostGraceMs)
+        return;
+    if (copy_in_host_)
+        log_info("cluster: not in a host's window for %lld s: the phone's map on it", (long long)(kHostGraceMs / 1000));
+    else
+        log_info("cluster: not in a host's window any more: the phone's map on it");
+    set_cluster_source(Source::Phone, now_ms);
+}
+
+bool MapFeeds::host_grace() const
+{
+    /* the host just gone and not seen to yet (poll) counts too */
+    return cluster_source_ == Source::Mirror && cluster_ && copy_in_host_ && !cluster_->hosted() &&
+           (host_lost_ms_ < 0 || now_ms_ - host_lost_ms_ < kHostGraceMs);
 }
 
 void MapFeeds::set_hud_width(unsigned pct)
@@ -184,15 +356,18 @@ bool MapFeeds::scaling_busy() const
 
 void MapFeeds::poll(int64_t now_ms)
 {
+    now_ms_ = now_ms;
     if (cluster_)
         cluster_->poll(now_ms);
     if (hud_)
         hud_->poll(now_ms);
+    keep_copy_hosted(now_ms);
     feed_hud(now_ms);
 }
 
 bool MapFeeds::poll(int64_t now_ms, const std::vector<pollfd> &fds, size_t first)
 {
+    now_ms_ = now_ms;
     bool renderer_ev = false;
     auto revents_for = [&](const MapFeed *f) -> short {
         const int fd = f->fd();
@@ -212,14 +387,18 @@ bool MapFeeds::poll(int64_t now_ms, const std::vector<pollfd> &fds, size_t first
         if ((rev & (POLLIN | POLLHUP | POLLERR)) || f->connected() != was_conn)
             renderer_ev = true;
     }
+    keep_copy_hosted(now_ms);
     feed_hud(now_ms);
     return renderer_ev;
 }
 
+/* Only while the cluster shows the phone's, and has a picture of it: the
+ * copy never reaches the HUD. */
 void MapFeeds::feed_hud(int64_t now_ms)
 {
-    if (cluster_ && hud_ && hud_->takes_frames() && hud_->wants_picture(now_ms) && cluster_->latest(&copy_))
-        hud_->offer(&copy_, id_, now_ms);
+    if (cluster_source_ == Source::Phone && !need_whole_ && cluster_ && hud_ && hud_->takes_frames() &&
+        hud_->wants_picture(now_ms) && cluster_->latest(&copy_))
+        hud_->offer(&copy_, id_[at(Source::Phone)], now_ms);
 }
 
 int64_t MapFeeds::wake_in_ms(int64_t now_ms) const
@@ -231,49 +410,90 @@ int64_t MapFeeds::wake_in_ms(int64_t now_ms) const
 /* The cluster's without a copy. The HUD's copy of a new picture is made
  * only when its scale is due (feed_hud), so a still map, and pictures
  * between two of its frames, cost the HUD nothing. The HUD alone takes the
- * frame itself. */
-void MapFeeds::offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms)
+ * frame itself, and so does it while the copy is on the cluster (the
+ * phone's standby a copy then, else the frame itself). The copy's goes to
+ * the cluster while it shows the copy, else to the copy's standby. */
+void MapFeeds::offer(Source s, std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms)
 {
-    id_ = id;
-    if (!cluster_) {
-        if (hud_ && hud_->takes_frames())
-            hud_->offer(atlas, id, now_ms);
-        return;
+    now_ms_ = now_ms;
+    id = s == Source::Mirror ? id | kMirrorIdBit : id & ~kMirrorIdBit;
+    const size_t i = at(s);
+    id_[i] = id;
+    /* aside: the copy's unless the cluster shows it, the phone's while the
+     * copy is the cluster's source; a standby is only ever the newest */
+    const bool to_cluster = cluster_ && s == cluster_source_;
+    const bool aside = !to_cluster && (s == Source::Mirror || cluster_source_ == Source::Mirror);
+    const bool hud = s == Source::Phone && !to_cluster && hud_ && hud_->takes_frames();
+    if (aside) {
+        if (hud)
+            standby_[i].assign(atlas->begin(), atlas->end());
+        else
+            standby_[i].swap(*atlas);
     }
+    have_[i] = aside;
+    if (s == Source::Phone)
+        standby_part_ = OutputPart();   /* whole, or none */
+    if (hud)
+        hud_->offer(atlas, id, now_ms);
+    if (!to_cluster)
+        return;
+    const bool hidden = need_whole_;
+    need_whole_ = false;
     cluster_->offer(atlas, id, now_ms);
-    if (hud_)
-        hud_->changed(id);
-    feed_hud(now_ms);
+    if (hidden)
+        stream_to_cluster();   /* shown with it */
+    if (s == Source::Phone) {
+        if (hud_)
+            hud_->changed(id);
+        feed_hud(now_ms);
+    }
 }
 
 void MapFeeds::offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputPart &part, int64_t now_ms)
 {
-    id_ = id;
-    if (cluster_)
-        cluster_->offer_part(atlas, id, part, now_ms);
+    now_ms_ = now_ms;
+    id &= ~kMirrorIdBit;
+    id_[at(Source::Phone)] = id;
+    /* a part is of no use to the HUD or the standby (whole frames) */
+    if (!cluster_ || cluster_source_ != Source::Phone || !cluster_->offer_part(atlas, id, part, now_ms))
+        return;
+    have_[at(Source::Phone)] = false;
+    standby_part_ = OutputPart();
+    if (!need_whole_)
+        return;
+    need_whole_ = false;
+    stream_to_cluster();
 }
 
-void MapFeeds::repeat(uint64_t id, int64_t now_ms)
+/* A repeat is the source's last picture again: on the cluster while it
+ * shows that source and has had a picture of it; the phone's also on the
+ * HUD; a standby has that picture already. */
+void MapFeeds::repeat(Source s, uint64_t id, int64_t now_ms)
 {
-    id_ = id;
-    if (cluster_)
+    now_ms_ = now_ms;
+    id = s == Source::Mirror ? id | kMirrorIdBit : id & ~kMirrorIdBit;
+    id_[at(s)] = id;
+    if (cluster_ && s == cluster_source_ && !need_whole_)
         cluster_->repeat(id, now_ms);
+    if (s != Source::Phone)
+        return;
     if (hud_)
         hud_->repeat(id, now_ms);
     feed_hud(now_ms);
 }
 
-void MapFeeds::set_stream(bool live, bool frozen, Picture picture)
+void MapFeeds::set_stream(Source s, bool live, bool frozen, Picture picture)
 {
-    const bool was = live_ && !frozen_ && picture_ == Picture::Shown;
-    live_ = live;
-    frozen_ = frozen;
-    picture_ = picture;
-    if (cluster_)
-        cluster_->set_stream(live, frozen, picture);
-    if (hud_)
+    const bool had = card_has_map();
+    Stream &st = stream_[at(s)];
+    st.live = live;
+    st.frozen = frozen;
+    st.picture = picture;
+    if (s == cluster_source_)
+        stream_to_cluster();
+    if (hud_ && s == Source::Phone)
         hud_->set_stream(live, frozen, picture);
-    if (was != (live && !frozen && picture == Picture::Shown))
+    if (had != card_has_map())
         send_card();   /* the card with the map */
 }
 
@@ -281,7 +501,16 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
 {
     FeedStatus s;
     if (cluster_) {
-        s = cluster_->status(decode, stream);
+        /* the phone's stream's reason is not the copy's */
+        s = cluster_->status(decode, cluster_source_ == Source::Phone ? stream : std::string());
+        if (host_grace() && s.state == "idle") {
+            /* the copy waits for its host (a theme's rebuild), with no layer:
+             * showing, as the phone's map would be on its own slot, so the
+             * theme keeps its window open for it */
+            s.state = "showing";
+            s.reason.clear();
+            s.stream_reason = false;
+        }
     } else {
         s.state = "off";
         s.target = base_.target;
@@ -310,6 +539,7 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     s.hud_width_asked = base_.hud_width_pct;
     s.hud_x_asked = base_.hud_offset_x;
     s.hud_y_asked = base_.hud_offset_y;
+    s.source = cluster_source_ == Source::Mirror ? "mirror" : "phone";
     return s;
 }
 
@@ -323,9 +553,13 @@ void MapFeeds::request_report()
 
 std::string MapFeeds::report() const
 {
-    char line[96];
-    std::snprintf(line, sizeof line, "pictures: cluster=%llu hud=%llu\n",
-                  (unsigned long long)(cluster_ ? cluster_->offered() : 0), (unsigned long long)(hud_ ? hud_->offered() : 0));
+    char line[192];
+    const bool phone = have_[at(Source::Phone)], copy = have_[at(Source::Mirror)];
+    std::snprintf(line, sizeof line, "pictures: cluster=%llu hud=%llu\nsource: %s; aside for a switch: %s%s\n",
+                  (unsigned long long)(cluster_ ? cluster_->offered() : 0), (unsigned long long)(hud_ ? hud_->offered() : 0),
+                  cluster_source_ == Source::Mirror ? "mirror" : "phone",
+                  phone && copy ? "phone, mirror" : phone ? "phone" : copy ? "mirror" : "none",
+                  need_whole_ ? "; the cluster waits for its source's first frame" : "");
     return line + (cluster_ ? cluster_->report() : std::string()) + (hud_ ? "--- hud\n" + hud_->report() : std::string());
 }
 

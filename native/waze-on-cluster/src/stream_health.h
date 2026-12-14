@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the lines start with their producer's
+// name ("waze" by default, the lines as before).
 /* What losses in the phone's stream did to the picture, for the status
  * reason, the log, probe.txt and the minute line.
  *
@@ -18,12 +20,14 @@
  * shows through a loss. The detail, with when the episode began, is for the
  * log and probe.txt. Each loss, new stream and return to a clean picture is
  * a log line, at most kLinesPerMinute a minute; the minute line counts them
- * all. Not thread-safe. */
+ * all. Each line starts with the name of the producer whose stream it is
+ * ("waze: lost ..."). Not thread-safe. */
 #ifndef WOC_STREAM_HEALTH_H
 #define WOC_STREAM_HEALTH_H
 
 #include <stdint.h>
 #include <string>
+#include <utility>
 
 namespace woc {
 
@@ -35,6 +39,8 @@ public:
     struct Minute {
         uint32_t losses = 0, lost = 0, corrupted = 0;
     };
+
+    explicit StreamHealth(std::string name = "waze") : name_(std::move(name)) {}
 
     /* A sequence gap at now_ms (monotonic) and wall_ms (since the epoch):
      * the packet expected, the one that came, the sequence numbers between,
@@ -79,6 +85,7 @@ private:
     Minute minute_;
     int64_t lines_since_ms_ = -1;
     unsigned lines_ = 0;
+    std::string name_;
 };
 
 }  // namespace woc

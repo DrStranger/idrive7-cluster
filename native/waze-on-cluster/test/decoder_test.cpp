@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: GPU copy's fallback is each decoder's;
+// the copy of the centre screen's 1280x480 stream cropped 1:1 (a fake one and test/data/mirror_1280x480.h264),
+// an idle flush's end of an access unit, a new SPS after a cut one, corrupted flags.
 /* The decoder against the fake MSDK (fake_msdk.h). Its src_crop path: a
  * CarPlay sequence goes from decode to VPP without waiting for the decode
  * task, an Android Auto one is waited for and cropped, and a session that
@@ -9,12 +12,18 @@
  * picture once more packed. GPU copy: asked for with
  * MFXInitEx on page-aligned surfaces. A session that cannot be made or set
  * up with it is made again without, the sequence starting over as it began
- * (a rect restart's exemption kept), and no session in the process asks
- * for it again. A VPP run failing with it loses that picture and the
- * session goes on as it is; three in a row move its output planes off
- * 16-byte alignment (the CPU copy), and every picture after them comes
- * out. Each failure runs in a child process, since the fallback is the
- * process's. Each SPS goes to the SPS sink. Each frame says how many frames
+ * (a rect restart's exemption kept), and no session of that decoder asks
+ * for it again, while another decoder in the process still does. A VPP run
+ * failing with it loses that picture and the session goes on as it is;
+ * three in a row move its output planes off 16-byte alignment (the CPU
+ * copy), and every picture after them comes out. Each failure runs in a
+ * child process, with the fake's faults its own. Each SPS goes to the SPS
+ * sink. The copy of the centre screen: a 1280x480 stream with an SPS at
+ * every keyframe, cropped to 86,0,1088,480 at its own size, one sequence;
+ * the fixture test/data/mirror_1280x480.h264 likewise, every frame out; an
+ * idle flush (feed of nothing, end_of_au) gives the open access unit's
+ * frame; an access unit cut short, then the next keyframe's, decodes on;
+ * a corrupted picture comes out flagged. Each frame says how many frames
  * the decoder took after it before it came out: none when each comes out as
  * it is decoded, none for a frame taken and never output, the lag of
  * pictures held for display order, and unknown when the library does not
@@ -25,7 +34,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <stdio.h>
 
 #include <string>
@@ -103,6 +115,7 @@ struct Run {
     std::vector<uint8_t> pictures;   /* the atlases' first bytes */
     bool whole = true;               /* every atlas one level throughout */
     std::vector<int> held;           /* each frame's VideoFrame::held */
+    std::vector<uint16_t> corrupted; /* each frame's VideoFrame::corrupted */
     uint32_t ow = 1088, oh = 480;    /* the size every frame comes at */
     OutputPart part;                 /* and the part it is (set_part) */
 
@@ -121,6 +134,7 @@ struct Run {
             expect(f.w == ow && f.h == oh && f.part == part, "every frame of the output size, the part it is");
             expect(!(f.same && f.atlas), "the same picture has no atlas");
             held.push_back(f.held);
+            corrupted.push_back(f.corrupted);
             frames.push_back(f.atlas ? (*f.atlas)[0] : f.same ? 0 : -1);
             if (!f.atlas)
                 return;
@@ -154,11 +168,17 @@ struct Run {
 };
 
 const char *const kAndroidAutoCrop = "1280x720:0,0,1280,564";
+/* The copy of the centre screen: winston-grabber's size, and dock_left's
+ * crop of it, the map's 1088x480 at its own size. */
+const char *const kMirror = "1280x480", *const kMirrorCrop = "1280x480:86,0,1088,480";
 
 }  // namespace
 
-int main()
+/* argv[1]: test/data/mirror_1280x480.h264 (from the component's directory
+ * by default). */
+int main(int argc, char **argv)
 {
+    const char *fixture = argc > 1 ? argv[1] : "test/data/mirror_1280x480.h264";
     {
         /* Each SPS to the SPS sink, from its header byte to the next start
          * code, once whether its sequence goes on or restarts the decoder. */
@@ -315,10 +335,24 @@ int main()
             r.sequence(kCarPlay, 2, 1);
             expect(r.pictures == std::vector<uint8_t>({1, 2}), step.what);
             expect(count("session gpucopy 1") == 1, "GPU copy asked for once");
-            Run again("", 0, true);
-            again.sequence(kCarPlay, 2, 3);
-            expect(count("session gpucopy 1") == 0 && again.pictures == std::vector<uint8_t>({3, 4}),
-                   "a decoder set up again with it: no GPU copy in this process");
+            expect(r.dec.gpu_copy_failed(), "the decoder's GPU copy failed");
+            /* The same decoder set up again, as the producer does: without. */
+            calls.clear();
+            std::string err;
+            r.dec.init("/dev/null", 1088, 480, 0, true, &err, SourceCrop());
+            r.pictures.clear();
+            r.sequence(kCarPlay, 2, 3);
+            expect(count("session gpucopy 1") == 0 && r.pictures == std::vector<uint8_t>({3, 4}),
+                   "the decoder set up again with it: no GPU copy");
+            /* Another decoder (the copy of the centre screen's beside the
+             * phone's) keeps its own: it asks, and with the library's fault
+             * gone, has it. */
+            fake_msdk::gpu_fault.call.clear();
+            Run other("", 0, true);
+            other.sequence(kCarPlay, 2, 5);
+            expect(count("session gpucopy 1") == 1 && count("session") == 0 && !other.dec.gpu_copy_failed() &&
+                       other.pictures == std::vector<uint8_t>({5, 6}),
+                   "another decoder in the process: still GPU copy");
         });
     isolated("a VPP run failing alone with GPU copy", [] {
         fault("VPP_Run", -17, 1, 1);
@@ -354,6 +388,12 @@ int main()
         expect(count("vpp-out shifted") == 3, "its output copied on the CPU");
         r.sequence(kAndroidAuto, 2, 9);
         expect(count("session") == 1, "the next sequence in a session without GPU copy");
+        fake_msdk::gpu_fault.call.clear();
+        Run other("", 0, true);
+        other.sequence(kCarPlay, 1, 20);
+        expect(r.dec.gpu_copy_failed() && !other.dec.gpu_copy_failed(), "the first decoder's GPU copy failed alone");
+        expect(count("session gpucopy 1") == 1 && count("vpp-out shifted") == 0 && other.pictures.size() == 1,
+               "another decoder still copies on the GPU");
     });
     isolated("a rect restart's exemption kept through the fallback", [] {
         /* Android Auto's sequence whose pictures are CarPlay's size: a rect
@@ -615,6 +655,80 @@ int main()
         r.dec.flush(r.sink());
         r.feed(kCarPlay, true, 3);
         expect(!r.dec.display_order(), "reorder: reset on stop/flush so a new stream returns to decoding order");
+    }
+    {
+        /* The copy of the centre screen: an SPS and PPS before every
+         * keyframe (winston-grabber's gop of 10 frames), cropped to its
+         * 86,0,1088,480 at its own size: one sequence, each later SPS only
+         * read, every picture waited for and given the crop's rect. */
+        Run r(kMirrorCrop);
+        for (int k = 0; k < 3; k++)
+            r.sequence(kMirror, 10, (uint8_t)(10 * k + 1));
+        expect(r.pictures.size() == 30 && r.whole, "mirror: every picture, at the output's 1088x480");
+        expect(count("init 1280x480") == 1 && count("header 1280x480") == 3,
+               "mirror: an SPS at each keyframe, one sequence");
+        expect(count("vpp-init 86,0,1088,480") == 1 && count("vpp 86,0,1088,480") == 30 && count("decode-sync") == 30,
+               "mirror: VPP's input the crop, at the output's size (1:1)");
+    }
+    {
+        /* test/data/mirror_1280x480.h264 (tools/make_mirror_fixture.sh) as
+         * a FIFO gives it, in reads of 4096 bytes: its last access unit
+         * waits for its end, which an idle flush gives. 30 frames, three
+         * keyframes with their SPS: one sequence, cropped 1:1. */
+        std::ifstream in(fixture, std::ios::binary);
+        const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        expect(b.size() > 20000, "the fixture read (argv[1], or run from the component's directory)");
+        Run r(kMirrorCrop);
+        std::string err;
+        bool fed = true;
+        for (size_t at = 0; at < b.size(); at += 4096)
+            fed = r.dec.feed((const uint8_t *)b.data() + at, std::min<size_t>(4096, b.size() - at), r.sink(), &err) &&
+                  fed;
+        expect(fed && r.frames.size() == 29, "fixture: every access unit but the last, whose end is not known");
+        fed = r.dec.feed(nullptr, 0, r.sink(), &err, true);
+        expect(fed && r.frames.size() == 30, "fixture: an idle flush ends the last");
+        expect(count("init 1280x480") == 1 && count("header 1280x480") == 3 && count("vpp-init 86,0,1088,480") == 1 &&
+                   count("vpp 86,0,1088,480") == 30,
+               "fixture: one sequence, every picture cropped 1:1");
+    }
+    {
+        /* An idle flush: the access unit the bytes so far hold comes out
+         * at once, not when the next one starts; a flush with nothing open
+         * does nothing. */
+        Run r("");
+        const std::string au = access_unit(kCarPlay, true, 7);
+        std::string err;
+        r.dec.feed((const uint8_t *)au.data(), au.size(), r.sink(), &err);
+        expect(r.frames.empty(), "flush: nothing out before the access unit's end is known");
+        r.dec.feed(nullptr, 0, r.sink(), &err, true);
+        expect(r.pictures == std::vector<uint8_t>({7}), "flush: the open access unit's frame");
+        expect(r.dec.feed(nullptr, 0, r.sink(), &err, true) && r.frames.size() == 1, "flush again: nothing");
+    }
+    {
+        /* A writer that restarts, or a flush in the middle of a keyframe:
+         * an access unit cut in its slice, then the next keyframe from its
+         * SPS. The cut one gives no picture and fails nothing; the stream
+         * goes on in its sequence. */
+        Run r(kMirrorCrop);
+        r.feed(kMirror, true, 1);
+        const std::string cut = access_unit(kMirror, true, 2);
+        std::string err;
+        const bool fed = r.dec.feed((const uint8_t *)cut.data(), cut.size() - 2, r.sink(), &err, true);
+        expect(fed && err.empty() && r.frames.size() == 1, "a cut access unit: no picture, no failure");
+        r.feed(kMirror, true, 3);
+        r.feed(nullptr, false, 4);
+        expect(r.pictures == std::vector<uint8_t>({1, 3, 4}), "after it, the next keyframe's sequence decodes");
+        expect(count("init 1280x480") == 1, "after it: the same sequence");
+    }
+    {
+        /* MSDK's Corrupted flags reach the frame. */
+        Run r("");
+        fake_msdk::corrupt = 6;
+        r.sequence(kCarPlay, 3, 5);
+        fake_msdk::corrupt = 0;
+        expect(r.pictures == std::vector<uint8_t>({5, 6, 7}) &&
+                   r.corrupted == std::vector<uint16_t>({0, fake_msdk::kCorrupted, 0}),
+               "a corrupted picture flagged, the others not");
     }
     if (failures) {
         fprintf(stderr, "decoder_test: %d failures\n", failures);

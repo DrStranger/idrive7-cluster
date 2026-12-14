@@ -2,9 +2,16 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
 // HUD's size in the renderer's hello (hud_max), the asked size kept for the next HUD and in the status.
+// 2026-12-14, DrStranger: the whole frame in a host's rect (set_whole_in_host, host_layout), none on the
+// feed's own target while so; newest_whole and id_bits, for the centre screen's copy (MapFeeds' sources).
+// 2026-12-14, DrStranger: forget_picture and newest_part for a switch of sources; the whole frame kept to its
+// shape in a host's rect of another shape (whole_place).
 #include "map_feed.h"
 
+#include <poll.h>
+
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,7 +45,40 @@ bool target_size(const std::string &targets, const std::string &name, uint32_t *
 const char *const kOddSize = "its size is not a multiple of 4";
 const char *const kNotTaken = "the cluster renderer does not take it";
 
+/* How a whole frame lies in the host's rect, for the log. */
+std::string whole_words(const MapRect &rect, const MapRect &place, uint32_t fw, uint32_t fh)
+{
+    double off = 0;
+    whole_place(rect, fw, fh, &off);
+    char b[160];
+    if (place.w == rect.w && place.h == rect.h)
+        std::snprintf(b, sizeof b, "the whole frame over the host's rect, stretched %+.1f %%", off);
+    else
+        std::snprintf(b, sizeof b, "the whole frame at its shape in %ux%u at %u,%u of the host's rect (its shape %+.1f %% off)",
+                      place.w, place.h, place.x, place.y, off);
+    return b;
+}
+
 }  // namespace
+
+MapRect whole_place(const MapRect &r, uint32_t fw, uint32_t fh, double *off_pct)
+{
+    if (off_pct)
+        *off_pct = 0;
+    if (!fw || !fh || !r.w || !r.h)
+        return r;
+    const double off = ((double)r.w * fh / ((double)r.h * fw) - 1) * 100;
+    if (off_pct)
+        *off_pct = off;
+    if (std::fabs(off) <= kWholeStretchPct)
+        return r;
+    uint32_t w = r.w, h = (uint32_t)((uint64_t)r.w * fh / fw);
+    if (h > r.h) {
+        h = r.h;
+        w = (uint32_t)((uint64_t)r.h * fw / fh);
+    }
+    return MapRect{r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h};
+}
 
 MapFeed::MapFeed(const FeedConfig &cfg)
     : cfg_(cfg), client_("waze-on-cluster", cfg.socket), placed_x_(cfg.hud_offset_x), placed_y_(cfg.hud_offset_y)
@@ -140,8 +180,9 @@ void MapFeed::make_layer()
     layer_reason_.clear();
     target_state_.clear();
     holder_.clear();
-    /* Hidden by its host: no layer anywhere, nothing sent. */
-    if (hosted() && !host_.shown)
+    /* Hidden by its host, or the whole frame and no host to take it: no
+     * layer anywhere, nothing sent. */
+    if ((hosted() && !host_.shown) || (whole_in_host_ && !hosted()))
         return;
     /* The map area: all of the map slot's scene, the centred 1088x480 of a
      * whole-panel one, a fitted centre on the HUD. */
@@ -160,38 +201,30 @@ void MapFeed::make_layer()
     const uint32_t sw = q.w & ~3u, sh = q.h & ~3u;
     if (hosted()) {
         /* Hosted: the part of the picture the host's src covers where the
-         * map would be (q), where that part lands in the host's rect,
-         * scaled on the head unit to at most that size. */
+         * map would be (q), where that part lands in the host's rect, or
+         * the whole picture over the host's rect (whole_in_host_), scaled
+         * on the head unit to at most that size. */
         MapRect crop, place;
-        if (!host_crop(MapRect{q.x, q.y, q.w, q.h}, cfg_.video.w, cfg_.video.h,
-                       MapRect{(uint32_t)host_.src_x, (uint32_t)host_.src_y, host_.src_w, host_.src_h},
-                       MapRect{(uint32_t)host_.x, (uint32_t)host_.y, host_.w, host_.h}, &crop, &place)) {
-            fall_back("the host's part of " + cfg_.target + " misses the map");
-            return;
-        }
-        const uint32_t dw = (crop.w < place.w ? crop.w : place.w) & ~3u, dh = (crop.h < place.h ? crop.h : place.h) & ~1u;
-        if (dw < 64 || dh < 32) {
-            fall_back("the map's part in the host's rect is smaller than 64x32");
+        uint32_t dw = 0, dh = 0;
+        const std::string why = host_layout(q, &crop, &place, &dw, &dh);
+        if (!why.empty()) {
+            fall_back(why);
             return;
         }
         q = crk::QuadRect{place.x, place.y, place.w, place.h};
         vo.w = dw;
         vo.h = dh;
         scaling_ = true;
-        shape_ = ScaleShape();
-        shape_.w = cfg_.video.w;
-        shape_.h = cfg_.video.h;
-        shape_.dw = dw;
-        shape_.dh = dh;
-        shape_.crop_x = crop.x;
-        shape_.crop_y = crop.y;
-        shape_.crop_w = crop.w;
-        shape_.crop_h = crop.h;
-        shape_.level_bits = cfg_.video.level_bits;
-        if (cfg_.vpp_scale)
+        shape_ = host_shape(crop, dw, dh);
+        if (cfg_.vpp_scale && !whole_in_host_)
             part_ = OutputPart{crop.x, crop.y, crop.w, crop.h, dw, dh};
-        log_info("render: hosted on %s: the map's %ux%u at %u,%u, as %ux%u%s", host_.into.c_str(), crop.w,
-                 crop.h, crop.x, crop.y, dw, dh, part_.set() ? ", made by VPP (hosted_vpp_scale)" : "");
+        log_info("render: hosted on %s: the map's %ux%u at %u,%u, as %ux%u%s%s", host_.into.c_str(), crop.w,
+                 crop.h, crop.x, crop.y, dw, dh,
+                 part_.set() ? ", made by VPP (hosted_vpp_scale)" : whole_in_host_ ? ", " : "",
+                 whole_in_host_ ? whole_words(MapRect{(uint32_t)host_.x, (uint32_t)host_.y, host_.w, host_.h}, place,
+                                              crop.w, crop.h)
+                                      .c_str()
+                                : "");
     } else if (cfg_.target == "hud" && cfg_.scale_down && (sw < cfg_.video.w || sh < cfg_.video.h) && sw >= 64 &&
                sh >= 32 && sw <= cfg_.video.w && sh <= cfg_.video.h) {
         q.x += (q.w - sw) / 2;
@@ -353,9 +386,107 @@ void MapFeed::sync_card()
     }
 }
 
+crk::QuadRect MapFeed::map_area(uint32_t tw, uint32_t th) const
+{
+    const crk::QuadRect q = quad(tw, th);   /* on the HUD it also notes the offset */
+    return cfg_.rect.set() && cfg_.rect.fits(tw, th) ? crk::QuadRect{cfg_.rect.x, cfg_.rect.y, cfg_.rect.w, cfg_.rect.h}
+                                                     : q;
+}
+
+std::string MapFeed::host_layout(const crk::QuadRect &q, MapRect *crop, MapRect *place, uint32_t *dw,
+                                 uint32_t *dh) const
+{
+    const MapRect rect{(uint32_t)host_.x, (uint32_t)host_.y, host_.w, host_.h};
+    if (whole_in_host_) {
+        *crop = MapRect{0, 0, cfg_.video.w, cfg_.video.h};
+        *place = whole_place(rect, crop->w, crop->h);
+    } else if (!host_crop(MapRect{q.x, q.y, q.w, q.h}, cfg_.video.w, cfg_.video.h,
+                          MapRect{(uint32_t)host_.src_x, (uint32_t)host_.src_y, host_.src_w, host_.src_h}, rect,
+                          crop, place)) {
+        return "the host's part of " + cfg_.target + " misses the map";
+    }
+    *dw = (crop->w < place->w ? crop->w : place->w) & ~3u;
+    *dh = (crop->h < place->h ? crop->h : place->h) & ~1u;
+    if (*dw < 64 || *dh < 32)
+        return "the map's part in the host's rect is smaller than 64x32";
+    return std::string();
+}
+
+ScaleShape MapFeed::host_shape(const MapRect &crop, uint32_t dw, uint32_t dh) const
+{
+    ScaleShape s;
+    s.w = cfg_.video.w;
+    s.h = cfg_.video.h;
+    s.dw = dw;
+    s.dh = dh;
+    s.crop_x = crop.x;
+    s.crop_y = crop.y;
+    s.crop_w = crop.w;
+    s.crop_h = crop.h;
+    s.level_bits = cfg_.video.level_bits;
+    return s;
+}
+
+void MapFeed::set_whole_in_host(bool whole)
+{
+    if (whole == whole_in_host_)
+        return;
+    whole_in_host_ = whole;
+    if (!client_.connected())
+        return;   /* the layer made on the next connection takes it */
+    if (!hosted()) {
+        /* on the feed's own target: no layer while whole, the map's again
+         * when not */
+        log_info("render: %s", whole ? "the whole frame is for a host's rect only: no layer on the feed's own target"
+                                     : "the map on its own target again");
+        remake_layer();
+        return;
+    }
+    if (!host_.shown)
+        return;   /* hidden by the host: no layer; the next one takes it */
+    uint32_t tw = 0, th = 0, dw = 0, dh = 0;
+    MapRect crop, place;
+    if (!layer_ || !scaling_ || !target_size(client_.targets, cfg_.target, &tw, &th) ||
+        !host_layout(map_area(tw, th), &crop, &place, &dw, &dh).empty() || dw != shape_.dw || dh != shape_.dh) {
+        /* another size (a host's rect larger than the frame), or no layer
+         * to keep: made again, as make_layer decides */
+        remake_layer();
+        return;
+    }
+    /* The same size: the same layer, only what the worker makes of a frame
+     * (and the quad's place, if it moved); the newest picture scaled again
+     * for it, a VPP-made one of the old part dropped. */
+    shape_ = host_shape(crop, dw, dh);
+    part_ = cfg_.vpp_scale && !whole ? OutputPart{crop.x, crop.y, crop.w, crop.h, dw, dh} : OutputPart();
+    if (held_part_.set() && held_part_ != part_) {
+        held_part_ = OutputPart();
+        held_.clear();
+        held_new_ = false;
+    } else if (!held_.empty() || in_worker_) {
+        held_new_ = true;
+    }
+    next_send_ms_ = 0;
+    if (lo_.x != (int)place.x || lo_.y != (int)place.y || lo_.w != place.w || lo_.h != place.h) {
+        lo_.x = (int)place.x;
+        lo_.y = (int)place.y;
+        lo_.w = place.w;
+        lo_.h = place.h;
+        client_.set(layer_, lo_);
+    }
+    log_info("render: hosted on %s: the %s %ux%u at %u,%u, as %ux%u, on the same layer%s%s", host_.into.c_str(),
+             whole ? "frame's" : "map's", crop.w, crop.h, crop.x, crop.y, dw, dh, whole ? ": " : "",
+             whole ? whole_words(MapRect{(uint32_t)host_.x, (uint32_t)host_.y, host_.w, host_.h}, place, crop.w, crop.h)
+                         .c_str()
+                   : "");
+}
+
 void MapFeed::fall_back(const std::string &why)
 {
-    log_warn("render: %s: the map on %s instead, until the host changes", why.c_str(), cfg_.target.c_str());
+    if (whole_in_host_)
+        log_warn("render: %s: no layer (the whole frame is for a host's rect only), until the host changes",
+                 why.c_str());
+    else
+        log_warn("render: %s: the map on %s instead, until the host changes", why.c_str(), cfg_.target.c_str());
     host_unusable_ = true;
     make_layer();
 }
@@ -368,7 +499,8 @@ void MapFeed::set_host(const cr::Host &h)
     host_unusable_ = remake_ = false;
     part_ = OutputPart();   /* the next layer's, if any */
     if (!hosted())
-        log_info("render: %s is not hosted any more: the map on its own target", cfg_.target.c_str());
+        log_info("render: %s is not hosted any more: %s", cfg_.target.c_str(),
+                 whole_in_host_ ? "no layer (the whole frame is for a host's rect only)" : "the map on its own target");
     else
         log_info("render: %s hosted on %s at %ux%u+%d+%d%s", cfg_.target.c_str(), h.into.c_str(), h.w, h.h,
                  h.x, h.y, h.shown ? "" : ", hidden there: nothing sent");
@@ -489,7 +621,12 @@ void MapFeed::poll(int64_t now_ms, short revents)
         client_.poll(now_ms);
     if (remake_) {
         remake_ = false;
-        log_warn("render: the hosted layer refused: the map on %s instead, until the host changes", cfg_.target.c_str());
+        if (whole_in_host_)
+            log_warn("render: the hosted layer refused: no layer (the whole frame is for a host's rect only), until "
+                     "the host changes");
+        else
+            log_warn("render: the hosted layer refused: the map on %s instead, until the host changes",
+                     cfg_.target.c_str());
         remake_layer();
     }
     follow_seen(now_ms);
@@ -536,6 +673,7 @@ bool MapFeed::sending() const
 /* Counted as the frames the client would send, whether or not they go. */
 void MapFeed::offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms)
 {
+    id_bits_ |= id;
     if (layer_ && client_.connected()) {
         frames_++;
         offered_++;
@@ -544,16 +682,16 @@ void MapFeed::offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms)
         hold(atlas, id);
     } else {
         id_ = id;
-        held_new_ = elsewhere_ = in_worker_ = false;
+        held_new_ = elsewhere_ = in_worker_ = no_picture_ = false;
     }
     send_pending(now_ms);
     count_second(now_ms);
 }
 
-void MapFeed::offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputPart &part, int64_t now_ms)
+bool MapFeed::offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputPart &part, int64_t now_ms)
 {
     if (!part_.set() || part != part_)
-        return;   /* made for a part the layer no longer shows */
+        return false;   /* made for a part the layer no longer shows */
     if (layer_ && client_.connected()) {
         frames_++;
         offered_++;
@@ -562,11 +700,13 @@ void MapFeed::offer_part(std::vector<uint8_t> *atlas, uint64_t id, const OutputP
     held_part_ = part;
     send_pending(now_ms);
     count_second(now_ms);
+    return true;
 }
 
 void MapFeed::repeat(uint64_t id, int64_t now_ms)
 {
     id_ = id;
+    id_bits_ |= id;
     if (layer_ && client_.connected()) {
         frames_++;
         offered_++;
@@ -578,8 +718,10 @@ void MapFeed::repeat(uint64_t id, int64_t now_ms)
 
 void MapFeed::send_newest()
 {
-    if (!held_new_)
-        client_.repeat(layer_, id_);
+    if (!held_new_) {
+        if (!no_picture_)   /* the layer's last frame is a picture forgotten */
+            client_.repeat(layer_, id_);
+    }
     else if (!elsewhere_ && (!scaling_ || (held_part_.set() && worker_.idle())))
         held_new_ = !client_.frame(layer_, &held_, id_);
 }
@@ -589,7 +731,9 @@ void MapFeed::send_pending(int64_t now_ms)
     uint64_t sid = 0;
     if (worker_.take(&scaled_, &sid, shape_, in_worker_ ? &held_ : nullptr)) {
         in_worker_ = false;
-        if (unseen())
+        if (stale_scaled_)
+            stale_scaled_ = false;   /* of a picture forgotten: not sent */
+        else if (unseen())
             held_new_ = !held_.empty();   /* scaled again when seen */
         else if (!scaled_.empty() && layer_)
             client_.frame(layer_, &scaled_, sid);
@@ -624,17 +768,19 @@ void MapFeed::send_pending(int64_t now_ms)
 void MapFeed::hold(std::vector<uint8_t> *atlas, uint64_t id)
 {
     id_ = id;
+    id_bits_ |= id;
     held_.swap(*atlas);
     held_new_ = true;
-    elsewhere_ = in_worker_ = false;
+    elsewhere_ = in_worker_ = no_picture_ = false;
     held_part_ = OutputPart();
 }
 
 void MapFeed::changed(uint64_t id)
 {
     id_ = id;
+    id_bits_ |= id;
     held_new_ = elsewhere_ = true;
-    in_worker_ = false;
+    in_worker_ = no_picture_ = false;
 }
 
 bool MapFeed::wants_picture(int64_t now_ms) const
@@ -645,12 +791,47 @@ bool MapFeed::wants_picture(int64_t now_ms) const
 
 bool MapFeed::latest(std::vector<uint8_t> *out) const
 {
-    if (elsewhere_ || in_worker_ || held_part_.set())
+    if (elsewhere_ || in_worker_ || held_part_.set() || no_picture_)
         return false;
     if (scaling_ ? held_.empty() : !held_new_)
         return layer_ && !scaling_ && client_.latest(layer_, out);
     *out = held_;
     return true;
+}
+
+bool MapFeed::newest_whole(std::vector<uint8_t> *out, int64_t now_ms)
+{
+    /* the worker has it: given back with its scaled frame, in a few ms */
+    for (int64_t waited = 0; in_worker_ && waited < kTakeBackMs; waited += kScaleWaitMs) {
+        pollfd p{worker_.done_fd(), POLLIN, 0};
+        ::poll(p.fd >= 0 ? &p : nullptr, p.fd >= 0 ? 1 : 0, (int)kScaleWaitMs);
+        send_pending(now_ms);
+    }
+    return latest(out);
+}
+
+bool MapFeed::newest_part(std::vector<uint8_t> *out, OutputPart *part) const
+{
+    if (!held_part_.set() || no_picture_ || elsewhere_ || in_worker_)
+        return false;
+    if (held_new_) {
+        *out = held_;
+    } else if (!layer_ || !client_.latest(layer_, out)) {
+        return false;
+    }
+    *part = held_part_;
+    return true;
+}
+
+void MapFeed::forget_picture()
+{
+    /* a frame the worker has (scaling, or done and not taken yet) is of it */
+    stale_scaled_ = !worker_.idle();
+    held_.clear();
+    held_new_ = elsewhere_ = in_worker_ = false;
+    held_part_ = OutputPart();
+    await_until_ms_ = -1;
+    no_picture_ = true;
 }
 
 bool MapFeed::disabled() const
@@ -661,7 +842,7 @@ bool MapFeed::disabled() const
 
 bool MapFeed::unseen() const
 {
-    if (hosted() && !host_.shown)
+    if ((hosted() && !host_.shown) || (whole_in_host_ && !hosted()))
         return true;
     /* The target in a state in which the renderer writes nothing of it; and
      * only for a layer made with fresh_ms, without which the renderer would
@@ -704,7 +885,7 @@ void MapFeed::send_at_hand()
     std::vector<uint8_t> copy;
     if (held_new_)
         send_newest();
-    else if (client_.latest(layer_, &copy))
+    else if (!no_picture_ && client_.latest(layer_, &copy))
         client_.frame(layer_, &copy, id_);
 }
 
@@ -733,7 +914,8 @@ int64_t MapFeed::keep_every_ms() const
 
 void MapFeed::keep_layer(int64_t now_ms)
 {
-    if (!unseen_ || !layer_ || !client_.connected() || !lo_.visible || now_ms - kept_ms_ < keep_every_ms())
+    if (!unseen_ || !layer_ || !client_.connected() || !lo_.visible || no_picture_ ||
+        now_ms - kept_ms_ < keep_every_ms())
         return;
     client_.repeat(layer_, id_);
     kept_ms_ = now_ms;
@@ -754,6 +936,8 @@ int64_t MapFeed::wake_in_ms(int64_t now_ms) const
 
 void MapFeed::keep_newest()
 {
+    if (no_picture_)
+        return;   /* nothing of the source the feed shows now */
     if (held_part_.set()) {   /* the layer's last VPP-made picture, for a layer of its part */
         if (!held_new_)
             held_new_ = client_.latest(layer_, &held_);
@@ -784,7 +968,7 @@ void MapFeed::set_stream(bool live, bool frozen, Picture picture)
                        : picture == Picture::Blank ? "is live, its picture blank"
                                                    : "is live, with a picture";
     if (line != stream_line_)   /* frames after the stream ends change only the verdicts */
-        log_info("render: CarPlay's cluster stream %s", line);
+        log_info("render: %s %s", stream_name_, line);
     stream_line_ = line;
     live_ = live;
     frozen_ = frozen;
@@ -802,6 +986,14 @@ void MapFeed::set_stream(bool live, bool frozen, Picture picture)
         client_.set(layer_, lo_);
         sync_card();
     }
+}
+
+void MapFeed::set_stream_name(const char *name)
+{
+    if (std::strcmp(name, stream_name_) == 0)
+        return;
+    stream_name_ = name;
+    stream_line_ = nullptr;
 }
 
 void MapFeed::request_report()

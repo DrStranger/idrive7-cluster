@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
-// HUD's size (100 % on 480x240, 85 % on the others).
+// HUD's size (100 % on 480x240, 85 % on the others). 2026-12-14, DrStranger: the whole frame in a host
+// (whole_in_host) and MapFeeds' two sources, the phone's map and the centre screen's copy (cluster_sources).
 /* Host test of the map feed (map_feed.h) against the shared cluster renderer
  * (cluster-render, the CR tree) on fake display backends, over its socket:
  * - the map is a contending content layer on the map target, covering the
@@ -94,7 +95,24 @@
  *   (renderer_fresh_changed);
  * - the HUD's size changing in the hello (cluster-render's HUD found to be
  *   the F Series one): the layer made again inside the new size, and left
- *   as it is when a hello has the same size (renderer_hud_resized). */
+ *   as it is when a hello has the same size (renderer_hud_resized);
+ * - the whole frame in a host (whole_in_host, the centre screen's copy): in
+ *   a Track-like window (678x288) the whole frame scaled into the same
+ *   layer, the newest picture at once, and back to the slot's 290,66 part
+ *   1:1 on the same layer again; in a host larger than the frame, a layer
+ *   of the frame's own size; the host gone, no layer anywhere and nothing
+ *   on the map's own slot;
+ * - MapFeeds' two sources (cluster_sources): the copy's frames aside while
+ *   the cluster shows the phone's; switched, the copy's picture whole in
+ *   the window at once, on the same layer; the phone's frames and repeats
+ *   never on the cluster then, on the HUD only (kUnseenFps without it);
+ *   back, the phone's picture put aside first, its repeats after it; with
+ *   none, the layer hidden until its first frame; the HUD never given an id
+ *   with kMirrorIdBit or a picture of the copy, as it and the cluster are
+ *   turned off and on, a HUD made just before the switch, or one with
+ *   nothing of the phone's yet; the host gone, the phone's at once and
+ *   never the copy on the map's own slot; no part for the decoder, no turn
+ *   card, the status's and the report's source. */
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -1724,6 +1742,932 @@ static void unseen_map()
     ok("MapFeeds: neither: not unseen (no pictures at all)", !feeds.unseen() && !feeds.wants_frames());
 }
 
+/* A phone's picture, dark (luma 16..115), and a copy of the centre screen,
+ * bright (luma 200..239), both with a grey chroma (128): anything scaled
+ * from either is told apart by its brightness. */
+static std::vector<uint8_t> phone_atlas(int seed)
+{
+    std::vector<uint8_t> f(1088 * 720, 128);
+    for (size_t i = 0; i < 1088 * 480; i++)
+        f[i] = (uint8_t)(16 + (i / 7 + (size_t)seed * 13) % 100);
+    return f;
+}
+
+static std::vector<uint8_t> copy_atlas(int seed)
+{
+    std::vector<uint8_t> f(1088 * 720, 128);
+    for (size_t i = 0; i < 1088 * 480; i++)
+        f[i] = (uint8_t)(200 + (i / 9 + (size_t)seed * 7) % 40);
+    return f;
+}
+
+/* Whether an atlas has any of the copy's luma (190 or more), every 13th
+ * byte looked at: the copy's pictures are bright all over, the chroma and
+ * the phone's never are. */
+static bool bright(const std::vector<uint8_t> &px)
+{
+    for (size_t i = 0; i < px.size(); i += 13)
+        if (px[i] >= 190)
+            return true;
+    return false;
+}
+
+/* The w x h part at x, y of a 1088x480 atlas scaled to dw x dh, exact, as
+ * a hosted feed's worker makes it. */
+static std::vector<uint8_t> scaled_part(const std::vector<uint8_t> &f, uint32_t dw, uint32_t dh, uint32_t x, uint32_t y,
+                                        uint32_t w, uint32_t h)
+{
+    AtlasScaler s;
+    std::vector<uint8_t> out;
+    if (s.configure(1088, 480, dw, dh, 0, x, y, w, h))
+        s.scale(f.data(), &out);
+    return out;
+}
+
+/* Each exact atlas the target's scene draws (its visible quads' images). */
+template <class Fn> static void each_drawn(crs::FakeGpu &gpu, const char *target, Fn fn)
+{
+    crs::FakeGraph *g = gpu.graph(target);
+    if (!g || g->drawn().empty())
+        return;
+    for (const auto &q : g->shown.quads) {
+        auto t = q.second.textures.find("u_image");
+        if (!q.second.visible || t == q.second.textures.end())
+            continue;
+        auto b = g->shown.buffers.find(t->second);
+        if (b != g->shown.buffers.end() && b->second.f == crs::TexFormat::R8)
+            fn(b->second.px);
+    }
+}
+
+static bool draws(crs::FakeGpu &gpu, const char *target, const std::vector<uint8_t> &px)
+{
+    bool with = false;
+    each_drawn(gpu, target, [&](const std::vector<uint8_t> &d) { with = with || (!px.empty() && d == px); });
+    return with;
+}
+
+static bool draws_bright(crs::FakeGpu &gpu, const char *target)
+{
+    bool any = false;
+    each_drawn(gpu, target, [&](const std::vector<uint8_t> &d) { any = any || bright(d); });
+    return any;
+}
+
+/* The video layer on the target, if the renderer has one. */
+static const crs::Layer *video_on(Rig &r, const char *target)
+{
+    for (const crs::Layer *l : r.svc->compositor().layers())
+        if (r.svc->slots().targets()[l->target()].name == target && std::string(l->kind()) == "video")
+            return l;
+    return nullptr;
+}
+
+/* The frames the renderer counted for the video layer on the target. */
+static unsigned long long frames_on(Rig &r, const char *target)
+{
+    unsigned long long n[4] = {};
+    if (const crs::Layer *l = video_on(r, target))
+        std::sscanf(l->stats().c_str(), "%llu sent, %llu unchanged, %llu within threshold, %llu superseded", &n[0],
+                    &n[1], &n[2], &n[3]);
+    return n[0] + n[1] + n[2] + n[3];
+}
+
+/* A Track-like window of a theme on the panel (Cat Clusters: 678x288 at
+ * 706,186), hosting the map slot's part under it 1:1 (290,66). */
+static cr::Host track_host()
+{
+    cr::Host h;
+    h.target = "map";
+    h.x = 706; h.y = 186; h.w = 678; h.h = 288;
+    h.src_x = 290; h.src_y = 66; h.src_w = 678; h.src_h = 288;
+    return h;
+}
+
+/* The map slot's part under the Track-like window, and the whole frame in
+ * it: both 676x288 (the window's 678 to a multiple of 4). */
+static std::vector<uint8_t> track_part(const std::vector<uint8_t> &f)
+{
+    return scaled_part(f, 676, 288, 290, 66, 678, 288);
+}
+
+static std::vector<uint8_t> track_whole(const std::vector<uint8_t> &f)
+{
+    return scaled_part(f, 676, 288, 0, 0, 1088, 480);
+}
+
+/* MapFeed::set_whole_in_host (the centre screen's copy) in a Track-like
+ * host: the whole frame scaled into the same layer (no new one, the
+ * newest picture scaled again for it), back to the slot's part 1:1, again
+ * the same layer; in a host larger than the frame, a layer of the frame's
+ * own size; with no host to take it, no layer anywhere, nothing on the
+ * map's own slot, until the part comes back. */
+static void whole_in_host()
+{
+    char tmpl[] = "/tmp/woc-whole-XXXXXX";
+    const std::string root = mkdtemp(tmpl) ? tmpl : "/nonexistent";
+    const std::string file = root + "/design.scene";
+    std::ofstream(file) << "scene 0x010004f8\nnode plate -\npass main\n";
+    chmod(file.c_str(), 0644);
+    const std::vector<uint8_t> f = phone_atlas(1), f2 = copy_atlas(2), f3 = phone_atlas(3);
+    Rig r;
+    r.sc.targets[1].scene_files = true;
+    r.sc.scene_files.root = root;
+    r.sc.scene_files.owner = getuid();
+    r.start();
+    r.pump(1500, &f);
+    cr::Client design("design", r.path);
+    r.other = &design;
+    cr::SceneOptions so;
+    so.target = "panel";
+    so.file = file;
+    so.sha256 = {crs::sha256_file(file)};
+    so.layers = true;
+    const uint32_t sc = design.scene(so);
+    r.pump(500, &f);
+    const cr::Host h = track_host();
+    design.host(sc, h);
+    r.pump(2500, &f);
+    const crs::Layer *l = r.map_layer();
+    const uint32_t ref = l ? l->id() : 0;
+    const auto in_window = [&](const crs::Layer *x) {
+        return x && x->params.rect.x == 706 && x->params.rect.y == 186 && x->params.rect.w == 678 &&
+               x->params.rect.h == 288 && map_video(r) && map_video(r)->w == 676 && map_video(r)->h == 288;
+    };
+    ok("whole in a host: in the Track-like window (678x288), the map slot's 290,66 part 1:1, as 676x288",
+       r.st().hosted && in_window(l) && draws(r.gpu, "panel", track_part(f)) && !r.feed->whole_in_host());
+
+    r.feed->set_whole_in_host(true);
+    r.pump(500);
+    l = r.map_layer();
+    ok("whole in a host: the newest picture whole in the window at once, on the same layer, its rect and size kept",
+       l && l->id() == ref && in_window(l) && draws(r.gpu, "panel", track_whole(f)) && r.feed->whole_in_host() &&
+           r.st().state == "showing" && r.st().hosted && !r.feed->part().set());
+    r.pump(1500, &f2);
+    l = r.map_layer();
+    ok("whole in a host: the next frames whole, the same layer",
+       l && l->id() == ref && draws(r.gpu, "panel", track_whole(f2)) && r.st().state == "showing");
+    r.feed->set_whole_in_host(false);
+    r.pump(500);
+    l = r.map_layer();
+    ok("back to the host's part: the same layer, the newest picture's 290,66 part 1:1 again",
+       l && l->id() == ref && in_window(l) && draws(r.gpu, "panel", track_part(f2)));
+    r.pump(1500, &f3);
+    ok("back to the host's part: the next frames' part", draws(r.gpu, "panel", track_part(f3)) &&
+                                                             r.map_layer() && r.map_layer()->id() == ref);
+
+    /* a window twice Track's (1356x576): the part as before, the whole
+     * frame at its own size, 1088x480, so a layer of another size */
+    cr::Host big = h;
+    big.x = 282; big.y = 72; big.w = 1356; big.h = 576;
+    design.host(sc, big);
+    r.pump(1500, &f3);
+    l = r.map_layer();
+    const uint32_t big_ref = l ? l->id() : 0;
+    ok("a larger host (1356x576): the part as 676x288",
+       l && map_video(r) && map_video(r)->w == 676 && map_video(r)->h == 288 && l->params.rect.w == 1356);
+    r.feed->set_whole_in_host(true);
+    r.pump(500);
+    l = r.map_layer();
+    const uint32_t whole_ref = l ? l->id() : 0;
+    ok("whole in a larger host: a new layer, the whole frame at its own 1088x480 over the host's rect",
+       l && l->id() != big_ref && map_video(r) && map_video(r)->w == 1088 && map_video(r)->h == 480 &&
+           l->params.rect.x == 282 && l->params.rect.y == 72 && l->params.rect.w == 1356 && l->params.rect.h == 576 &&
+           draws(r.gpu, "panel", scaled_part(f3, 1088, 480, 0, 0, 1088, 480)));
+    r.feed->set_whole_in_host(false);
+    r.pump(500);
+    ok("back to the part in the larger host: a new layer again, 676x288",
+       r.map_layer() && r.map_layer()->id() != whole_ref && map_video(r) && map_video(r)->w == 676 &&
+           draws(r.gpu, "panel", track_part(f3)));
+
+    /* windows of another shape than the frame's: the whole frame at its
+     * own shape, centred, not stretched (m's 776x288, 19 % wider; mview's
+     * 600x500, half as wide); the part as before */
+    cr::Host wide = h;
+    wide.x = 572; wide.w = 776;
+    design.host(sc, wide);
+    r.pump(1500, &f3);
+    r.feed->set_whole_in_host(true);
+    r.pump(500, &f3);
+    l = r.map_layer();
+    ok("whole in a wider window (776x288): the frame at its own shape, 652x288 centred at 634,186, not stretched",
+       l && l->params.rect.x == 634 && l->params.rect.y == 186 && l->params.rect.w == 652 && l->params.rect.h == 288 &&
+           map_video(r) && map_video(r)->w == 652 && map_video(r)->h == 288 &&
+           draws(r.gpu, "panel", scaled_part(f3, 652, 288, 0, 0, 1088, 480)));
+    cr::Host tall = h;
+    tall.x = 660; tall.y = 110; tall.w = 600; tall.h = 500;
+    design.host(sc, tall);
+    r.pump(1500, &f3);
+    l = r.map_layer();
+    ok("whole in a taller window (600x500): 600x264 centred at 660,228",
+       l && l->params.rect.x == 660 && l->params.rect.y == 228 && l->params.rect.w == 600 && l->params.rect.h == 264 &&
+           map_video(r) && map_video(r)->w == 600 && map_video(r)->h == 264 &&
+           draws(r.gpu, "panel", scaled_part(f3, 600, 264, 0, 0, 1088, 480)));
+    const auto same = [](const MapRect &a, const MapRect &b) {
+        return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+    };
+    double off = 0;
+    ok("whole_place: Track's window (3.9 % wider) and gt3's (2 %) filled, stretched",
+       same(whole_place(MapRect{706, 186, 678, 288}, 1088, 480, &off), MapRect{706, 186, 678, 288}) && off > 3.8 &&
+           off < 3.9 && same(whole_place(MapRect{430, 131, 1060, 458}, 1088, 480), MapRect{430, 131, 1060, 458}));
+    r.feed->set_whole_in_host(false);
+    r.pump(500, &f3);
+
+    /* whole, and the host goes: no layer anywhere, the map's own slot
+     * never shows the whole frame */
+    design.host(sc, h);
+    r.pump(1500, &f3);
+    r.feed->set_whole_in_host(true);
+    r.pump(500, &f2);
+    const auto videos = [&r]() {
+        int n = 0;
+        for (const crs::Layer *x : r.svc->compositor().layers())
+            n += std::string(x->kind()) == "video";
+        return n;
+    };
+    design.drop(sc);
+    bool on_map = false;
+    for (int step = 0; step < 300; step++) {
+        r.pump(5, &f2);
+        on_map = on_map || draws_bright(r.gpu, "map");
+    }
+    ok("whole, the host gone: no layer anywhere, nothing on the map's own slot, unseen",
+       videos() == 0 && !on_map && !r.st().hosted && r.feed->unseen() && r.st().state == "idle");
+    r.feed->set_whole_in_host(false);
+    r.pump(1500, &f3);
+    ok("the host's part again with no host: the map on its own slot with the next frames",
+       r.st().state == "showing" && r.st().target == "map" && draws(r.gpu, "map", f3) && !r.feed->unseen());
+    r.other = nullptr;
+    const int removed = std::system(("rm -rf " + root).c_str());
+    (void)removed;
+}
+
+/* MapFeeds with two sources (the phone's map and the centre screen's copy)
+ * in a Track-like host, the producers as the service runs them (a frame
+ * the same as the last a repeat): the copy's frames aside while the
+ * cluster shows the phone's; switched, the copy's whole in the window at
+ * once on the same layer, the phone's on the HUD only (at kUnseenFps
+ * without it), its frames and repeats never on the cluster; back, the
+ * phone's picture put aside first, with only its repeats after it; with
+ * none, the layer hidden until its first frame; the HUD never given the
+ * copy (an id with kMirrorIdBit, or a bright picture), as it is turned on
+ * and off, the cluster too, and a HUD made just before the switch; the
+ * host gone, the phone's at once; no part for the decoder, no turn card,
+ * the status's and the report's source. */
+static void cluster_sources()
+{
+    char tmpl[] = "/tmp/woc-sources-XXXXXX";
+    const std::string root = mkdtemp(tmpl) ? tmpl : "/nonexistent";
+    const std::string file = root + "/design.scene";
+    std::ofstream(file) << "scene 0x010004f8\nnode plate -\npass main\n";
+    chmod(file.c_str(), 0644);
+    const std::vector<uint8_t> p1 = phone_atlas(1), p2 = phone_atlas(2), p3 = phone_atlas(3), p4 = phone_atlas(4);
+    const std::vector<uint8_t> c1 = copy_atlas(1), c2 = copy_atlas(2), c3 = copy_atlas(3), c5 = copy_atlas(5);
+    Rig b(false, 6000, false, true, true);
+    b.feed.reset();
+    b.sc.targets[1].scene_files = true;
+    b.sc.scene_files.root = root;
+    b.sc.scene_files.owner = getuid();
+    b.start();
+    FeedConfig fc;
+    fc.socket = b.path;
+    fc.video.level_bits = 0;
+    std::unique_ptr<MapFeeds> feeds(new MapFeeds(fc, true, false, 10));
+    feeds->set_stream(true, false, Picture::Shown);
+    feeds->set_stream(Source::Mirror, true, false, Picture::Shown);
+    cr::Client design("design", b.path);
+    std::vector<uint8_t> pspare, cspare, poffered, coffered;
+    bool hud_clean = true, map_clean = true, watch_map = false;
+    /* the phone's frames every 65 ms, the copy's every 100 ms, the same ids
+     * for both (each producer's own count); vary: each frame another
+     * picture, a pixel changed (a moving map) */
+    const auto pump = [&](int64_t ms, const std::vector<uint8_t> *phone, const std::vector<uint8_t> *copy,
+                          bool vary = false) {
+        for (int64_t t = 0; t < ms; t += 5) {
+            b.now += 5;
+            if (feeds && phone && t % 65 == 0) {
+                pspare.assign(phone->begin(), phone->end());
+                if (vary)
+                    pspare[(size_t)(b.now / 5) % (1088 * 480)] ^= 0x20;
+                if (pspare == poffered) {
+                    feeds->repeat((uint64_t)b.now, b.now);
+                } else {
+                    poffered = pspare;
+                    feeds->offer(&pspare, (uint64_t)b.now, b.now);
+                }
+            }
+            if (feeds && copy && t % 100 == 0) {
+                cspare.assign(copy->begin(), copy->end());
+                if (vary)
+                    cspare[(size_t)(b.now / 5) % (1088 * 480)] ^= 0x04;
+                if (cspare == coffered) {
+                    feeds->repeat(Source::Mirror, (uint64_t)b.now, b.now);
+                } else {
+                    coffered = cspare;
+                    feeds->offer(Source::Mirror, &cspare, (uint64_t)b.now, b.now);
+                }
+            }
+            for (int round = 0, waits = 0; round < 400; round++) {
+                std::vector<pollfd> fds;
+                const size_t first = b.svc->poll_fds(&fds);
+                const int n = ::poll(fds.data(), fds.size(), 0);
+                b.port.tick(b.now);
+                b.svc->after_poll(fds, first, b.now);
+                const bool pending = (feeds && feeds->cluster() && feeds->cluster()->wants_write()) ||
+                                     (feeds && feeds->hud_feed() && feeds->hud_feed()->wants_write()) ||
+                                     design.wants_write();
+                const bool wait = feeds && scaling(*feeds, b.now) && waits < 2000;
+                if (wait) {
+                    usleep(1000);
+                    waits++;
+                    round--;
+                }
+                if (feeds)
+                    feeds->poll(b.now);
+                design.poll(b.now);
+                if (round > 0 && n <= 0 && !pending && !wait)
+                    break;
+            }
+            if (feeds && feeds->hud_feed() && (feeds->hud_feed()->id_bits() & kMirrorIdBit))
+                hud_clean = false;
+            if (draws_bright(b.gpu, "hud"))
+                hud_clean = false;
+            if (watch_map && draws_bright(b.gpu, "map"))
+                map_clean = false;
+        }
+    };
+    const auto st = [&]() { return feeds->status("decode", "Stream lost"); };
+    const auto window_bright = [&]() { return draws_bright(b.gpu, "panel"); };
+    /* the HUD shows a picture, of the phone's */
+    const auto hud_phone = [&]() {
+        bool any = false, lit = false;
+        each_drawn(b.gpu, "hud", [&](const std::vector<uint8_t> &d) {
+            any = true;
+            lit = lit || bright(d);
+        });
+        return any && !lit && feeds->hud_feed() && feeds->status("d").hud_state == "showing";
+    };
+    /* what the HUD makes of the phone's picture, as its first (AtlasScaler) */
+    const auto hud_first = [](const std::vector<uint8_t> &f) {
+        AtlasScaler s;
+        std::vector<uint8_t> out;
+        s.configure(1088, 480, 452, 200, 2);
+        s.set_corner_radius(200 / 12);
+        s.set_black_background(true);
+        s.scale(f.data(), &out);
+        return out;
+    };
+
+    /* ---- the phone's on the cluster, in the window ---- */
+    pump(1000, &p1, nullptr);
+    cr::SceneOptions so;
+    so.target = "panel";
+    so.file = file;
+    so.sha256 = {crs::sha256_file(file)};
+    so.layers = true;
+    const uint32_t sc = design.scene(so);
+    pump(500, &p1, nullptr);
+    const cr::Host h = track_host();
+    design.host(sc, h);
+    pump(2500, &p1, nullptr);
+    const crs::Layer *win = video_on(b, "panel");
+    const uint32_t win_id = win ? win->id() : 0;
+    ok("sources: the phone's map on the cluster, in the Track-like window its 290,66 part; the status's source phone",
+       feeds->cluster_source() == Source::Phone && feeds->cluster_hosted_shown() && st().hosted &&
+           st().source == "phone" && st().state == "showing" && draws(b.gpu, "panel", track_part(p1)) &&
+           feeds->card_has_map() && st().reason == "Stream lost");
+
+    /* ---- the copy's frames while the cluster shows the phone's ---- */
+    pump(1500, &p1, &c1);
+    ok("the copy's frames while the cluster shows the phone's: put aside, the window still the phone's, no copy's id "
+       "on the cluster",
+       draws(b.gpu, "panel", track_part(p1)) && !window_bright() && !(feeds->cluster()->id_bits() & kMirrorIdBit) &&
+           feeds->report().find("source: phone; aside for a switch: mirror\n") != std::string::npos);
+    ok("the copy's pictures wanted by the cluster's feed, seen as the window is; the phone's seen",
+       feeds->wants_frames(Source::Mirror) && !feeds->unseen(Source::Mirror) && !feeds->unseen() &&
+           !feeds->unseen(Source::Phone));
+
+    /* ---- the copy on the cluster ---- */
+    ok("set_cluster_source(Mirror) while hosted: taken", feeds->set_cluster_source(Source::Mirror, b.now));
+    pump(300, &p1, &c1);   /* only repeats of either */
+    win = video_on(b, "panel");
+    ok("phone -> copy: the copy's picture put aside, whole in the window at once, on the same layer, though only "
+       "repeats came after it",
+       draws(b.gpu, "panel", track_whole(c1)) && win && win->id() == win_id && win->params.rect.w == 678 &&
+           win->params.rect.h == 288);
+    ok("the copy on the cluster: the status's source mirror, still showing, hosted, without the phone's stream's "
+       "reason; no turn card, no part; the report says so",
+       st().source == "mirror" && st().state == "showing" && st().hosted && st().reason.empty() &&
+           !feeds->card_has_map() && !feeds->part().set() &&
+           feeds->report().find("source: mirror; aside for a switch: phone\n") != std::string::npos &&
+           feeds->cluster_source() == Source::Mirror);
+    ok("the copy's ids carry kMirrorIdBit on the cluster's feed", (feeds->cluster()->id_bits() & kMirrorIdBit) != 0);
+    ok("the phone's pictures still wanted but unseen without the HUD (kUnseenFps, for its standby); the copy's seen",
+       feeds->wants_frames() && feeds->unseen() && feeds->unseen(Source::Phone) && !feeds->unseen(Source::Mirror));
+    pump(2000, &p2, &c5, true);
+    ok("both moving: the copy's frames in the window, the phone's aside", window_bright() && st().state == "showing");
+    pump(500, &p2, &c2);
+    unsigned long long w0 = frames_on(b, "panel");
+    pump(3000, &p3, &c2);   /* the phone's new picture, then its repeats; the copy's repeats */
+    unsigned long long sent = frames_on(b, "panel") - w0;
+    char name[240];
+    std::snprintf(name, sizeof name,
+                  "the phone's frames and repeats never reach the cluster while it shows the copy: only the copy's, "
+                  "10 a second (%llu in 3 s)",
+                  sent);
+    ok(name, sent >= 25 && sent <= 35 && draws(b.gpu, "panel", track_whole(c2)));
+
+    /* ---- the HUD while the copy is on the cluster ---- */
+    feeds->set_hud(true);
+    pump(2000, &p3, &c2);
+    ok("the HUD on while the copy is on the cluster: from the phone's picture put aside (scaled to 452x200), "
+       "though only its repeats came; never the copy",
+       hud_phone() && draws(b.gpu, "hud", hud_first(p3)) && hud_clean && window_bright());
+    uint64_t s0 = feeds->hud_feed()->scaled_frames();
+    pump(2000, &p4, &c2, true);
+    uint64_t scaled = feeds->hud_feed()->scaled_frames() - s0;
+    std::snprintf(name, sizeof name,
+                  "the HUD takes the phone's moving map itself, at most 10 a second (%llu in 2 s); seen, so the "
+                  "phone's pictures at their rate",
+                  (unsigned long long)scaled);
+    ok(name, scaled >= 15 && scaled <= 21 && !feeds->unseen() && !feeds->unseen(Source::Phone) && hud_clean &&
+                 window_bright());
+    pump(500, &p1, &c2);
+    w0 = frames_on(b, "panel");
+    const unsigned long long h0 = frames_on(b, "hud");
+    pump(3000, &p1, &c2);
+    sent = frames_on(b, "panel") - w0;
+    const unsigned long long hud_sent = frames_on(b, "hud") - h0;
+    std::snprintf(name, sizeof name,
+                  "a still map: the phone's repeats on the HUD only (%llu in 3 s), the window the copy's (%llu)",
+                  hud_sent, sent);
+    ok(name, hud_sent >= 40 && sent >= 25 && sent <= 35 && hud_phone() && hud_clean);
+
+    /* ---- the cluster off and on while the copy is its source ---- */
+    feeds->set_cluster(false);
+    pump(1500, &p1, &c2);
+    ok("the cluster off while it shows the copy: the HUD's map the phone's as it was, nothing of the copy anywhere",
+       !feeds->cluster() && feeds->cluster_source() == Source::Mirror && hud_phone() && hud_clean &&
+           !video_on(b, "panel") && feeds->wants_frames() && !feeds->wants_frames(Source::Mirror));
+    watch_map = true;
+    feeds->set_cluster(true);
+    pump(2500, &p1, &c2);
+    ok("the cluster on again, the copy its source: not hosted at first, so the phone's at once (the copy never on the "
+       "map's own slot), then the phone's part in the window",
+       feeds->cluster_source() == Source::Phone && map_clean && draws(b.gpu, "panel", track_part(p1)) &&
+           st().hosted && hud_phone() && hud_clean);
+    ok("and the copy's picture kept aside for its next turn",
+       feeds->report().find("source: phone; aside for a switch: mirror\n") != std::string::npos);
+    watch_map = false;
+    ok("set_cluster_source(Mirror) again, hosted: taken", feeds->set_cluster_source(Source::Mirror, b.now));
+    pump(300, &p1, &c2);
+    win = video_on(b, "panel");   /* the cluster's feed made again: its layer too */
+    const uint32_t win2_id = win ? win->id() : 0;
+    ok("the copy's picture in the window at once again", draws(b.gpu, "panel", track_whole(c2)) && hud_clean);
+
+    /* ---- the HUD off and on while the copy is on the cluster ---- */
+    feeds->set_hud(false);
+    pump(500, &p1, &c2);
+    feeds->set_hud(true);
+    pump(2000, &p1, &c2);
+    ok("the HUD off and on again while the copy is on the cluster: back with the phone's picture, never the copy",
+       hud_phone() && draws(b.gpu, "hud", hud_first(p1)) && hud_clean && window_bright());
+
+    /* ---- back to the phone's ---- */
+    pump(500, &p2, &c2);   /* the phone's new picture, aside, then its repeats */
+    ok("set_cluster_source(Phone): taken", feeds->set_cluster_source(Source::Phone, b.now));
+    bool back = false, copy_after = false;
+    for (int step = 0; step < 60; step++) {
+        pump(5, &p2, nullptr);   /* its repeats only */
+        if (draws(b.gpu, "panel", track_part(p2)))
+            back = true;
+        else if (back && window_bright())
+            copy_after = true;
+    }
+    win = video_on(b, "panel");
+    ok("copy -> phone: the phone's picture put aside first, its part in the window though only its repeats came "
+       "after it, on the same layer, the copy never again",
+       back && !copy_after && draws(b.gpu, "panel", track_part(p2)) && win && win->id() == win2_id &&
+           st().source == "phone" && feeds->card_has_map() && st().reason == "Stream lost");
+    ok("the HUD went on with the phone's as it was", hud_phone() && hud_clean);
+
+    /* ---- a HUD made just before the switch: it waits for the cluster's
+     * picture, and takes the phone's ---- */
+    feeds->set_hud(false);
+    pump(300, &p2, &c2);
+    feeds->set_hud(true);
+    ok("a HUD made just before the copy goes on the cluster: the switch taken",
+       feeds->set_cluster_source(Source::Mirror, b.now));
+    pump(2000, &p2, &c3);
+    ok("that HUD shows the phone's picture, never the cluster's copy; the window the copy's newest",
+       hud_phone() && draws(b.gpu, "hud", hud_first(p2)) && hud_clean && draws(b.gpu, "panel", track_whole(c3)));
+
+    /* ---- the host gone while the copy is on the cluster: kept for
+     * kHostGraceMs (a theme's rebuild), then the phone's ---- */
+    watch_map = true;
+    design.drop(sc);
+    pump(2000, &p2, &c3);
+    const auto videos = [&b]() {
+        int n = 0;
+        for (const crs::Layer *x : b.svc->compositor().layers())
+            n += std::string(x->kind()) == "video" && b.svc->slots().targets()[x->target()].name != "hud";
+        return n;
+    };
+    ok("the host gone while the copy is on the cluster: the copy still its source for a while, with no layer "
+       "anywhere and nothing of it on the map's own slot; to the gate still hosted, the status still showing",
+       feeds->cluster_source() == Source::Mirror && map_clean && videos() == 0 && feeds->cluster_hosted_shown() &&
+           st().state == "showing" && st().source == "mirror" && !st().hosted && hud_clean);
+    pump(MapFeeds::kHostGraceMs - 2000 + 500, &p2, &c3);
+    ok("the host still gone after kHostGraceMs: the phone's at once, on the map's own slot, never the copy there",
+       feeds->cluster_source() == Source::Phone && map_clean && st().target == "map" && !st().hosted &&
+           draws(b.gpu, "map", p2) && st().source == "phone" && !feeds->cluster_hosted_shown());
+    ok("set_cluster_source(Mirror) with the cluster's feed not hosted: refused, the phone's kept",
+       !feeds->set_cluster_source(Source::Mirror, b.now) && feeds->cluster_source() == Source::Phone);
+    pump(500, &p2, &c3);
+    ok("and nothing of the copy on the map's own slot", map_clean && draws(b.gpu, "map", p2));
+    ok("through all of it the HUD never had the copy: no id with kMirrorIdBit, no bright picture", hud_clean);
+    watch_map = false;
+
+    /* ---- nothing of the phone's yet, hosted_vpp_scale ---- */
+    feeds.reset();
+    pump(500, nullptr, nullptr);
+    FeedConfig vfc = fc;
+    vfc.vpp_scale = true;
+    feeds.reset(new MapFeeds(vfc, true, false, 10));
+    feeds->set_stream(true, false, Picture::Shown);
+    feeds->set_stream(Source::Mirror, true, false, Picture::Shown);
+    poffered.clear();
+    coffered.clear();
+    const uint32_t sc2 = design.scene(so);
+    pump(500, nullptr, nullptr);
+    design.host(sc2, h);
+    pump(2000, nullptr, nullptr);
+    cspare = c1;
+    feeds->offer(Source::Mirror, &cspare, 7, b.now);   /* one frame of the copy's, no repeat */
+    pump(500, nullptr, nullptr);
+    ok("hosted_vpp_scale, the phone's on the cluster: the window's part asked of its decoder",
+       feeds->part() == OutputPart{290, 66, 678, 288, 676, 288});
+    ok("the copy on the cluster with nothing of the phone's yet: taken",
+       feeds->set_cluster_source(Source::Mirror, b.now));
+    ok("the copy's frame given to the cluster's feed with kMirrorIdBit in its id, the only id it has had",
+       feeds->cluster()->id_bits() == (7 | kMirrorIdBit));
+    pump(500, nullptr, &c1);
+    ok("the copy on the cluster: no part asked of the phone's decoder, the copy whole in the window",
+       !feeds->part().set() && draws(b.gpu, "panel", track_whole(c1)) && st().state == "showing");
+    ok("back to the phone's with no picture of it: taken", feeds->set_cluster_source(Source::Phone, b.now));
+    w0 = frames_on(b, "panel");
+    bool lit = false;
+    for (int step = 0; step < 100; step++) {
+        feeds->repeat((uint64_t)b.now + 1, b.now);   /* the phone's repeats, with no picture of its own */
+        pump(5, nullptr, nullptr);
+        lit = lit || window_bright();
+    }
+    win = video_on(b, "panel");
+    ok("copy -> phone with no picture of the phone's: the window's layer hidden, its repeats kept from it, the copy "
+       "never shown again, the app told idle",
+       !lit && win && !win->params.visible && frames_on(b, "panel") - w0 <= 1 && st().state == "idle" &&
+           feeds->report().find("the cluster waits for its source's first frame") != std::string::npos &&
+           feeds->part().set());
+    pump(1500, &p3, nullptr);
+    ok("the phone's first frame: shown with it, its part in the window (scaled by the worker until the decoder makes "
+       "the part)",
+       draws(b.gpu, "panel", track_part(p3)) && st().state == "showing" &&
+           feeds->report().find("waits for its source") == std::string::npos);
+    design.drop(sc2);
+    pump(500, &p3, nullptr);
+
+    /* ---- a HUD with nothing of the phone's yet, waiting for the
+     * cluster's picture, as the copy goes on the cluster: it never takes
+     * the cluster's (feed_hud closed) ---- */
+    feeds.reset(new MapFeeds(fc, true, true, 10));
+    feeds->set_stream(true, false, Picture::Shown);
+    feeds->set_stream(Source::Mirror, true, false, Picture::Shown);
+    poffered.clear();
+    coffered.clear();
+    hud_clean = true;
+    const uint32_t sc3 = design.scene(so);
+    pump(500, nullptr, nullptr);
+    design.host(sc3, h);
+    pump(2000, nullptr, &c1);
+    ok("a HUD with nothing of the phone's yet: the copy on the cluster taken",
+       feeds->hud_feed() && feeds->hud_feed()->picture_elsewhere() && feeds->set_cluster_source(Source::Mirror, b.now));
+    pump(2000, nullptr, &c2);
+    ok("that HUD never takes the cluster's picture, the copy's, while it has nothing of the phone's",
+       hud_clean && draws(b.gpu, "panel", track_whole(c2)) && feeds->status("d").hud_state != "off");
+    pump(1500, &p3, &c2);
+    ok("its first picture the phone's first frame", hud_phone() && hud_clean && window_bright());
+    design.drop(sc3);
+    pump(500, &p3, nullptr);
+    feeds.reset();
+    const int removed = std::system(("rm -rf " + root).c_str());
+    (void)removed;
+}
+
+/* MapFeeds with both sources in a Track-like window, as cluster_sources
+ * has them: a scene's host, or a theme's host from layers (layers; the
+ * theme's background and frame dropped and made again as a rebuild does,
+ * rebuild()). The phone's frames every 65 ms (a repeat when the same; its
+ * VPP-made part while the cluster asks for one, with vpp), or its repeats
+ * only (phone_repeats); the copy's every 100 ms. Watched every step: the
+ * HUD never given the copy (no id with kMirrorIdBit, nothing bright), nor
+ * the map's own slot (map_lit). */
+struct Two {
+    std::string root;
+    Rig b{false, 6000, false, true, true};
+    std::unique_ptr<MapFeeds> feeds;
+    std::unique_ptr<cr::Client> design;
+    uint32_t sc = 0, bg = 0, frame = 0;
+    cr::LayerOptions bg_lo, frame_lo;
+    const cr::EffectOptions fx{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0};
+    bool layers;
+    std::vector<uint8_t> pspare, cspare, poffered, coffered;
+    bool hud_lit = false, hud_bit = false, map_lit = false;
+
+    Two(bool vpp, bool hud, bool with_layers) : layers(with_layers)
+    {
+        char tmpl[] = "/tmp/woc-two-XXXXXX";
+        root = mkdtemp(tmpl) ? tmpl : "/nonexistent";
+        std::ofstream(root + "/design.scene") << "scene 0x010004f8\nnode plate -\npass main\n";
+        chmod((root + "/design.scene").c_str(), 0644);
+        b.feed.reset();
+        b.sc.targets[1].scene_files = true;
+        b.sc.scene_files.root = root;
+        b.sc.scene_files.owner = getuid();
+        b.start();
+        FeedConfig fc;
+        fc.socket = b.path;
+        fc.video.level_bits = 0;
+        fc.vpp_scale = vpp;
+        feeds.reset(new MapFeeds(fc, true, hud, 10));
+        feeds->set_stream(true, false, Picture::Shown);
+        feeds->set_stream(Source::Mirror, true, false, Picture::Shown);
+        design.reset(new cr::Client(layers ? "theme" : "design", b.path));
+        pump(500, nullptr, nullptr);
+        cr::Host h = track_host();
+        if (layers) {
+            bg_lo.target = frame_lo.target = "panel";
+            frame_lo.x = 696; frame_lo.y = 176; frame_lo.w = 698; frame_lo.h = 308;
+            theme_layers(true);
+            pump(500, nullptr, nullptr);
+            h.into = "panel";
+            design->host(h);
+        } else {
+            cr::SceneOptions so;
+            so.target = "panel";
+            so.file = root + "/design.scene";
+            so.sha256 = {crs::sha256_file(so.file)};
+            so.layers = true;
+            sc = design->scene(so);
+            pump(500, nullptr, nullptr);
+            design->host(sc, h);
+        }
+    }
+    ~Two()
+    {
+        feeds.reset();
+        design.reset();
+        const int removed = std::system(("rm -rf " + root).c_str());
+        (void)removed;
+    }
+    /* the theme's background and frame over the window, made or dropped */
+    void theme_layers(bool on)
+    {
+        if (on) {
+            bg = design->effect(bg_lo, fx);
+            frame = design->effect(frame_lo, fx);
+        } else {
+            design->drop(bg);
+            design->drop(frame);
+            bg = frame = 0;
+        }
+    }
+    void pump(int64_t ms, const std::vector<uint8_t> *phone, const std::vector<uint8_t> *copy,
+              bool phone_repeats = false)
+    {
+        for (int64_t t = 0; t < ms; t += 5) {
+            b.now += 5;
+            if (feeds && t % 65 == 0) {
+                if (phone_repeats) {
+                    feeds->repeat((uint64_t)b.now, b.now);
+                } else if (phone && feeds->part().set()) {
+                    const OutputPart pt = feeds->part();
+                    pspare = scaled_part(*phone, pt.dw, pt.dh, pt.x, pt.y, pt.w, pt.h);
+                    feeds->offer_part(&pspare, (uint64_t)b.now, pt, b.now);
+                    poffered.clear();
+                } else if (phone) {
+                    pspare.assign(phone->begin(), phone->end());
+                    if (pspare == poffered) {
+                        feeds->repeat((uint64_t)b.now, b.now);
+                    } else {
+                        poffered = pspare;
+                        feeds->offer(&pspare, (uint64_t)b.now, b.now);
+                    }
+                }
+            }
+            if (feeds && copy && t % 100 == 0) {
+                cspare.assign(copy->begin(), copy->end());
+                if (cspare == coffered) {
+                    feeds->repeat(Source::Mirror, (uint64_t)b.now, b.now);
+                } else {
+                    coffered = cspare;
+                    feeds->offer(Source::Mirror, &cspare, (uint64_t)b.now, b.now);
+                }
+            }
+            for (int round = 0, waits = 0; round < 400; round++) {
+                std::vector<pollfd> fds;
+                const size_t first = b.svc->poll_fds(&fds);
+                const int n = ::poll(fds.data(), fds.size(), 0);
+                b.port.tick(b.now);
+                b.svc->after_poll(fds, first, b.now);
+                const bool pending = (feeds && feeds->cluster() && feeds->cluster()->wants_write()) ||
+                                     (feeds && feeds->hud_feed() && feeds->hud_feed()->wants_write()) ||
+                                     design->wants_write();
+                const bool wait = feeds && scaling(*feeds, b.now) && waits < 2000;
+                if (wait) {
+                    usleep(1000);
+                    waits++;
+                    round--;
+                }
+                if (feeds)
+                    feeds->poll(b.now);
+                design->poll(b.now);
+                if (round > 0 && n <= 0 && !pending && !wait)
+                    break;
+            }
+            if (feeds && feeds->hud_feed() && (feeds->hud_feed()->id_bits() & kMirrorIdBit))
+                hud_bit = true;
+            hud_lit = hud_lit || draws_bright(b.gpu, "hud");
+            map_lit = map_lit || draws_bright(b.gpu, "map");
+        }
+    }
+    FeedStatus st() { return feeds->status("decode"); }
+    bool waits() { return feeds->report().find("the cluster waits for its source's first frame") != std::string::npos; }
+    bool aside_phone()
+    {
+        const std::string r = feeds->report();
+        return r.find("aside for a switch: phone") != std::string::npos;
+    }
+    /* the HUD shows a picture, none of it bright */
+    bool hud_phone()
+    {
+        bool any = false, lit = false;
+        each_drawn(b.gpu, "hud", [&](const std::vector<uint8_t> &d) {
+            any = true;
+            lit = lit || bright(d);
+        });
+        return any && !lit;
+    }
+};
+
+/* Back to the phone's with nothing of it aside (need_whole_: its stream
+ * live, no frame of it yet, or none put aside): the cluster's feed keeps
+ * nothing of the copy's, so a HUD waiting for the cluster's picture, or
+ * one turned on then, never gets it, under the phone's id or any other,
+ * while only the phone's repeats come; the phone's first frame then on
+ * both. */
+static void copy_back_no_standby()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), c1 = copy_atlas(1), c2 = copy_atlas(2);
+    for (int hud_after = 0; hud_after < 2; hud_after++) {
+        Two t(false, !hud_after, false);
+        const std::string v = hud_after ? " (the HUD on after the switch back)" : " (the HUD waiting at the switch)";
+        t.pump(2000, nullptr, &c1);
+        ok(("no standby" + v + ": the copy on the cluster taken").c_str(),
+           t.feeds->set_cluster_source(Source::Mirror, t.b.now));
+        t.pump(2000, nullptr, &c2);
+        ok(("no standby" + v + ": back to the phone's taken, the cluster waiting for its first frame").c_str(),
+           t.feeds->set_cluster_source(Source::Phone, t.b.now) && t.waits());
+        if (hud_after)
+            t.feeds->set_hud(true);
+        t.pump(2000, nullptr, nullptr, true);
+        ok(("no standby" + v + ": the HUD never given the copy's picture while the phone's repeats come").c_str(),
+           !t.hud_lit && !t.hud_bit && !draws_bright(t.b.gpu, "panel") && t.waits());
+        t.pump(2000, &p1, nullptr);
+        ok(("no standby" + v + ": the phone's first frame on the HUD and in the window, never the copy").c_str(),
+           !t.hud_lit && !t.hud_bit && t.hud_phone() && draws(t.b.gpu, "panel", track_part(p1)) && !t.waits());
+    }
+}
+
+/* Copy -> phone with nothing of the phone's (need_whole_), then the copy
+ * again: the phone's standby is not the copy's picture the cluster still
+ * had; back to the phone's with its repeats only: the window hidden, never
+ * the copy as the phone's; a HUD made meanwhile never the copy either. */
+static void copy_standby_clean()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), c1 = copy_atlas(1), c2 = copy_atlas(2);
+    Two t(false, false, false);
+    t.feeds->set_stream(false, false, Picture::None);   /* the phone's stream not live: no picture */
+    t.pump(1000, nullptr, &c1);
+    ok("standby: the copy on the cluster", t.feeds->set_cluster_source(Source::Mirror, t.b.now));
+    t.pump(1500, nullptr, &c2);
+    ok("standby: back to the phone's with none of it", t.feeds->set_cluster_source(Source::Phone, t.b.now) && t.waits());
+    t.pump(500, nullptr, nullptr);
+    ok("standby: the copy again: taken", t.feeds->set_cluster_source(Source::Mirror, t.b.now));
+    ok("standby: the copy's picture never put aside as the phone's", !t.aside_phone());
+    t.pump(1500, nullptr, &c2);
+    t.feeds->set_hud(true);
+    t.feeds->set_stream(true, false, Picture::Shown);   /* live, a still map: its repeats only */
+    t.pump(1000, nullptr, &c2, true);
+    ok("standby: a HUD made then never gets the copy", !t.hud_lit && !t.hud_bit);
+    ok("standby: back to the phone's again: taken, waiting for its first frame",
+       t.feeds->set_cluster_source(Source::Phone, t.b.now) && t.waits());
+    bool lit = false;
+    for (int i = 0; i < 100; i++) {
+        t.pump(5, nullptr, nullptr, true);
+        lit = lit || draws_bright(t.b.gpu, "panel");
+    }
+    ok("standby: the window, the phone's now, never shows the copy; the HUD neither", !lit && !t.hud_lit && !t.hud_bit);
+    t.pump(1500, &p1, nullptr);
+    ok("standby: the phone's first frame in the window", draws(t.b.gpu, "panel", track_part(p1)) && !t.waits());
+}
+
+/* hosted_vpp_scale, the HUD off: the window's part of the phone's map made
+ * by its decoder; the copy on for a while with no frame of the phone's (a
+ * still map): that part put aside, and given back at the switch back, so
+ * the phone's map is in the window at once though only its repeats come;
+ * a HUD turned on during the copy never takes the part as a whole frame. */
+static void vpp_standby()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), p2 = phone_atlas(2), c1 = copy_atlas(1);
+    Two t(true, false, false);
+    t.pump(2000, &p1, nullptr);
+    ok("vpp standby: the window's part asked of the phone's decoder, its part in the window",
+       t.feeds->part() == OutputPart{290, 66, 678, 288, 676, 288} && draws(t.b.gpu, "panel", track_part(p1)));
+    t.pump(1000, &p1, &c1);
+    ok("vpp standby: the copy on the cluster", t.feeds->set_cluster_source(Source::Mirror, t.b.now));
+    ok("vpp standby: the phone's VPP-made part put aside", t.aside_phone());
+    t.pump(3000, nullptr, &c1);   /* nothing of the phone's: a still map */
+    ok("vpp standby: the copy in the window, no part asked meanwhile",
+       draws(t.b.gpu, "panel", track_whole(c1)) && !t.feeds->part().set());
+    ok("vpp standby: back to the phone's", t.feeds->set_cluster_source(Source::Phone, t.b.now));
+    bool back = false, lit_after = false;
+    for (int i = 0; i < 60; i++) {
+        t.pump(5, nullptr, nullptr, true);   /* its repeats only */
+        if (draws(t.b.gpu, "panel", track_part(p1)))
+            back = true;
+        else if (back && draws_bright(t.b.gpu, "panel"))
+            lit_after = true;
+    }
+    const crs::Layer *win = video_on(t.b, "panel");
+    ok("vpp standby: the phone's part in the window at once, though only its repeats came; the copy never again",
+       back && !lit_after && win && win->params.visible && !t.waits() && t.st().state == "showing" &&
+           t.feeds->part() == OutputPart{290, 66, 678, 288, 676, 288});
+    t.pump(1000, &p2, nullptr);
+    ok("vpp standby: the phone's next part after it", draws(t.b.gpu, "panel", track_part(p2)));
+    /* the HUD on while the copy is on, the phone's standby a part */
+    t.pump(500, &p2, &c1);
+    ok("vpp standby: the copy on again", t.feeds->set_cluster_source(Source::Mirror, t.b.now) && t.aside_phone());
+    t.feeds->set_hud(true);
+    t.pump(1500, nullptr, &c1);
+    ok("vpp standby: a HUD turned on meanwhile does not take the part as a whole frame (nothing, never the copy)",
+       !t.hud_lit && !t.hud_bit && !t.hud_phone());
+    t.pump(1500, &p2, &c1);
+    ok("vpp standby: its first picture the phone's next whole frame", t.hud_phone() && !t.hud_lit && !t.hud_bit);
+}
+
+/* A theme hosting the window from its layers (Cat Clusters) rebuilds: its
+ * layers dropped and made again, the host gone for a moment. The copy on
+ * the cluster stays its source with no layer meanwhile, the status still
+ * showing (so the theme keeps its window open) and the gate told it is
+ * still hosted; back in the window when the layers are; gone for longer
+ * than kHostGraceMs, the phone's map at once, on its own slot, never the
+ * copy there. */
+static void copy_host_rebuild()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), c1 = copy_atlas(1), c2 = copy_atlas(2);
+    Two t(false, false, true);
+    t.pump(2000, &p1, &c1);
+    ok("rebuild: a theme's layers host the window, the phone's part in it",
+       t.st().hosted && t.st().target == "panel" && draws(t.b.gpu, "panel", track_part(p1)));
+    ok("rebuild: the copy on the cluster", t.feeds->set_cluster_source(Source::Mirror, t.b.now));
+    t.pump(1000, &p1, &c1);
+    ok("rebuild: the copy whole in the window", draws(t.b.gpu, "panel", track_whole(c1)) && t.st().state == "showing");
+    t.theme_layers(false);
+    bool kept = true;
+    for (int i = 0; i < 60; i++) {   /* 300 ms */
+        t.pump(5, &p1, &c2);
+        kept = kept && t.feeds->cluster_source() == Source::Mirror && t.feeds->cluster_hosted_shown() &&
+               t.st().state == "showing" && t.st().source == "mirror";
+    }
+    ok("rebuild: the theme's layers gone, the host with them: the copy still the source, hosted to the gate, the "
+       "status showing (not hosted), nothing on the map's own slot",
+       kept && !t.st().hosted && !t.map_lit && !video_on(t.b, "map"));
+    t.theme_layers(true);
+    t.pump(1000, &p1, &c2);
+    ok("rebuild: the layers made again: the copy in the window again, its newest, the source never changed",
+       t.feeds->cluster_source() == Source::Mirror && t.st().hosted && draws(t.b.gpu, "panel", track_whole(c2)) &&
+           t.st().state == "showing" && !t.map_lit);
+    t.theme_layers(false);
+    t.pump(MapFeeds::kHostGraceMs - 500, &p1, &c2);
+    ok("rebuild: gone again, still kept just before kHostGraceMs",
+       t.feeds->cluster_source() == Source::Mirror && t.feeds->cluster_hosted_shown() && !t.map_lit);
+    t.pump(1000, &p1, &c2);
+    ok("rebuild: gone for longer: the phone's map at once, on its own slot; never the copy there",
+       t.feeds->cluster_source() == Source::Phone && !t.feeds->cluster_hosted_shown() && t.st().target == "map" &&
+           t.st().source == "phone" && draws(t.b.gpu, "map", p1) && !t.map_lit);
+    ok("rebuild: the HUD never had the copy", !t.hud_lit && !t.hud_bit);
+}
+
 /* The image layer of the turn card, if the renderer has one. */
 static const crs::Layer *card_layer(Rig *r)
 {
@@ -1829,6 +2773,12 @@ int main()
     renderer_hud_resized();
     unseen_map();
     turn_card();
+    whole_in_host();
+    cluster_sources();
+    copy_back_no_standby();
+    copy_standby_clean();
+    vpp_standby();
+    copy_host_rebuild();
     Rig r;
     r.pump(100);
     const crs::Layer *l = r.map_layer();

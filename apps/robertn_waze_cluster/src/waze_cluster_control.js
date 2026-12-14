@@ -5,6 +5,9 @@
 // simpler page; _carplay() sorts CarPlay's state for them. 2026-12-14, DrStranger: the HUD
 // map's size to 100 %, held to the widest the render's HUD shows (hudMaxPct), said there;
 // the render's size and place as asked in renderShows(), moveHud() and canCentreHud(); canMoveHud().
+// 2026-12-14, DrStranger: the copy of the centre screen (the render's mirror): its choice
+// (mirrorMode, setMirror), the More page's mirror*() rows (mirrorDetailRows: the render's words
+// in rows) and summary()'s lines for it while the phone's map shows; sent to the render only.
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
  * sockets. No OAP runtime: the app opens both while one of its pages is
@@ -19,6 +22,9 @@
  *     app  -> tool  {"cmd":"guide","hide":0|1}  BMW's turn box hidden while the map shows, or not
  *                   {"cmd":"cluster"|"hud","on":"0"|"1"}, {"cmd":"hud","hud_width_pct"|"hud_x","hud_y"|"hud_keep_shown"}
  *                    the map's settings (patchd saves them)
+ *                   {"cmd":"mirror","mode":"off"|"carplay"} | {"cmd":"mirror","test":"15"|"0"} |
+ *                    {"cmd":"mirror","crop":"dock_left"|"dock_right"|"full"} | {"cmd":"mirror","fps":"5"|"10"|"15"}
+ *                    the copy of the centre screen (the render saves them; a test is never saved)
  *     tool -> app   {"ev":"status","state":"idle"|"starting"|"showing"|"frozen"|"error"|"unsupported",
  *                    "target","page","reason","hide_bmw_guidance","guide_disabled","cluster","hud",
  *                    "hud_state","hud_width_pct","hud_x","hud_y","hud_keep_shown"; a newer one also
@@ -32,6 +38,12 @@
  *                   (turn_card_blocked "off"|"assisted_driving_view": only while the
  *                    turn card is on, its map shows on the cluster, the navigation guides and the cluster's
  *                    Central display area setting keeps its manoeuvres away)
+ *                   (the copy of the centre screen, only from a render that has it: "source" "phone"|"mirror"
+ *                    (what the cluster's feed shows), "mirror" "off"|"carplay"|"test", "mirror_state"
+ *                    "off"|"waiting"|"starting"|"showing"|"retrying"|"failed", "mirror_why" (its reason, a
+ *                    code or ''), "mirror_screen", "mirror_crop", "mirror_fps", "mirror_rate" (pictures a
+ *                    second), "mirror_test_min" (minutes the test has left), "mirror_retry_s", "mirror_detail"
+ *                    (the render's own words); none of them from a render without it)
  *                   {"ev":"log"}, {"ev":"slots"}   ignored here
  *
  *   Patch daemon socket (PATCH_PATH; root helper, group tm_oap_app)
@@ -140,6 +152,37 @@ const RENDERER_DOWN = 'cluster renderer not reachable';
 const RENDERER_WAIT = 'waiting for the cluster renderer';
 /* For this long after the head unit starts, a render not yet reachable is still starting. */
 const BOOT_WAIT_S = 180;
+/* The copy of the centre screen (the render's mirror): the cluster's choices in their order on the main page
+ * (the phone's map; the copy while CarPlay is on the centre screen), the crops and frame rates the More page's
+ * buttons step through, the test's minutes (the copy whatever the centre screen shows, never saved), and how long
+ * a choice shows before the render's status has it. */
+const MIRROR_MODES = ['off', 'carplay'];
+const MIRROR_CROPS = ['dock_left', 'dock_right', 'full'];
+const MIRROR_FPS = [5, 10, 15];
+const MIRROR_TEST_MIN = 15;
+const MIRROR_ASKED_MS = 3000;
+/* The For checks line's rows for the render's words about the copy (mirror_detail, up to 200 characters, the
+ * screen grabber's last failure at their end): one row of the HMI shows about 70 characters and does not scroll. */
+const MIRROR_DETAIL_ROWS = 3;
+const MIRROR_DETAIL_CHARS = 70;
+
+/* text in rows of at most width characters, broken between words (a word longer than a row inside it), n rows,
+ * '' for those not needed; the last holds the rest. */
+function wrapRows(text, width, n) {
+    const rows = [];
+    let rest = text.replace(/\s+/g, ' ').replace(/^ | $/g, '');
+    while (rows.length < n - 1 && rest.length > width) {
+        const space = rest.lastIndexOf(' ', width);
+        const cut = space > 0 ? space : width;
+        rows.push(rest.slice(0, cut));
+        rest = rest.slice(cut).replace(/^ /, '');
+    }
+    rows.push(rest);
+    while (rows.length < n) {
+        rows.push('');
+    }
+    return rows;
+}
 
 /* One newline-delimited-JSON stream socket, reconnecting while open.
  * link: 'down' | 'up' | 'absent' (ENOENT) | 'refused' (ECONNREFUSED) | 'failed'.
@@ -456,6 +499,8 @@ class WazeClusterControl extends EventEmitter {
         this._storedWaits = [];     /* showStored's, until the render shows them */
         this._isOpen = false;
         this.writes = 0;            /* map settings written to patchd */
+        this._askedMirror = null;   /* the copy's choice just sent to the render, until its status has it */
+        this._askedMirrorTimer = null;
 
         this.render = new LineSocket({
             path: o.renderPath || RENDER_PATH,
@@ -475,6 +520,7 @@ class WazeClusterControl extends EventEmitter {
             this.renderStatus = null;
             this._askedShownOn = null;
             this._clearAskedHud();
+            this._clearAskedMirror();
             this.emit('change');
         };
         this.render.on('connect', reset);
@@ -595,6 +641,7 @@ class WazeClusterControl extends EventEmitter {
         this._isOpen = false;
         this._storedShown(null, true);
         this._clearAskedHud();
+        this._clearAskedMirror();
         this.render.close();
         this.patch.close();
         this.renderStatus = null;
@@ -1008,13 +1055,19 @@ class WazeClusterControl extends EventEmitter {
         return t('Cluster map: {0}', this._summary());
     }
 
-    /* The first that holds: a change waiting for a restart; CarPlay's patch
-     * not there or under way (while Android Auto's is not in effect); Show
-     * on Off; the render not reachable; the map hosted, shown, starting,
+    /* The first that holds: a change waiting for a restart; the copy of the
+     * centre screen on the cluster (it needs no patch); CarPlay's patch not
+     * there or under way (while Android Auto's is not in effect); Show on
+     * Off; the render not reachable; the phone's map shown while the copy is
+     * chosen, and why the copy is not; the map hosted, shown, starting,
      * frozen or wrong; else waiting for the phone's map. */
     _summary() {
         if (this.restartNeeded()) {
             return t('Restart iDrive to finish');
+        }
+        if (this._mirrorOnCluster()) {
+            return this.mirrorTesting() ? t('Copy of the centre screen (test, {0} min left)', this._mirrorTestMin())
+                : t('Copy of the centre screen');
         }
         const cp = this._carplay().kind, viaAa = this._inEffect.androidAuto;
         if (!viaAa && cp === 'unsupported') {
@@ -1060,6 +1113,12 @@ class WazeClusterControl extends EventEmitter {
          * stays Something is wrong (README: If the map doesn't show). */
         if (on === 'hud' && rs.state === 'off' && !rs.reason && rs.hud_state === 'error' && early) {
             return t('Waiting for iDrive to start');
+        }
+        /* only while the phone's map shows (in a theme's window or not): a frozen, lost or failed phone
+         * map, and a theme's window that hides it, keep their own lines below */
+        const phone = on !== 'hud' && rs.state === 'showing' ? this._mirrorPhoneText() : '';
+        if (phone) {
+            return phone;
         }
         if (on !== 'hud' && this.hostedMap() && (rs.state === 'showing' || rs.reason === HOST_HIDDEN)) {
             return t('Working inside the Cat Clusters theme');
@@ -1186,6 +1245,218 @@ class WazeClusterControl extends EventEmitter {
             this._turnCardExample = null;
             this.render.send({ cmd: 'maneuver', kind: 'none' });
         }, TURN_CARD_EXAMPLE_MS);
+    }
+
+    /* ---- the copy of the centre screen (the render's mirror) ---- */
+    /* Whether the render has the copy: true while its status has the mirror
+     * field, false for one without it (a render before the copy, or one with
+     * it left out), null while the render has not said. Every row of the copy
+     * follows it: none with a render without it. */
+    mirrorSupported() {
+        const rs = this.renderStatus;
+        return this.render.link === 'up' && rs ? typeof rs.mirror === 'string' : null;
+    }
+
+    /* The cluster's choice: 'off' (the phone's map) or 'carplay' (the copy
+     * while CarPlay is on the centre screen), as just asked until the
+     * render's status has it, else as the render says; null while it has not
+     * said, and while a test runs (the render does not say the choice then). */
+    mirrorMode() {
+        if (!this.mirrorSupported()) {
+            return null;
+        }
+        if (this._askedMirror) {
+            return this._askedMirror;
+        }
+        const m = this.renderStatus.mirror;
+        return MIRROR_MODES.indexOf(m) >= 0 ? m : null;
+    }
+
+    /* True while the render runs the test: the copy whatever the centre screen shows. */
+    mirrorTesting() {
+        return !!this.mirrorSupported() && this.renderStatus.mirror === 'test';
+    }
+
+    /* The test's minutes left, at least 1 while it runs. */
+    _mirrorTestMin() {
+        const v = this.renderStatus && this.renderStatus.mirror_test_min;
+        return Math.max(1, typeof v === 'number' && isFinite(v) ? Math.ceil(v) : 0);
+    }
+
+    /* The choice is made while the map shows on the cluster, not during a test (it has its own Stop). */
+    canChooseMirror() {
+        return !!this.mirrorSupported() && !this.mirrorTesting() && this.clusterOn() === true;
+    }
+
+    /* The copy or the phone's map on the cluster: one command to the render, which saves it. The choice
+     * it has goes again while the copy has failed: that is what takes the render out of it (after too
+     * many failures, or the render's restart during the copy). */
+    setMirror(mode) {
+        if (MIRROR_MODES.indexOf(mode) < 0 || !this.canChooseMirror() ||
+                (mode === this.mirrorMode() && this.renderStatus.mirror_state !== 'failed')) {
+            return;
+        }
+        this._askedMirror = mode;
+        clearTimeout(this._askedMirrorTimer);
+        this._askedMirrorTimer = setTimeout(() => {
+            this._askedMirrorTimer = null;
+            this._askedMirror = null;
+            this.emit('change');
+        }, MIRROR_ASKED_MS);
+        this.render.send({ cmd: 'mirror', mode });
+        this.emit('change');
+    }
+
+    _clearAskedMirror() {
+        clearTimeout(this._askedMirrorTimer);
+        this._askedMirrorTimer = null;
+        this._askedMirror = null;
+    }
+
+    /* The crop, the frame rate and the test change while the render has the copy. */
+    canSetMirror() {
+        return !!this.mirrorSupported();
+    }
+
+    /* True while the copy is what the cluster's feed shows. */
+    _mirrorOnCluster() {
+        return !!this.mirrorSupported() && this.renderStatus.source === 'mirror' && this.clusterOn() !== false;
+    }
+
+    /* Why the copy is not on the cluster, in words; null for a code the app does not know. */
+    _mirrorReason(why) {
+        const reasons = {
+            no_grabber: t('no screen grabber'),
+            no_access: t('no access to the screen'),
+            no_wayland: t('the screen is not ready yet'),
+            exited: t('the screen grabber stopped'),
+            no_frames: t('no frames from the screen grabber'),
+            decoder: t('decoder error'),
+            blank: t('the screen is black'),
+            crash: t('map service restarted — choose the copy again'),
+            too_many: t('too many failures'),
+            resources: t('not enough resources')
+        };
+        return Object.prototype.hasOwnProperty.call(reasons, why) ? reasons[why] : null;
+    }
+
+    /* The main page's line while the copy is chosen (or tested) and the
+     * phone's map shows instead: why, in a few words; '' when the copy is
+     * off, or nothing about it is worth saying there. */
+    _mirrorPhoneText() {
+        if (!this.mirrorSupported()) {
+            return '';
+        }
+        const rs = this.renderStatus;
+        if ((rs.mirror !== 'carplay' && rs.mirror !== 'test') || rs.source === 'mirror') {
+            return '';
+        }
+        switch (rs.mirror_state) {
+        case 'waiting':
+            return rs.mirror_why === 'other' ? t("Phone's map — CarPlay is not on the screen")
+                : rs.mirror_why === 'unknown' ? t("Phone's map — can't tell what is on the screen")
+                    : rs.mirror_why === 'not_hosted' ? t("Phone's map — the copy shows only in Cat Clusters")
+                        : this._mirrorReason(rs.mirror_why) ? t("Phone's map — the copy is not working, see More") : '';
+        case 'starting':
+        case 'showing':
+            return t("Phone's map — the copy is starting…");
+        case 'retrying':
+        case 'failed':
+            return t("Phone's map — the copy is not working, see More");
+        default:
+            return '';
+        }
+    }
+
+    /* The More page's line: what the copy is doing, and why not. */
+    mirrorText() {
+        return t('Screen copy: {0}', this._mirrorState());
+    }
+
+    _mirrorState() {
+        if (!this.mirrorSupported()) {
+            return '—';
+        }
+        const rs = this.renderStatus;
+        const why = this._mirrorReason(rs.mirror_why) || rs.mirror_why || '—';
+        const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+        switch (rs.mirror_state) {
+        case 'off':
+            return t('Off');
+        case 'waiting':
+            return rs.mirror_why === 'unknown' ? t("Can't tell what is on the screen")
+                : rs.mirror_why === 'not_hosted' ? t('Only in the Cat Clusters map window')
+                    : rs.mirror_why === 'cluster_off' ? t('Cluster map turned off')
+                        : this._mirrorReason(rs.mirror_why) ? t('Stopped: {0}', why) : t('Waiting for CarPlay on the screen');
+        case 'starting':
+            return t('Starting…');
+        case 'showing': {
+            const rate = num(rs.mirror_rate) !== null ? rs.mirror_rate : num(rs.mirror_fps);
+            return t('Running, {0} fps', rate === null ? '—' : Math.round(rate));
+        }
+        case 'retrying': {
+            const s = num(rs.mirror_retry_s);
+            return s > 0 ? t('Stopped: {0} — retry in {1} s', why, Math.ceil(s)) : t('Stopped: {0}', why);
+        }
+        case 'failed':
+            return t('Not working: {0}', why);
+        default:
+            return rs.mirror_state || '—';
+        }
+    }
+
+    /* The crop: CarPlay's dock on the left or the right cut off, the whole screen, or one of the render's own. */
+    mirrorCropText() {
+        const c = this.mirrorSupported() ? this.renderStatus.mirror_crop : null;
+        const names = { dock_left: t('CarPlay, panel on the left'), dock_right: t('CarPlay, panel on the right'), full: t('Whole screen') };
+        const text = Object.prototype.hasOwnProperty.call(names, c) ? names[c]
+            : /^\d+,\d+,\d+,\d+$/.test(c || '') ? t('Custom') : '—';
+        return t('Crop: {0}', text);
+    }
+
+    /* The next crop of the three; one of the render's own goes to the first. */
+    nextMirrorCrop() {
+        if (this.canSetMirror()) {
+            const i = MIRROR_CROPS.indexOf(this.renderStatus.mirror_crop);
+            this.render.send({ cmd: 'mirror', crop: MIRROR_CROPS[i < 0 ? 0 : (i + 1) % MIRROR_CROPS.length] });
+        }
+    }
+
+    mirrorFpsText() {
+        const v = this.mirrorSupported() ? this.renderStatus.mirror_fps : null;
+        return t('Frame rate: {0}', typeof v === 'number' && isFinite(v) ? t('{0} fps', v) : '—');
+    }
+
+    /* The next frame rate up, from the highest back to the lowest. */
+    nextMirrorFps() {
+        if (this.canSetMirror()) {
+            const v = this.renderStatus.mirror_fps;
+            const next = MIRROR_FPS.find((f) => typeof v === 'number' && f > v) || MIRROR_FPS[0];
+            this.render.send({ cmd: 'mirror', fps: String(next) });
+        }
+    }
+
+    /* The test: the copy for MIRROR_TEST_MIN minutes whatever the centre screen shows; again, it stops. */
+    testMirror() {
+        if (this.canSetMirror()) {
+            this.render.send({ cmd: 'mirror', test: this.mirrorTesting() ? '0' : String(MIRROR_TEST_MIN) });
+        }
+    }
+
+    mirrorTestText() {
+        return this.mirrorTesting() ? t('Stop the test ({0} min left)', this._mirrorTestMin()) : t('Test without CarPlay ({0} min)', MIRROR_TEST_MIN);
+    }
+
+    /* The For checks line: the render's own words about the copy (English, for a photo). */
+    mirrorDetailText() {
+        const d = this.mirrorSupported() ? this.renderStatus.mirror_detail : null;
+        return t('Copy: {0}', typeof d === 'string' && d ? d : '—');
+    }
+
+    /* mirrorDetailText() in MIRROR_DETAIL_ROWS rows of at most MIRROR_DETAIL_CHARS characters (the last holds the
+     * rest), '' for those not needed: the whole of it in a photo. */
+    mirrorDetailRows() {
+        return wrapRows(this.mirrorDetailText(), MIRROR_DETAIL_CHARS, MIRROR_DETAIL_ROWS);
     }
 
     /* ---- BMW's turn box ---- */
@@ -1574,6 +1845,10 @@ class WazeClusterControl extends EventEmitter {
             if (this._askedHud != null && (msg.hud_width_pct === this._askedHud || msg.hud_width_asked === this._askedHud)) {
                 this._clearAskedHud();
             }
+            /* the copy's choice: shown as asked until the render has it, or says it has no copy */
+            if (this._askedMirror && (msg.mirror === this._askedMirror || typeof msg.mirror !== 'string')) {
+                this._clearAskedMirror();
+            }
             /* placed there, or taken as asked by a HUD that holds it nearer the centre */
             const a = this._askedPos;
             if (a && ((msg.hud_x === a[0] && msg.hud_y === a[1]) || (msg.hud_x_asked === a[0] && msg.hud_y_asked === a[1]))) {
@@ -1636,5 +1911,6 @@ class WazeClusterControl extends EventEmitter {
 module.exports = {
     WazeClusterControl, LineSocket,
     RENDER_PATH, PATCH_PATH, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
-    SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, BOOT_WAIT_S, renderCommands
+    SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, BOOT_WAIT_S, renderCommands,
+    MIRROR_MODES, MIRROR_CROPS, MIRROR_FPS, MIRROR_TEST_MIN, MIRROR_DETAIL_ROWS, MIRROR_DETAIL_CHARS
 };

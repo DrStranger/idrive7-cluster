@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 mlurker@gmail.com
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: scale_source_crop, source_crop_text and
+// aspect_off_pct, for the copy of the centre screen (mirror_setting.h).
 /* The part of a decoded picture that becomes the map: `src_crop` in the
  * conf, "SWxSH:X,Y,W,H". It applies only to a picture of exactly SW x SH, so
  * one setting can serve a phone that draws its UI in part of its picture
@@ -49,6 +51,63 @@ inline const char *parse_source_crop(const std::string &text, SourceCrop *out)
     out->w = w;
     out->h = h;
     return nullptr;
+}
+
+/* The crop as src_crop writes it, "SWxSH:X,Y,W,H"; empty for no crop. */
+inline std::string source_crop_text(const SourceCrop &c)
+{
+    if (!c.enabled())
+        return std::string();
+    char text[80];   /* six 32-bit numbers and their separators */
+    snprintf(text, sizeof text, "%ux%u:%u,%u,%u,%u", (unsigned)c.seq_w, (unsigned)c.seq_h, (unsigned)c.x, (unsigned)c.y,
+             (unsigned)c.w, (unsigned)c.h);
+    return text;
+}
+
+/* A rect given in pixels of a screen of from_w x from_h (the centre screen's
+ * 1920x720, mirror_setting.h) as the crop of a stream of sw x sh that shows
+ * that whole screen scaled: each edge scaled and rounded to the nearest even
+ * number, the far edges kept inside the stream. So 128,0,1632,720 of
+ * 1920x720 is 86,0,1088,480 of a 1280x480 stream. Returns null, or why it
+ * cannot be used (as parse_source_crop: then *out is no crop). */
+inline const char *scale_source_crop(uint32_t from_w, uint32_t from_h, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                     uint32_t sw, uint32_t sh, SourceCrop *out)
+{
+    *out = SourceCrop();
+    if (from_w == 0 || from_h == 0)
+        return "the screen's size must not be 0";
+    if ((uint64_t)x + w > from_w || (uint64_t)y + h > from_h)
+        return "the rect must lie inside the screen";
+    /* v * to / from to the nearest even number: 2 * floor(v * to / (2 * from) + 1/2) */
+    struct Even {
+        static uint32_t of(uint64_t v, uint32_t from, uint32_t to)
+        {
+            return (uint32_t)(2 * ((v * to + from) / (2 * (uint64_t)from)));
+        }
+    };
+    const uint32_t x0 = Even::of(x, from_w, sw), y0 = Even::of(y, from_h, sh);
+    uint32_t x1 = Even::of((uint64_t)x + w, from_w, sw), y1 = Even::of((uint64_t)y + h, from_h, sh);
+    if (x1 > (sw & ~1u))
+        x1 = sw & ~1u;
+    if (y1 > (sh & ~1u))
+        y1 = sh & ~1u;
+    if (x1 <= x0 || y1 <= y0)
+        return "the rect must be at least 16x16";
+    char text[80];   /* six 32-bit numbers and their separators */
+    snprintf(text, sizeof text, "%ux%u:%u,%u,%u,%u", (unsigned)sw, (unsigned)sh, (unsigned)x0, (unsigned)y0,
+             (unsigned)(x1 - x0), (unsigned)(y1 - y0));
+    return parse_source_crop(text, out);
+}
+
+/* How far the crop's shape is from tex_w x tex_h's, as the percent its
+ * picture is stretched across (above 0) or squeezed (below 0) when it is
+ * scaled to that size: 0 when the shapes are the same. The whole 1920x720
+ * screen (1280x480) in a 1088x480 map: -15. No crop, or a size of 0: 0. */
+inline double aspect_off_pct(const SourceCrop &c, uint32_t tex_w, uint32_t tex_h)
+{
+    if (!c.enabled() || c.w == 0 || c.h == 0 || tex_w == 0 || tex_h == 0)
+        return 0;
+    return ((double)tex_w * c.h / ((double)tex_h * c.w) - 1.0) * 100.0;
 }
 
 /* One decoded picture's visible rect, *x,*y,*w,*h as the decoder set it:

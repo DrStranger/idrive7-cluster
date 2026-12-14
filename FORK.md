@@ -19,5 +19,9 @@ source of the mgu Store (channel: releases), beside [DrStranger/idrive7-apps](ht
   (apps/robertn_waze_cluster/package/CHANGELOG.md).
   2026-12-14: the HUD map up to 100 % of the F Series HUD's width (480x240; 85 % stays the widest on the
   others): waze-on-cluster and Maps on cluster (their CHANGELOGs).
+  2026-12-14: the copy of the centre screen in a cluster theme's map window while CarPlay is on the centre
+  screen (experimental, off by default): waze-on-cluster runs the head unit's screen grabber and decodes it
+  beside the phone's map, Maps on cluster chooses it (their CHANGELOGs); the grabber's code follows
+  JustAnotherPU's GPL-3.0-or-later screen_grab (native/waze-on-cluster/SOURCE.md).
 
 All of it stays GPL-3.0-or-later (the client parts of cluster-render MPL-2.0), as upstream.

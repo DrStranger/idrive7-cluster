@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: a second producer beside the phone's (the
+// copy of the centre screen): its name in its log lines, the FIFO's idle flush and pipe size, corrupted
+// pictures held back (drop_corrupted), the FIFO's bytes and pipe for its owner; a thread that cannot start
+// is an exception out of the constructor with nothing left running.
 /* VideoProducer: the CarPlay cluster stream from capture to decoded frames.
  * It owns the AVB, UDP and FIFO sources, the RTP depacketiser (rtp_h264.h)
  * and the MSDK/VAAPI decoder (decoder_msdk.h), and keeps the newest decoded
@@ -56,7 +60,21 @@
  * corrupted are shown all the same. A gap is a new stream or a loss
  * (gap_settler.h), a loss logged with its source and whether the receive
  * queue dropped it; only a frame of an access unit begun after the latest
- * loss can end a decode-through episode. */
+ * loss can end a decode-through episode.
+ *
+ * A second producer. The render runs another beside the phone's for the
+ * copy of the centre screen (mirror.h): a FIFO that winston-grabber writes,
+ * no AVB or UDP. It shares nothing with the phone's: its own decoder (an
+ * MSDK session and GPU copy fallback of its own), threads, ready_fd, freeze
+ * watch, health and pace. Its log lines start with its name ("mirror: ...",
+ * "mirror decoder: ...", "mirror h264: ..."; the phone's, "waze", are as
+ * they were: "waze: ...", "decoder: ...", "h264: ..."). Its FIFO's access
+ * units end at an idle flush (au_flush_ms), its pipe is larger
+ * (pipe_bytes), and its corrupted pictures are held back (drop_corrupted):
+ * a writer that restarts, or pauses in the middle of a keyframe, cuts an
+ * access unit short. A thread that cannot start (the service's TasksMax)
+ * is a std::system_error out of the constructor, with nothing of the
+ * producer left running. */
 #ifndef WOC_VIDEO_PRODUCER_H
 #define WOC_VIDEO_PRODUCER_H
 
@@ -109,6 +127,25 @@ struct VideoConfig {
      * between are decoded without one. 0: every frame gets a picture. */
     unsigned picture_fps = 0;
     FreezeConfig freeze;
+    /* The start of the producer's log lines ("waze: ..."); its parts' lines
+     * say whose they are ("mirror decoder: ..."), except the default's,
+     * which say "decoder: ..." as they always did. */
+    std::string name = "waze";
+    /* The FIFO's idle flush (h264_source.h): once its pipe was emptied and
+     * nothing more came for this long, the bytes so far end an access unit,
+     * decoded now and not when the next one starts. 0: off (the phone's
+     * stream decodes as it did). */
+    int au_flush_ms = 0;
+    /* The FIFO's pipe size to ask for (F_SETPIPE_SZ; what it got is in
+     * probe.txt and fifo_pipe_bytes); 0: as the system makes it. */
+    int pipe_bytes = 0;
+    /* A picture the decoder flags corrupted is not handed out, only counted
+     * (corrupted_hidden): the last whole one stays, while corrupted frames
+     * have come for at most kCorruptHoldMs (the next keyframe of a stream
+     * with one a second); past that they are shown. false: shown, as the
+     * phone's are (they are its only pictures until the phone codes the
+     * smudge away). */
+    bool drop_corrupted = false;
 };
 
 class VideoProducer {
@@ -121,6 +158,9 @@ public:
     /* Publish decode-thread stats to the probe snapshot at most this often
      * unless SPS or decoder state changes. */
     static const int kProbePublishMs = 250;
+    /* drop_corrupted: corrupted pictures are held back while corrupted
+     * frames have come for less than this. */
+    static const int kCorruptHoldMs = 1000;
 
     explicit VideoProducer(const VideoConfig &cfg);
     ~VideoProducer();
@@ -199,6 +239,15 @@ public:
     /* Readable once a frame waits to be taken. */
     int ready_fd() const { return ready_[0]; }
     size_t frame_bytes() const { return atlas_bytes_; }
+    /* Bytes read from the FIFO so far (its writer is alive). */
+    uint64_t fifo_bytes() const { return source_.bytes(); }
+    /* With pipe_bytes: the FIFO's pipe size since it opened (0: unknown or
+     * not open), and why it is not the size asked for (empty: it is). Main
+     * thread. */
+    int fifo_pipe_bytes() const { return source_.pipe_bytes(); }
+    const std::string &fifo_pipe_error() const { return source_.pipe_error(); }
+    /* drop_corrupted: corrupted pictures not handed out so far. */
+    uint64_t corrupted_hidden() const { return corrupted_hidden_.load(); }
 
     /* Joins the media bus and opens the FIFO again if either failed, at most
      * once a second: at boot the AVB bridge can come up after this service,
@@ -218,6 +267,13 @@ public:
     void track_keyframe_wait(int64_t now_ms);
 
 private:
+    /* The destructor's work, also the constructor's when a thread cannot
+     * start: sources and threads stopped, the decoder shut down, the pipe
+     * closed. */
+    void shut_down();
+    /* A part's log name: its own ("decoder") for the default producer, as
+     * it always was, else "<name> decoder". */
+    std::string part_name(const char *part) const;
     /* Each sets its source's status line; a failure is logged when its
      * reason changes. Main thread. */
     void join_avb();
@@ -232,8 +288,8 @@ private:
     void feed_datagram_batch(PacketQueue::Packet *p);
     /* Raw Annex-B: a FIFO read, on the FIFO thread (wake_decode true), or a
      * datagram that is not RTP (wake_decode false); source names it for the
-     * SPS line. */
-    void feed_fifo(const uint8_t *data, size_t len, const char *source, bool wake_decode);
+     * SPS line. end_of_au with data null and len 0: the FIFO's idle flush. */
+    void feed_fifo(const uint8_t *data, size_t len, const char *source, bool wake_decode, bool end_of_au = false);
     /* Depacketiser output: one raw NAL unit, or an access unit end. Brings
      * the decoder up at an SPS. Under decode_mutex_. */
     void on_nal(const uint8_t *data, size_t len, bool end_of_au);
@@ -253,9 +309,9 @@ private:
      * nothing waiting to be decoded). */
     void picture_paced(int64_t now_ms);
     /* Swaps the decoder's atlas with back_ under lock, or marks the last
-     * picture as due again; a frame without a picture is only counted. A
-     * late picture's frame was counted when it was decoded. Under
-     * decode_mutex_. */
+     * picture as due again; a frame without a picture, and a corrupted
+     * picture drop_corrupted holds back, is only counted. A late picture's
+     * frame was counted when it was decoded. Under decode_mutex_. */
     void on_frame(const VideoFrame &f, bool late, int64_t now_ms);
     /* The part set_part asked for, to the decoder. Under decode_mutex_. */
     void pass_part();
@@ -361,6 +417,10 @@ private:
     uint64_t paced_seen_ = 0;            /* paced_total_ at the last take_paced (main thread) */
     std::atomic<int64_t> last_frame_ms_{-1};
     std::atomic<uint64_t> sequence_{0};   /* width << 32 | height (sequence()) */
+    /* drop_corrupted: when corrupted frames began coming, since the last
+     * whole one; -1 while they do not (decode_mutex_). */
+    int64_t corrupt_since_ms_ = -1;
+    std::atomic<uint64_t> corrupted_hidden_{0};
     KeyframeWait keyframe_wait_;            /* main thread */
     std::string udp_status_, avb_status_, fifo_status_;   /* each source's state, for the probe report */
 

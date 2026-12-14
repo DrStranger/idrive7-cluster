@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the render's hud_max_pct, the size
-// held to it; the size and place as asked (hud_*_asked).
+// held to it; the size and place as asked (hud_*_asked). 2026-12-14, DrStranger: the copy of the
+// centre screen (mirror): its status fields and the mirror command, as the render takes it.
 'use strict';
 /**
  * Stand-ins for the two native waze-on-cluster sockets, for tests and desk
@@ -16,6 +17,20 @@
  * stays when the connection closes. With `statusDelayMs` set, its status
  * after a cluster or hud command comes that much later. guide -> the status with the new
  * hide_bmw_guidance (none with `hide` null, as a tool before the switch).
+ * `mirror` null is a render without the copy of the centre screen (no mirror
+ * field); { mode, crop, fps, state, why, screen, source, rate, test_min,
+ * retry_s, detail } one with it, said as the status's source and mirror_*
+ * fields (screen: 'carplay', 'other', the default, or 'unknown'); mirror
+ * takes mode, test, crop and fps as the render does (src/mirror.cpp,
+ * src/mirror_setting.cpp): a mode ends a test; test "15" starts one of 15
+ * minutes, again from 15 while one runs; "0" ends it, back to the mode
+ * chosen; a mode or a test takes the copy out of failed, a crop or a frame
+ * rate only out of the grabber's own failures (not crash or resources);
+ * after a mode or a test the copy is off with the mode off, starting in a
+ * test or with CarPlay on the screen (still on the cluster if it was), else
+ * waiting for CarPlay with the phone's map on the cluster. Its status comes
+ * `statusDelayMs` late when set, and none of them with `mirrorMute` set (a
+ * command it turns down).
  *
  * FakePatch speaks the patch daemon protocol: on connect the log backlog and
  * the current state; apply -> busy, then patched with the asked panel;
@@ -152,6 +167,8 @@ class FakeRender extends LineServer {
         this.asked = null;
         this.turnCard = 'top';   /* as shipped; null: a tool without the turn card */
         this.turnCardBlocked = null;   /* the cluster setting that keeps the card empty: 'off' or 'assisted_driving_view' */
+        this.mirror = null;        /* the copy of the centre screen; null: a render without it */
+        this.mirrorMute = false;
         this._showTimer = null;
     }
 
@@ -185,6 +202,12 @@ class FakeRender extends LineServer {
         /* turnCard null: a tool without the turn card */
         if (this.turnCard !== null && this.turnCard !== undefined) s.turn_card = this.turnCard;
         if (this.turnCardBlocked) s.turn_card_blocked = this.turnCardBlocked;
+        if (this.mirror) {
+            const m = this.mirror;
+            Object.assign(s, { source: m.source || 'phone', mirror: m.mode, mirror_state: m.state || 'off', mirror_why: m.why || '',
+                mirror_screen: m.screen || 'other', mirror_crop: m.crop, mirror_fps: m.fps, mirror_rate: m.rate || 0,
+                mirror_test_min: m.test_min || 0, mirror_retry_s: m.retry_s || 0, mirror_detail: m.detail || '' });
+        }
         if (this.hide !== null) {
             s.hide_bmw_guidance = this.hide;
             s.guide_disabled = this.guideDisabled;
@@ -234,6 +257,9 @@ class FakeRender extends LineServer {
         if (msg.cmd === 'maneuver') {
             this.maneuvers = (this.maneuvers || []).concat([msg]);
         }
+        if (msg.cmd === 'mirror' && this.mirror && !this.mirrorMute) {
+            this._mirror(msg);
+        }
         if (msg.cmd === 'hud') {
             if (msg.on !== undefined) this.hud = Number(msg.on);
             /* held to the widest, as the render does: its HUD's; 100 while it does not know its HUD's
@@ -251,6 +277,65 @@ class FakeRender extends LineServer {
             if (msg.hud_y !== undefined) this.hudY = Number(msg.hud_y);
             if (msg.hud_keep_shown !== undefined && this.hudKeep !== null) this.hudKeep = Number(msg.hud_keep_shown);
             if (!this.statusDelayMs) this._broadcast(this._status());
+        }
+    }
+
+    /* The render's mirror command, as Mirror::on_command and MirrorSetting take it. */
+    _mirror(msg) {
+        const m = this.mirror;
+        let any = false, chosen = false, unheld = false;
+        if (msg.mode === 'off' || msg.mode === 'carplay') {
+            /* the choice, saved; it ends a test and lets go of a crash or a lack of resources */
+            m.mode = msg.mode;
+            m.saved = undefined;
+            m.test_min = 0;
+            any = chosen = unheld = true;
+        }
+        if (msg.test === '15') {
+            /* a test of 15 minutes, again from 15 while one runs; it too lets go */
+            if (m.mode !== 'test') m.saved = m.mode;
+            m.mode = 'test';
+            m.test_min = 15;
+            any = chosen = unheld = true;
+        } else if (msg.test === '0') {
+            /* the test ends, back to the mode chosen */
+            if (m.mode === 'test') {
+                m.mode = m.saved || 'off';
+                chosen = true;
+            }
+            m.saved = undefined;
+            m.test_min = 0;
+            any = true;
+        }
+        if (/^(dock_left|dock_right|full|\d+,\d+,\d+,\d+)$/.test(msg.crop || '')) {
+            m.crop = msg.crop;
+            any = true;
+        }
+        if (['5', '10', '15'].indexOf(msg.fps) >= 0) {
+            m.fps = Number(msg.fps);
+            any = true;
+        }
+        /* every command taken resets the grabber's failures; held off (crash, resources) only a mode or a test lets go */
+        const held = m.state === 'failed' && (m.why === 'crash' || m.why === 'resources');
+        if (any && (chosen || m.state === 'failed') && (unheld || !held)) {
+            this._mirrorSettle(m);
+        }
+        if (this.statusDelayMs) {
+            clearTimeout(this._statusTimer);
+            this._statusTimer = setTimeout(() => this._broadcast(this._status()), this.statusDelayMs);
+        } else {
+            this._broadcast(this._status());
+        }
+    }
+
+    /* The copy's state after a command, as the render's gate gives it with the map in a theme's window. */
+    _mirrorSettle(m) {
+        if (m.mode !== 'test' && m.mode !== 'carplay') {
+            Object.assign(m, { state: 'off', why: '', source: 'phone', retry_s: 0 });
+        } else if (m.mode === 'test' || m.screen === 'carplay') {
+            if (m.source !== 'mirror') Object.assign(m, { state: 'starting', why: '', retry_s: 0 });
+        } else {
+            Object.assign(m, { state: 'waiting', why: m.screen === 'unknown' ? 'unknown' : 'other', source: 'phone', retry_s: 0 });
         }
     }
 }

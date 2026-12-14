@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Robert Nisipeanu
+# Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: MemoryLimit 384M and TasksMax 192 for the
+# copy of the centre screen's grabber and second decoder.
 [Unit]
 Description=waze-on-cluster: the captured CarPlay map, decoded for the cluster renderer
 RequiresMountsFor=/var/opt
@@ -46,8 +48,13 @@ ExecStart=/var/opt/waze-on-cluster/current/waze-on-cluster -c /var/opt/waze-on-c
 # The head unit's slice for its standard services, where carplay and the
 # AVB stream handler run: level with the HMI, not ahead of it.
 Slice=standard.slice
-MemoryLimit=256M
-TasksMax=128
+# The copy of the centre screen (README.md) runs the head unit's screen
+# grabber (winston-grabber) as the render's child, in this cgroup, and a
+# second decoder (an MSDK session, its threads) beside the phone's: room
+# for both. The grabber's oom_score_adj is 1000, so at the limit the kernel
+# kills it, not the render; probe.txt's "--- mirror" has the cgroup's use.
+MemoryLimit=384M
+TasksMax=192
 LimitCORE=1
 NoNewPrivileges=yes
 ProtectHome=yes

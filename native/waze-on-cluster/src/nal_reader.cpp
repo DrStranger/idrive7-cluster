@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: end_of_au keeps a start code just begun,
+// or its first zero bytes, for the next push (an idle flush's end of an access unit).
 #include "nal_reader.h"
 #include "bit_reader.h"
 
@@ -51,14 +53,28 @@ void NalReader::push(const uint8_t *data, size_t len, bool end_of_au, const Sink
     }
 
     if (end_of_au) {
-        if (in_nal_)
-            end_nal(buf_.data() + nal_start, buf_.size() - nal_start, sink);
+        /* A start code with nothing after it yet begins the next access
+         * unit's first NAL unit: it stays open. Otherwise the NAL unit in
+         * progress ends here, and up to two zero bytes at the end, never
+         * part of it, stay as the possible start of the next start code: a
+         * writer's pause, which an idle flush takes for the end of an
+         * access unit (h264_source.h), can fall inside one. */
+        const bool open = in_nal_ && nal_start == buf_.size();
+        size_t zeros = 0;
+        if (!open) {
+            if (in_nal_)
+                end_nal(buf_.data() + nal_start, buf_.size() - nal_start, sink);
+            const size_t from = in_nal_ ? nal_start : 0;
+            while (zeros < 2 && buf_.size() - zeros > from && buf_[buf_.size() - 1 - zeros] == 0)
+                zeros++;
+        }
         if (buf_.capacity() > kMaxNalBytes)
             std::vector<uint8_t>().swap(buf_);
         else
             buf_.clear();
+        buf_.resize(zeros, 0);
         scan_ = 0;
-        in_nal_ = false;
+        in_nal_ = open;
         if (au_vcl_)
             emit(sink);
         return;

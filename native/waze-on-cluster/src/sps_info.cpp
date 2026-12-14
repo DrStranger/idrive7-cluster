@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: SpsLog's line starts with its producer's
+// name ("waze" by default, the line as before).
 #include "sps_info.h"
 #include "bit_reader.h"
 
@@ -243,7 +245,7 @@ std::string SpsLog::sps(const uint8_t *nal, size_t len, const char *source, int6
             last_ = head;
         }
     }
-    return "waze: SPS from " + last_;
+    return name_ + ": SPS from " + last_;
 }
 
 }  // namespace woc

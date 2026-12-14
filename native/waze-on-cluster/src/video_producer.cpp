@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: a second producer beside the phone's (the
+// copy of the centre screen): its name in its log lines, the FIFO's idle flush and pipe size, corrupted
+// pictures held back (drop_corrupted); a thread that cannot start leaves nothing running.
 #include "video_producer.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
@@ -27,12 +31,25 @@ int64_t wall_ms()
 enum Source { kAvb = 1, kUdp = 2 };
 const char *source_name(int s) { return s == kAvb ? "avb" : "udp"; }
 
+/* The default producer's name, whose parts log under their own names. */
+const char *const kDefaultName = "waze";
+
+VideoConfig named(const VideoConfig &cfg)
+{
+    VideoConfig c = cfg;
+    if (c.name.empty())
+        c.name = kDefaultName;
+    return c;
+}
+
 }  // namespace
 
 VideoProducer::VideoProducer(const VideoConfig &cfg)
-    : cfg_(cfg), atlas_bytes_((size_t)cfg.tex_width * atlas_height(cfg.tex_height)),
-      change_(cfg.tex_width, cfg.tex_height), freeze_(cfg.freeze), pace_(cfg.picture_fps), picture_fps_(cfg.picture_fps)
+    : cfg_(named(cfg)), atlas_bytes_((size_t)cfg.tex_width * atlas_height(cfg.tex_height)), sps_log_(cfg_.name),
+      change_(cfg.tex_width, cfg.tex_height), freeze_(cfg.freeze), health_(cfg_.name), pace_(cfg.picture_fps),
+      picture_fps_(cfg.picture_fps)
 {
+    decoder_.set_log_name(part_name("decoder"));
     rtp_sink_ = [this](const uint8_t *d, size_t n, bool end_of_au) { on_nal(d, n, end_of_au); };
     rtp_.on_gap = [this](const RtpH264::Gap &g) { gaps_.gap(g, packet_->source, packet_->dropped); };
     decoder_.on_sps([this](const uint8_t *nal, size_t len) {
@@ -47,41 +64,61 @@ VideoProducer::VideoProducer(const VideoConfig &cfg)
     });
     if (pipe2(ready_, O_NONBLOCK | O_CLOEXEC) < 0)
         ready_[0] = ready_[1] = -1;
-    decode_thread_ = std::thread(&VideoProducer::decode_loop, this);
-    /* The sources listen, and decode (the warm decoder, header), for the
-     * whole service lifetime: the stream starts when the phone connects, and
-     * its only keyframes are at that start. Which source carries packets is
-     * the patch's capture mode; the render listens on all of them. */
-    join_avb();
-    if (cfg_.udp_port != 0) {
-        std::string uerr;
-        char line[160];
-        if (udp_source_.start(cfg_.udp_port, [this](const uint8_t *d, size_t n) { receive(d, n, kUdp); }, &uerr)) {
-            udp_up_ = true;
-            std::snprintf(line, sizeof line, "udp: listening on 127.0.0.1:%u", (unsigned)cfg_.udp_port);
+    try {
+        decode_thread_ = std::thread(&VideoProducer::decode_loop, this);
+        /* The sources listen, and decode (the warm decoder, header), for the
+         * whole service lifetime: the stream starts when the phone connects,
+         * and its only keyframes are at that start. Which source carries
+         * packets is the patch's capture mode; the render listens on all of
+         * them. */
+        join_avb();
+        if (cfg_.udp_port != 0) {
+            std::string uerr;
+            char line[160];
+            if (udp_source_.start(cfg_.udp_port, [this](const uint8_t *d, size_t n) { receive(d, n, kUdp); }, &uerr)) {
+                udp_up_ = true;
+                std::snprintf(line, sizeof line, "udp: listening on 127.0.0.1:%u", (unsigned)cfg_.udp_port);
+            } else {
+                std::snprintf(line, sizeof line, "udp: bind 127.0.0.1:%u FAILED: %.100s", (unsigned)cfg_.udp_port,
+                              uerr.c_str());
+                log_warn("%s: %s (udp:// capture mode unavailable; fifo still works)", part_name("udp").c_str(),
+                         uerr.c_str());
+            }
+            udp_status_ = line;
         } else {
-            std::snprintf(line, sizeof line, "udp: bind 127.0.0.1:%u FAILED: %.100s", (unsigned)cfg_.udp_port, uerr.c_str());
-            log_warn("udp: %s (udp:// capture mode unavailable; fifo still works)", uerr.c_str());
+            udp_status_ = "udp: disabled (udp_port=0)";
         }
-        udp_status_ = line;
-    } else {
-        udp_status_ = "udp: disabled (udp_port=0)";
+        open_fifo();
+    } catch (...) {
+        /* A thread that cannot start (std::system_error): nothing of the
+         * producer may go on running past the constructor. */
+        shut_down();
+        throw;
     }
-    open_fifo();
 }
 
-VideoProducer::~VideoProducer()
+VideoProducer::~VideoProducer() { shut_down(); }
+
+void VideoProducer::shut_down()
 {
     if (avb_up_) { avb_source_.stop(); avb_up_ = false; }
     if (udp_up_) { udp_source_.stop(); udp_up_ = false; }
     queue_.close();
-    decode_thread_.join();
+    if (decode_thread_.joinable())
+        decode_thread_.join();
     if (fifo_up_) { source_.stop(); fifo_up_ = false; }
     std::lock_guard<std::mutex> lock(decode_mutex_);
     if (decoder_up_) { decoder_.shutdown(); decoder_up_ = false; }
-    for (int fd : ready_)
+    for (int &fd : ready_) {
         if (fd >= 0)
             close(fd);
+        fd = -1;
+    }
+}
+
+std::string VideoProducer::part_name(const char *part) const
+{
+    return cfg_.name == kDefaultName ? std::string(part) : cfg_.name + " " + part;
 }
 
 void VideoProducer::join_avb()
@@ -98,7 +135,7 @@ void VideoProducer::join_avb()
     } else {
         std::snprintf(line, sizeof line, "avb: join %.120s FAILED: %.80s", cfg_.avb_stream.c_str(), aerr.c_str());
         if (avb_status_ != line)
-            log_warn("avb: %s (retrying every second; udp/fifo still work)", aerr.c_str());
+            log_warn("%s: %s (retrying every second; udp/fifo still work)", part_name("avb").c_str(), aerr.c_str());
     }
     avb_status_ = line;
 }
@@ -110,15 +147,24 @@ void VideoProducer::open_fifo()
         return;
     }
     std::string ferr;
-    char line[256];
+    char line[384];
     if (source_.start(cfg_.fifo_path, cfg_.carplay_group,
-                      [this](const uint8_t *d, size_t n) { feed_fifo(d, n, "fifo", true); }, &ferr)) {
+                      [this](const uint8_t *d, size_t n, bool end_of_au) { feed_fifo(d, n, "fifo", true, end_of_au); },
+                      &ferr, cfg_.au_flush_ms, cfg_.pipe_bytes, part_name("h264"))) {
         fifo_up_ = true;
-        std::snprintf(line, sizeof line, "fifo: reading %.200s", cfg_.fifo_path.c_str());
+        char extra[192] = "";
+        if (cfg_.pipe_bytes > 0)
+            std::snprintf(extra, sizeof extra, ", pipe %d KB%s%.100s", source_.pipe_bytes() / 1024,
+                          source_.pipe_error().empty() ? "" : ": ", source_.pipe_error().c_str());
+        if (cfg_.au_flush_ms > 0)
+            std::snprintf(extra + std::strlen(extra), sizeof extra - std::strlen(extra),
+                          ", an access unit ends after %d ms of nothing", cfg_.au_flush_ms);
+        std::snprintf(line, sizeof line, "fifo: reading %.200s%s", cfg_.fifo_path.c_str(), extra);
     } else {
         std::snprintf(line, sizeof line, "fifo: open %.120s FAILED: %.100s", cfg_.fifo_path.c_str(), ferr.c_str());
         if (fifo_status_ != line)
-            log_warn("fifo: %s (retrying every second; avb/udp still work)", ferr.c_str());
+            log_warn("%s: %s (retrying every second%s)", part_name("fifo").c_str(), ferr.c_str(),
+                     cfg_.udp_port != 0 || !cfg_.avb_stream.empty() ? "; avb/udp still work" : "");
     }
     fifo_status_ = line;
 }
@@ -197,6 +243,9 @@ std::string VideoProducer::probe_report() const
                       (long long)(queue_.oldest_wait_us() / 1000));
         r += line;
     }
+    if (cfg_.drop_corrupted)
+        r += "corrupted: " + std::to_string(corrupted_hidden_.load()) +
+             " pictures held back, the last whole one shown instead (drop_corrupted)\n";
     return r + probe_.report();
 }
 
@@ -434,13 +483,16 @@ void VideoProducer::feed_datagram_batch(PacketQueue::Packet *p)
     }
 }
 
-void VideoProducer::feed_fifo(const uint8_t *data, size_t len, const char *source, bool wake_decode)
+void VideoProducer::feed_fifo(const uint8_t *data, size_t len, const char *source, bool wake_decode, bool end_of_au)
 {
-    probe_.record(data, len);
+    if (len > 0)
+        probe_.record(data, len);
     const int64_t now = cld::now_ms();
     std::vector<PendingLog> logs;
     {
         std::lock_guard<std::mutex> lock(decode_mutex_);
+        if (!decoder_up_ && len == 0)
+            return;   /* an idle flush before the stream: nothing to end */
         feed_source_ = source;
         wake_decode_ = wake_decode;
         feed_now_ms_ = now;
@@ -453,14 +505,14 @@ void VideoProducer::feed_fifo(const uint8_t *data, size_t len, const char *sourc
             std::string err;
             if (!start_decoder(&err)) {
                 raw_retry_ms_ = now + 1000;
-                queue_log(true, "waze: decoder start failed: " + err);
+                queue_log(true, cfg_.name + ": decoder start failed: " + err);
                 publish_probe(false, wake_decode, now);
                 logs.swap(pending_logs_);
                 goto out;
             }
-            queue_log(false, "waze: stream started, decoder up");
+            queue_log(false, cfg_.name + ": stream started, decoder up");
         }
-        decode(data, len, false, false, now);
+        decode(data, len, end_of_au, false, now);
         publish_probe(false, wake_decode, now);
         logs.swap(pending_logs_);
     }
@@ -496,10 +548,10 @@ void VideoProducer::on_nal(const uint8_t *data, size_t len, bool end_of_au)
             return;
         std::string err;
         if (!start_decoder(&err)) {
-            queue_log(true, "waze: decoder start failed: " + err);
+            queue_log(true, cfg_.name + ": decoder start failed: " + err);
             return;
         }
-        queue_log(false, "waze: stream started, decoder up");
+        queue_log(false, cfg_.name + ": stream started, decoder up");
     }
     if (len == 0) {
         std::lock_guard<std::mutex> lock(frame_mutex_);
@@ -555,7 +607,7 @@ void VideoProducer::decode(const uint8_t *data, size_t len, bool end_of_au, bool
     }
     if (changed) {
         if (!decoding)
-            queue_log(true, "waze: the decoder gave up its sequence (" + derr + ")");
+            queue_log(true, cfg_.name + ": the decoder gave up its sequence (" + derr + ")");
         else if (!wait_line.empty())
             queue_log(false, std::move(wait_line));
     }
@@ -606,6 +658,30 @@ void VideoProducer::on_frame(const VideoFrame &f, bool late, int64_t now_ms)
 {
     /* a part (hosted_vpp_scale) is the frame's picture as much as the whole */
     const bool sized = f.part.set() || (f.w == cfg_.tex_width && f.h == cfg_.tex_height);
+    if (!late) {   /* a late picture's frame was seen when it was decoded */
+        if (!f.corrupted)
+            corrupt_since_ms_ = -1;
+        else if (corrupt_since_ms_ < 0)
+            corrupt_since_ms_ = now_ms;
+    }
+    if (cfg_.drop_corrupted && f.corrupted && (f.atlas || f.same) && corrupt_since_ms_ >= 0 &&
+        now_ms - corrupt_since_ms_ < kCorruptHoldMs) {
+        /* Held back: counted as a frame without a picture. The decoder's
+         * next picture comes whole, not as the same as this one. */
+        decoder_.forget_last();
+        corrupted_hidden_++;
+        std::string line;
+        if (!late) {
+            std::lock_guard<std::mutex> lock(frame_mutex_);
+            timing_.frame(f.held);
+            line = health_.frame(now_ms, f.corrupted, gaps_.after_loss());
+            if (sized)
+                last_frame_ms_ = now_ms;
+            decoded_total_++;
+        }
+        queue_log(false, std::move(line));
+        return;
+    }
     if (!f.atlas && !f.same) {
         std::string line;
         {
@@ -715,9 +791,9 @@ void VideoProducer::set_pictures(bool on)
 {
     if (on && !pictures_.exchange(true)) {
         resumed_ = true;
-        log_info("waze: the map shown again: pictures from the next frame");
+        log_info("%s: the map shown again: pictures from the next frame", cfg_.name.c_str());
     } else if (!on && pictures_.exchange(false)) {
-        log_info("waze: the map shown nowhere: frames decoded without a picture");
+        log_info("%s: the map shown nowhere: frames decoded without a picture", cfg_.name.c_str());
     }
 }
 

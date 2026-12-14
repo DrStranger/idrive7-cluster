@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+A copy of the centre screen on the cluster (experimental, off until Maps on
+cluster turns it on): while CarPlay is on the centre screen, a cluster
+theme's map window (Cat Clusters' Track, or any app hosting the map) shows
+the centre screen itself, the phone's navigation app with its cards,
+instead of the phone's cluster map. The render runs the head unit's screen
+grabber for it only while the copy is wanted, and decodes its stream
+beside the phone's, which keeps decoding, so the phone's map is back at
+once when CarPlay leaves the screen or anything of the copy fails. The
+stock cluster without a theme and the HUD keep the phone's map. CarPlay on
+the screen is told by its main-screen connection (6030), which is logged
+whenever it changes; that it ends when the iDrive takes the screen back is
+not verified on the F40 yet, so a 15-minute test copies the screen without
+it. The crop (CarPlay's dock on
+the left or right, or the whole screen) and 5, 10 or 15 frames a second
+can be chosen. A render that stops during a copy keeps the copy off until
+it is chosen again. The status line has the copy's fields (`source`,
+`mirror`, `mirror_state`, `mirror_why` and the others in `src/control.h`),
+probe.txt a `--- mirror` section. The render's service may use 384 MB and
+192 tasks (256 MB and 128 before). Each decoder keeps its own fallback when
+the GPU copy fails, and every log line of a decoder, its FIFO and its stream
+says whose it is.
+
+A still screen is no failure of the grabber, nor is its first change, and
+a session that worked breaks the count of failures in a row. Nothing of
+the copy ever reaches the HUD or stands in for the phone's map, also when
+the copy ends with no picture of the phone's at hand; with
+`hosted_vpp_scale` the phone's VPP-made part is kept for its return. A
+theme's rebuild does not take the copy off the cluster (it waits up to 8 s
+for the window, still `showing`). A new crop or rate keeps the copy in the
+window with its last picture until the new one. A window of another shape
+than the copy's (more than 5 % off) gets it at its own shape, centred.
+probe.txt's copy lines start with `mirror ` (the phone's `rtp:` and
+`counters:` stay the phone's for the log sampler), with the grabber's and
+the render's share of a core; the copy's minute line is written only when
+there is something to say.
+
 ## 0.16.7
 
 On the F Series HUD (cluster-render's 480x240 in slot 0x373) the HUD map
