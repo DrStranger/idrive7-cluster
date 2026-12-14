@@ -2229,6 +2229,13 @@ int main()
        hl && hl->params.rect.w == 680 && hl->params.rect.h == 300 && hl->params.rect.x == 60 && hl->params.rect.y == 90 &&
            feeds.status("decode").hud_width_pct == 85 && feeds.status("decode").hud_max_pct == 85);
     ok("100 %: the feeds' status says 100 % as asked", feeds.status("decode").hud_width_asked == 100);
+    feeds.set_hud_offset(100, 0);
+    bpump(300, &f2);
+    ok("a place past the HUD's edge: held at 60 px, the feeds' status says the 100 px as asked",
+       feeds.status("decode").hud_offset_x == 60 && feeds.status("decode").hud_x_asked == 100 &&
+           feeds.status("decode").hud_y_asked == 0);
+    feeds.set_hud_offset(0, 0);
+    bpump(300, &f2);
     feeds.set_hud_width(40);
     bpump(300, &f2);
     hl = layer_on(2);

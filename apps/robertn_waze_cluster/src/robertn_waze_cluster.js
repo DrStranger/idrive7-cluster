@@ -3,7 +3,8 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: a simpler main page (the
 // map's state in plain words, Show on, the turn box, Patch only when needed, the restart,
 // More) and the More page with the rest; Remove patch takes a second press. 2026-12-14,
-// DrStranger: the HUD size slider shows the control's step after the SDK's own write.
+// DrStranger: the HUD size slider shows the control's step after the SDK's own write; Move
+// left and right greyed at the whole width (canMoveHud).
 /**
  * robertn_waze_cluster - the control panel for the native
  * waze-on-cluster tool, which puts the CarPlay cluster map on the instrument
@@ -746,7 +747,7 @@ class WazeClusterApp extends OnlineApp {
         }
         this._setEnabled(HUD_SIZE_NAME, adjust);
         this._write(HUD_POS_NAME, c.hudPositionText());
-        Object.values(HUD_MOVE_NAMES).forEach((n) => this._setEnabled(n, adjust));
+        Object.keys(HUD_MOVE_NAMES).forEach((dir) => this._setEnabled(HUD_MOVE_NAMES[dir], c.canMoveHud(dir)));
         this._setEnabled(HUD_CENTRE_NAME, c.canCentreHud());
     }
 

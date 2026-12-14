@@ -589,6 +589,47 @@ test('moving the HUD map up or down at 100 % on the F Series HUD keeps the side 
     c.close();
 });
 
+test('at 100 % on the F Series HUD: no room sideways, Move left and right greyed and sending nothing; Centre clears the side place asked', async (render, patch) => {
+    render.hud = 1;
+    Object.assign(patch.map, { hud: 1, hud_width_pct: 100, hud_offset_x: 36 });
+    Object.assign(render, { hudMax: 100, hudWidth: 100, hudX: 0, hudY: 0, hudMaxX: 0, asked: { w: 100, x: 36, y: 0 } });
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    render.stream(true);
+    await until('on', () => c.renderStatus && c.canChangeHudSize() && c.renderStatus.hud_x_asked === 36);
+    assert.deepStrictEqual(['left', 'right', 'up', 'down'].map((d) => c.canMoveHud(d)), [false, false, true, true], 'sideways greyed');
+    const sent = render.received.length;
+    c.moveHud('right'); c.moveHud('left');
+    assert.strictEqual(render.received.length, sent, 'nothing sent sideways');
+    assert(c.canCentreHud(), 'Centre offered: the side place asked is not the centre');
+    c.centreHud();
+    await until('centred as asked', () => render.asked.x === 0 && render.asked.y === 0 && !c.canCentreHud());
+    c.setHudSizeStep(11);
+    await until('85 %', () => c.renderStatus.hud_width_pct === 85);
+    assert(c.canMoveHud('left') && c.canMoveHud('right'), 'sideways again below the whole width');
+    c.close();
+});
+
+test('a press toward the edge the HUD holds the map at keeps the place asked; a press the other way moves it at once', async (render, patch) => {
+    render.hud = 1;
+    Object.assign(patch.map, { hud: 1, hud_width_pct: 85, hud_offset_x: 50 });
+    /* asked 50 px right, held at 36 */
+    Object.assign(render, { hudMax: 100, hudWidth: 85, hudX: 36, hudY: 0, hudMaxX: 36, asked: { w: 85, x: 50, y: 0 } });
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    render.stream(true);
+    await until('on', () => c.renderStatus && c.canChangeHudSize() && c.renderStatus.hud_x_asked === 50);
+    const sent = render.received.length;
+    c.moveHud('right'); c.moveHud('right');
+    assert.strictEqual(render.received.length, sent, 'toward the edge it is held at: nothing sent, the 50 px asked kept');
+    c.moveHud('left');
+    await until('moved left at once', () => c.renderStatus.hud_x === 26 && render.asked.x === 26);
+    await until('saved', () => { const p = patch.received.filter((m) => m.cmd === 'hud-pos').slice(-1)[0]; return p && p.hud_x === 26; });
+    c.close();
+});
+
 test('the HUD map over BMW\'s pop-ups: gives way by default; a flip goes to the render and patchd, the render\'s status shows it; ' +
     'greyed while the HUD is off and for a render without it', async (render, patch) => {
     const c = control();

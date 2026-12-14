@@ -109,7 +109,8 @@ The app is in the head unit's display language.
 - **Size:** how wide the map is on the HUD, 30 % to 100 % of its width on
   the F Series HUD (480x240; at 100 % the map's edges go past what the
   windshield shows, BMW's own gear, speed limit sign and speed sit over its
-  left part, and it cannot move sideways). On the 800x480 HUD 85 % is the widest (wider
+  left part, and it cannot move sideways: Move left and Move right are greyed,
+  the side place set at a narrower size is kept for it). On the 800x480 HUD 85 % is the widest (wider
   is cut off at its edges): the slider goes back to it and the line reads
   `Size: 85 % (widest)`. With a waze-on-cluster released before this it
   stops at 85 % on every HUD.

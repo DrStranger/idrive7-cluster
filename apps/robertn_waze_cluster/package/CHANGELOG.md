@@ -5,8 +5,10 @@
 **Size** under HUD goes up to 100 % on the F Series HUD (480x240): the map
 takes the HUD's whole width, 18 % larger than at 85 %, its edges can go past
 what the windshield shows, BMW's own gear, speed limit sign and speed sit over
-its left part, and it can no longer move sideways (Move up and down still
-work; the side place set at a narrower size is kept for it). On the 800x480
+its left part, and it can no longer move sideways: Move left and Move right
+are greyed there, Move up and down still work, and the side place set at a
+narrower size is kept for it (Centre clears it). A press toward an edge the
+HUD holds the map at no longer moves the saved place the other way. On the 800x480
 HUD 85 % stays the widest: the slider goes back to it and the line reads
 `Size: 85 % (widest)`. Needs the waze-on-cluster released with it; with an
 older one the slider stops at 85 % as before. A driver profile changed

@@ -733,6 +733,8 @@ async function main() {
         size.setStepValue(HUD_SIZE_STEPS);
         await until('100 % there', () => size.text === 'Size: 100 % (widest)' && render.hudWidth === 100 && size.cells['0:Value'] === HUD_SIZE_STEPS);
         await until('100 % saved', () => patch.received.some((m) => m.cmd === 'hud-size' && m.hud_width_pct === 100));
+        await until('the whole width: Move left and right greyed, up and down not', () => byName.wocHudLeft.enabled === false &&
+            byName.wocHudRight.enabled === false && byName.wocHudUp.enabled === true && byName.wocHudDown.enabled === true);
         size.setStepValue(4);
         await until('50 % again', () => size.text === 'Size: 50 %' && render.hudWidth === 50 && size.cells['0:Value'] === 4);
         render.hudMax = undefined;

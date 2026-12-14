@@ -4,7 +4,7 @@
 // page's line in plain words, canFix(), hostedMap(), detailText() and aaOffered() for the
 // simpler page; _carplay() sorts CarPlay's state for them. 2026-12-14, DrStranger: the HUD
 // map's size to 100 %, held to the widest the render's HUD shows (hudMaxPct), said there;
-// the render's size and place as asked in renderShows() and moveHud().
+// the render's size and place as asked in renderShows(), moveHud() and canCentreHud(); canMoveHud().
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
  * sockets. No OAP runtime: the app opens both while one of its pages is
@@ -804,28 +804,47 @@ class WazeClusterControl extends EventEmitter {
         const s = this.renderStatus;
         return s && typeof s.hud_x === 'number' ? [s.hud_x, s.hud_y] : null;
     }
+    /* Whether a move that way can change anything: as the size, except sideways at the whole
+     * width (100 % where the render's HUD shows 100 %, the F Series HUD: no room sideways). */
+    canMoveHud(dir) {
+        const d = MOVES[dir];
+        return !!d && this.canChangeHudSize() && !(d[0] && this.hudWidth() === HUD_MAX_PCT && this.hudMaxPct() === HUD_MAX_PCT);
+    }
     /* Moves it a step (left / right / up / down): the render moves it at once, patchd saves it.
-     * The way it moves goes from where it is; the other keeps the place as asked (the render's
-     * hud_x_asked / hud_y_asked), so a wide map the HUD holds nearer the centre (100 % on the
-     * F Series HUD: no room sideways) keeps the driver's place for a narrower size. */
+     * The way it moves goes from where it is, never against the press from the place asked (the
+     * render's hud_x_asked / hud_y_asked): a place the HUD holds nearer the centre stays as asked
+     * until a press the other way, which moves the map at once. The other way keeps the place as
+     * asked, so a wide map the HUD holds keeps the driver's place for a narrower size. */
     moveHud(dir) {
         const d = MOVES[dir];
         const at = this.hudOffset();
-        if (!d || !at || !this.canChangeHudSize()) {
+        if (!d || !at || !this.canMoveHud(dir)) {
             return;
         }
         const asked = this._askedPos || this._hudAskedPos() || at;
         const clamp = (v) => Math.max(-HUD_MOVE_MAX, Math.min(HUD_MOVE_MAX, v));
-        this._setHudPos(d[0] ? clamp(at[0] + d[0] * HUD_MOVE_PX) : asked[0], d[1] ? clamp(at[1] + d[1] * HUD_MOVE_PX) : asked[1]);
+        const to = (i) => {
+            if (!d[i]) {
+                return asked[i];
+            }
+            const v = clamp(at[i] + d[i] * HUD_MOVE_PX);
+            return d[i] > 0 ? Math.max(asked[i], v) : Math.min(asked[i], v);
+        };
+        const x = to(0), y = to(1);
+        if (x !== asked[0] || y !== asked[1]) {
+            this._setHudPos(x, y);
+        }
     }
     /* The place as asked, from a render that says it; null otherwise. */
     _hudAskedPos() {
         const s = this.renderStatus;
         return s && Number.isInteger(s.hud_x_asked) && Number.isInteger(s.hud_y_asked) ? [s.hud_x_asked, s.hud_y_asked] : null;
     }
+    /* Offered while the map is moved, or a place is asked that the HUD holds nearer the centre. */
     canCentreHud() {
         const at = this.hudOffset();
-        return this.canChangeHudSize() && !!at && (at[0] !== 0 || at[1] !== 0);
+        const asked = this._askedPos || this._hudAskedPos() || at;
+        return this.canChangeHudSize() && !!at && (at[0] !== 0 || at[1] !== 0 || asked[0] !== 0 || asked[1] !== 0);
     }
     centreHud() {
         if (this.canCentreHud()) {
