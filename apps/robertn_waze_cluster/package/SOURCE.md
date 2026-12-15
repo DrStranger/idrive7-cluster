@@ -14,5 +14,7 @@ DrStranger: the copy of the centre screen (On the cluster, Screen copy and Copy 
 rhmiData's application.xml and uiDescription.json, the words in locales/, the code in
 javascript/). 2026-12-15, DrStranger: CarPlay's Test variant and the snapshot of
 the centre screen under More (rhmiData's application.xml and uiDescription.json,
-the words in locales/, the code in javascript/). Upstream's work is otherwise
-unchanged.
+the words in locales/, the code in javascript/). 2026-12-15, DrStranger: Test
+variant gone again; the copy's crops and fine-tune and the HUD's turn arrow under More
+(rhmiData's application.xml and uiDescription.json, the words in locales/, the code in
+javascript/). Upstream's work is otherwise unchanged.

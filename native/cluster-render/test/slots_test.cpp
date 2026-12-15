@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: a probe of another scene in hud's own slot
+ * against a display whose tables still list hud's own scene there after its release (hud_probe_own_leaving). */
 /* Host test for slot arbitration (slots.h): a slot is requested once while
  * any layer wants it and released only after none has for linger_ms, so
  * clients coming and going cause no display traffic; content of the stock
@@ -5226,6 +5228,15 @@ struct ProbeRig {
     int read_err = 0, write_err = 0;
     int retargets = 0;
     HudProbeConfig cfg;
+    /* A display whose tables lag: each of our rows it frees still listed
+     * in this many reports after the release (0: none), though the display
+     * itself has let it go. */
+    int lag = 0;
+    struct Leaving {
+        uint64_t slot, scene;
+        int reports;
+    };
+    std::vector<Leaving> leaving;
 
     /* g_series: hud in 0x323 (alt ended), the standard HUD's slots listed. */
     explicit ProbeRig(bool g_series = false)
@@ -5318,7 +5329,24 @@ struct ProbeRig {
                 t.push_back(s);
             }
         }
+        /* a freed row of ours listed once more by a lagging table (the
+         * display itself has let it go) */
+        for (const Leaving &l : leaving) {
+            SlotInfo s;
+            s.slot = l.slot;
+            s.status = (uint32_t)status_of(l.slot);
+            s.content = l.scene;
+            s.map_status = 1;
+            for (size_t k = 0; k <= t.size(); k++)
+                if (k == t.size() || t[k].slot == l.slot) {
+                    t.insert(t.begin() + k, s);
+                    break;
+                }
+        }
         m.on_slots(t, now);
+        for (size_t k = leaving.size(); k-- > 0;)
+            if (--leaving[k].reports <= 0)
+                leaving.erase(leaving.begin() + k);
     }
     void stock(uint64_t slot, uint64_t content, uint32_t map = 1)
     {
@@ -5374,8 +5402,11 @@ struct ProbeRig {
             const TargetSpec t = port.freed[freed_seen++];
             for (auto &kv : rows)
                 for (size_t k = kv.second.size(); k-- > 0;)
-                    if (kv.second[k].ours && kv.second[k].content == t.scene_id)
+                    if (kv.second[k].ours && kv.second[k].content == t.scene_id) {
+                        if (lag > 0)
+                            leaving.push_back(Leaving{kv.first, t.scene_id, lag});
                         kv.second.erase(kv.second.begin() + k);
+                    }
             for (size_t k = answers.size(); k-- > 0;)
                 if (answers[k].spec.scene_id == t.scene_id)
                     answers.erase(answers.begin() + k);
@@ -5831,6 +5862,76 @@ static void hud_probe_scene_id()
                                                               r.m.status(r.map).state == TargetState::Shown);
 }
 
+
+/* Another scene in hud's own slot, the display's tables lagging behind its
+ * release: the first ones after it still list hud's own scene there. That
+ * is hud's own leaving, not stock content: the probe waits for its release
+ * to settle and a table after that, then asks; one still listing it then
+ * ends the step as before. */
+static void hud_probe_own_leaving()
+{
+    {
+        ProbeRig r;
+        r.start();
+        r.lag = 1;
+        std::string why;
+        ok("own leaving: 0x373 with 0x10004f1 taken", r.probe(0x373, 0x010004f1, 12000, &why));
+        r.run(30);
+        ok("own leaving: the first table after the release still lists 0x1000400 in 0x373, the step goes on",
+           !r.ended() && r.m.hud_probing() && has(logged(), "still lists hud's own scene 0x1000400: waiting for it to leave"));
+        r.run(2000);
+        ok("own leaving: asked for and shown in 0x373 with 0x10004f1, never ended as stock",
+           !r.ended() && r.ours_in(0x373, 0x010004f1) && r.asked_in(0x373) == 1 &&
+               r.port.asked[0].scene_id == 0x010004f1 && r.states() == "moving,asking,shown");
+        r.run(10500);
+        ok("own leaving: its time over: shown", r.ended() && r.ended()->result == "shown" && r.spec_own());
+        r.run(6000);
+        ok("own leaving: back to 0x1000400 in 0x373", r.ours_in(0x373, kPanelScene) &&
+                                                         r.states() == "moving,asking,shown,ended,back");
+    }
+    {
+        /* the release not confirmed: settled after kConfirmMs, the tables
+         * (two, a poll's 500 ms apart) listing hud's own scene meanwhile */
+        ProbeRig r;
+        r.start();
+        r.lag = 2;
+        r.port.confirm = false;
+        std::string why;
+        r.probe(0x373, 0x010004f1, 12000, &why);
+        r.run(800);
+        ok("own leaving, unconfirmed: still waiting, not asked for", !r.ended() && r.asked_in(0x373) == 0 &&
+                                                                    r.m.hud_probing());
+        r.run(2000);
+        ok("own leaving, unconfirmed: settled, then asked for and shown", !r.ended() && r.ours_in(0x373, 0x010004f1) &&
+                                                                           r.states() == "moving,asking,shown");
+    }
+    {
+        /* hud's own scene never leaves the table: after its release settled
+         * and a table asked for since lists it still, ended as it was */
+        ProbeRig r;
+        r.start();
+        r.lag = 1000;
+        std::string why;
+        r.probe(0x373, 0x010004f1, 12000, &why);
+        r.run(1500);
+        const HudProbeEvent *end = r.ended();
+        ok("own leaving, never gone: ended not shown, never asked for, the reason as before",
+           end && end->result == "not_shown" && end->reason == "slot 0x373 shows 0x1000400 (stock)" &&
+               r.asked_in(0x373) == 0);
+        r.lag = 0;
+    }
+    {
+        /* another slot: a table listing stock content there still ends it */
+        ProbeRig r;
+        r.start();
+        r.lag = 1;
+        std::string why;
+        r.probe(0x352, 0, 12000, &why);
+        r.run(2000);
+        ok("own leaving: another slot shown as before", !r.ended() && r.ours_in(0x352, kPanelScene));
+    }
+}
+
 static void hud_probe_display_gone()
 {
     {
@@ -6191,6 +6292,7 @@ static void hud_probe()
     hud_probe_answers();
     hud_probe_mid_table();
     hud_probe_scene_id();
+    hud_probe_own_leaving();
     hud_probe_display_gone();
     hud_probe_ends();
     hud_probe_loss_window();

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen's keys
-// (mirror_*) and their ranges (mirror_keys_error).
+// (mirror_*) and their ranges (mirror_keys_error). 2026-12-15, DrStranger: hud_turn_card, the HUD's turn arrow.
+// 2026-12-15, DrStranger: mirror_crop map by default.
 #include "keys.h"
 
 #include <cstdio>
@@ -37,6 +38,9 @@ void define_keys(cld::Config *cfg)
     cfg->define("hide_bmw_guidance", "1");
     cfg->define("turn_card", "top");
     cfg->define("turn_card_state_file", "/var/opt/waze-on-cluster/state/turn-card.state.conf");
+    /* The HUD's turn arrow over the HUD map (turn_card_setting.h); the
+     * app's choice in turn_card_state_file replaces it. */
+    cfg->define("hud_turn_card", "1");
     /* The turn card's manoeuvres from the navigation's route box
      * (guidance_link.h); 0: the app's example only. */
     cfg->define("guidance", "1");
@@ -69,7 +73,7 @@ void define_keys(cld::Config *cfg)
     cfg->define("mirror_geometry", "1280x480");
     cfg->define("mirror_fps", "10");
     cfg->define("mirror_bitrate", "2M");
-    cfg->define("mirror_crop", "dock_left");
+    cfg->define("mirror_crop", "map");
     cfg->define("mirror_screen_port", "6030");
     cfg->define("mirror_settle_ms", "1000");
     cfg->define("mirror_hold_ms", "10000");

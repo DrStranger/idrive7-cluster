@@ -4,6 +4,8 @@
 // lines no wider than a row (71 characters, or the main page's widest line before the copy).
 // 2026-12-15, DrStranger: the rows of CarPlay's Test variant hint and of the snapshot of the centre
 // screen no wider than a row either.
+// 2026-12-15, DrStranger: Test variant's hint gone; the copy's crops and fine-tune of a render that has
+// it, and the HUD's turn arrow's rows, no wider than a row.
 'use strict';
 /**
  * Offline check of the app's languages (src/i18n.js, locales/*.json and
@@ -17,11 +19,13 @@
  * the HMI's display language picks the locale, English for any other; a
  * word a language lacks is its English; arguments are data; every line of
  * the copy of the centre screen (the main page's and the More page's, as
- * the app writes them) fits one row in every language: at most 71
- * characters (CJK twice as wide), or the main page's widest line before
- * the copy in that language; so does every row of the hint under CarPlay's
- * Test variant and of the snapshot of the centre screen (its button, note
- * and line, with the render's short words), as the app writes them.
+ * the app writes them, the crops of a render with the fine-tune too) fits
+ * one row in every language: at most 71 characters (CJK twice as wide), or
+ * the main page's widest line before the copy in that language; so does
+ * every row of the copy's fine-tune (its line at the render's ends, its
+ * buttons), of the HUD's turn arrow (its checkbox and its line for each
+ * state) and of the snapshot of the centre screen (its button, note and
+ * line, with the render's short words), as the app writes them.
  *
  *   node tools/test_i18n.js
  */
@@ -185,15 +189,21 @@ const WHY = {
     waiting: ['other', 'unknown', 'not_hosted', 'cluster_off', 'blank', ''], starting: [''], showing: [''],
     retrying: ['no_wayland', 'exited', 'no_frames', 'decoder', 'resources'], failed: ['crash', 'resources', 'no_grabber', 'no_access', 'too_many']
 };
+// a render before the fine-tune (no mirror_zoom) with its crops, and one with it with its own
+const TUNE = [{ crops: ['dock_left', 'dock_right', 'full', '128,0,1632,720'] }].concat(['map', 'map_cards', 'full', 'map_route'].map((crop) => ({
+    crops: [crop], mirror_zoom: 0, mirror_dx: 0, mirror_dy: 0, mirror_rect: '822,284,968,412', mirror_crop_now: crop === 'map' ? 'route' : '' })),
+[{ crops: ['map'], mirror_zoom: 0, mirror_dx: 0, mirror_dy: 0, mirror_rect: '396,88,1280,544', mirror_crop_now: 'free' }]);
 const copyLines = () => {
     const lines = new Set();
     ['carplay', 'test'].forEach((mode) => Object.keys(WHY).forEach((state) => WHY[state].forEach((why) => ['phone', 'mirror'].forEach((source) =>
-        ['dock_left', 'dock_right', 'full', '128,0,1632,720'].forEach((crop) => {
-            copy._onRender({ ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 0, hud_state: 'off',
-                hosted: 1, source, mirror: mode, mirror_state: state, mirror_why: why, mirror_screen: 'other', mirror_crop: crop, mirror_fps: 15,
-                mirror_rate: 15, mirror_test_min: 15, mirror_retry_s: 60, mirror_detail: '' });
+        TUNE.forEach((tune) => tune.crops.forEach((crop) => {
+            const fields = Object.assign({}, tune, { mirror_crop: crop });
+            delete fields.crops;
+            copy._onRender(Object.assign({ ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 0, hud_state: 'off',
+                hosted: 1, source, mirror: mode, mirror_state: state, mirror_why: why, mirror_screen: 'other', mirror_fps: 15,
+                mirror_rate: 15, mirror_test_min: 15, mirror_retry_s: 60, mirror_detail: '' }, fields));
             [copy.summary(), copy.mirrorText(), copy.mirrorCropText(), copy.mirrorFpsText(), copy.mirrorTestText()].forEach((l) => lines.add(l));
-        })))));
+        }))))));
     return Array.from(lines);
 };
 const tooWide = [];
@@ -209,23 +219,37 @@ i18n.setHmiLanguage('ENGLISCH__UK');
 copy.close();
 eq(tooWide, [], 'every line of the copy fits a row');
 
-/* ---- the Test variant's hint and the snapshot's rows fit a row ---- */
-// as the app writes them, for every state the render says (src/snapshot.h) with its short words, and the hint after a pick
-const SNAPSHOT_SAYS = { none: [''], waiting: ['waiting for CarPlay on the centre screen (37 s left)'], taking: [''], busy: ['', 'the centre-screen copy\'s grabber is running',
-        'an earlier snapshot\'s grabber (pid 12345) has not gone'],
-    ok: ['', '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05'], failed: ['', 'timeout', 'no grabber', 'no access to wayland-0', 'not a JPEG',
-        'no CarPlay on the centre screen in 120 s'] };
+/* ---- the fine-tune's, the HUD arrow's and the snapshot's rows fit a row ---- */
+// as the app writes them: the fine-tune's line at the render's ends and its buttons; the HUD arrow's checkbox and its line
+// for each state; the snapshot's for every state the render says (src/snapshot.h) with its short words (the crop at the
+// end of them during the copy)
+const SNAPSHOT_SAYS = { none: [''], waiting: ['waiting for CarPlay on the centre screen (37 s left)'], taking: ['', 'the copy paused; winston-grabber running'],
+    busy: ['', 'an earlier snapshot\'s grabber (pid 12345) has not gone'],
+    ok: ['', '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05', '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05, route', '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05, map_cards'],
+    failed: ['', 'timeout', 'no grabber', 'no access to wayland-0', 'not a JPEG', 'no CarPlay on the centre screen in 120 s'] };
+const HUD_CARDS = ['on', 'off', 'no_route', 'no_map', 'later'];
+const SHIFTS = [[0, 0], [-10, -10], [10, 10], [0, -10], [10, 0]];
 const tests = new WazeClusterControl({ renderPath: '/nonexistent/r', patchPath: '/nonexistent/p', pendingPath: '/nonexistent/x', uptime: () => 600 });
 tests.render.link = 'up';
 tests.patch.link = 'up';
 tests._onPatch({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', view: 'map', view_applied: 'map' });
-tests.patch.send = () => {};
-tests.setView('wide');
 const testRows = () => {
-    const rows = new Set(tests.viewHintRows().concat([i18n.t('Snapshot of the centre screen'), i18n.t('Everything on the screen goes into the snapshot')]));
+    const rows = new Set(['Snapshot of the centre screen', 'Everything on the screen goes into the snapshot', 'Larger', 'Smaller', 'Higher', 'Lower',
+        'Reset', 'Turn arrow on the HUD'].map((w) => i18n.t(w)));
+    const status = { ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 1, hud_state: 'showing',
+        mirror: 'carplay', mirror_state: 'showing', source: 'mirror', mirror_crop: 'map', mirror_crop_now: 'free', mirror_rect: '396,88,1280,544' };
+    tests._onRender(Object.assign({}, status));
+    rows.add(tests.mirrorTuneText());
+    [-5, 0, 5].forEach((zoom) => SHIFTS.forEach(([dx, dy]) => {
+        tests._onRender(Object.assign({}, status, { mirror_zoom: zoom, mirror_dx: dx, mirror_dy: dy }));
+        rows.add(tests.mirrorTuneText());
+    }));
+    [0, 1].forEach((on) => HUD_CARDS.forEach((card) => {
+        tests._onRender(Object.assign({}, status, { hud_turn_card: on, hud_card: card }));
+        rows.add(tests.hudTurnCardText());
+    }));
     Object.keys(SNAPSHOT_SAYS).forEach((state) => SNAPSHOT_SAYS[state].forEach((detail) => {
-        tests._onRender({ ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 0, snapshot: state,
-            snapshot_detail: detail });
+        tests._onRender(Object.assign({}, status, { snapshot: state, snapshot_detail: detail }));
         tests.snapshotRows().forEach((r) => rows.add(r));
     }));
     return Array.from(rows).filter((r) => r !== '');
@@ -234,12 +258,12 @@ const tooWideRows = [];
 [{ code: 'en', hmiLanguages: ['ENGLISCH__UK'] }].concat(all).forEach((l) => {
     i18n.setHmiLanguage(l.hmiLanguages[0]);
     const rows = testRows();
-    ok(rows.length >= 12, `${l.code}: the hint's and the snapshot's rows (${rows.length})`);
+    ok(rows.length >= 30, `${l.code}: the fine-tune's, the HUD arrow's and the snapshot's rows (${rows.length})`);
     rows.filter((r) => width(r) > ROW_WIDTH).forEach((r) => tooWideRows.push(`${l.code}: ${width(r)} "${r}"`));
 });
 i18n.setHmiLanguage('ENGLISCH__UK');
 tests.close();
-eq(tooWideRows, [], 'every row of the hint and of the snapshot fits a row');
+eq(tooWideRows, [], 'every row of the fine-tune, the HUD arrow and the snapshot fits a row');
 
 console.log(`i18n: ${all.length} locales, ${used.size} words, ${checks} checks pass`);
 assert(!untranslated.length, `every locale needs a translation of every word:\n  ${untranslated.join('\n  ')}`);

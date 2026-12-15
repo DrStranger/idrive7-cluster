@@ -6,7 +6,9 @@
 // (FeedStatus::source), the newest whole picture for another source's turn (newest_whole), for the centre
 // screen's copy. 2026-12-14, DrStranger: a picture of the source left forgotten (forget_picture), the newest
 // VPP-made part for the phone's standby (newest_part), the whole frame kept to its shape in a host of
-// another shape (whole_place).
+// another shape (whole_place). 2026-12-15, DrStranger: the turn card over the HUD map too, at its own place
+// in the HUD's pixels (set_card, the HUD's turn arrow), card_can_show, hello_size; the HUD arrow's setting
+// and state in the status (hud_turn_card, hud_card); a late refusal of a card's dropped layer (drop_card).
 /* MapFeed: the decoded map as a video layer of the shared cluster renderer
  * (cluster-render, its PROTOCOL.md), and what the app is told about it.
  *
@@ -205,6 +207,8 @@ struct FeedStatus {
     int hud_x_asked = 0, hud_y_asked = 0;    /* in effect may hold to less */
     bool hud_keep_shown = false;   /* the HUD map kept shown over the stock HMI's pop-ups */
     std::string source = "phone";  /* whose picture the cluster shows (MapFeeds): phone or mirror */
+    bool hud_turn_card = true;     /* the HUD's turn arrow's setting (MapFeeds::set_hud_card) */
+    std::string hud_card = "off";  /* and where it is: on, off, no_route, no_map (MapFeeds::status) */
 };
 
 /* Whether a status is worth a log line: its state, reason or target differs
@@ -252,12 +256,21 @@ public:
      * RGBA at x, y of the map's picture; rgba null: none. It has a layer
      * only while the map is shown and its video live (not stalled, before
      * its first frame or refused), on a cluster target of the feed's own
-     * where the picture is shown at its size (not hosted, not scaled, not
-     * the HUD); that layer never asks for or holds the slot or BMW's turn
-     * box. Pixels that differ from the last card's go as one rectangle. */
+     * where the picture is shown at its size (not hosted, not scaled); that
+     * layer never asks for or holds the slot or BMW's turn box. On the HUD
+     * (the HUD's turn arrow) x, y are the HUD's own pixels, whatever size
+     * and place the map has there, the layer over the map's while it is
+     * shown and live on the HUD (not hosted), its guide_hold the map's.
+     * Pixels that differ from the last card's go as one rectangle. */
     void set_card(const std::vector<uint8_t> *rgba, unsigned w, unsigned h, int x, int y);
     /* The card has a layer (for the tests and the status). */
     bool card_drawn() const { return card_layer_ != 0; }
+    /* A card set now would have a layer: the map's is there, shown and
+     * live, where a card can go (as set_card says). */
+    bool card_can_show() const;
+    /* The feed's own target's size in the renderer's last hello; false
+     * before one, or without the target. */
+    bool hello_size(uint32_t *tw, uint32_t *th) const;
     const std::string &target() const { return cfg_.target; }
     /* The HUD map's size (FeedConfig::hud_width_pct), applied at once to a
      * map on the HUD. */
@@ -429,6 +442,8 @@ private:
     /* The card's layer made, moved, shown, hidden or dropped to match the
      * card set and the map's layer. */
     void sync_card();
+    /* The card's layer dropped, its ref kept (dropped_cards_). */
+    void drop_card();
 
     FeedConfig cfg_;
     cr::Client client_;
@@ -450,6 +465,9 @@ private:
     bool card_refused_ = false;   /* the renderer refused its layer: none until the card is set again */
     uint32_t card_layer_ = 0;
     cr::LayerOptions card_lo_;
+    /* the last refs of card layers dropped: a refusal of one that comes
+     * after is not the map's */
+    std::vector<uint32_t> dropped_cards_;
     bool show_due_ = false;   /* visible once the frame waiting has gone */
     /* The newest frame, while held_new_; on a layer that scales, once there
      * is one, unless another feed or the worker has it. */

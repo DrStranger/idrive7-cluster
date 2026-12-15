@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the probe of another scene in hud's own slot
+ * waits while that slot still lists hud's own scene, leaving (HudProbe::settled_seq). */
 /* Slot arbitration: when each display target's scene is published and shown
  * in its slot, for every client of the service at once (README.md
  * "Arbitration").
@@ -979,6 +981,11 @@ private:
         int64_t ms = 0;
         int64_t start_ms = -1, end_at_ms = -1;   /* asked for; its time over */
         uint64_t release_seq = 0;                /* slots_seq_ at hud's release */
+        /* slots_seq_ when hud's own release settled (-1: not yet): in its
+         * own slot, hud's own scene listed by a table no newer is still
+         * leaving, not another's content */
+        int64_t settled_seq = -1;
+        bool leaving_logged = false;             /* its wait for hud's own scene to leave, logged */
         int64_t poll_ms = 0;                     /* the next table asked for while moving */
         int64_t asking_ms = -1, request_ms = -1, shown_at_ms = -1;
         int64_t ended_ms = -1;
@@ -1018,8 +1025,12 @@ private:
     void probe_event(const char *state, int64_t now_ms);
     /* The rows of every listed slot of the probe's range. */
     std::string probe_rows() const;
-    /* A row mapped in slot (map status 1, 2 or 3) of content not ours; null: none. */
-    const SlotInfo *probe_other_row(uint64_t slot) const;
+    /* A row mapped in slot (map status 1, 2 or 3) of content not ours,
+     * other than leaving (hud's own scene still leaving its own slot; 0:
+     * none); null: none. */
+    const SlotInfo *probe_other_row(uint64_t slot, uint64_t leaving = 0) const;
+    /* slot has a row of content mapped (map status 1, 2 or 3). */
+    bool probe_lists(uint64_t slot, uint64_t content) const;
     /* Another target than i with scene_id wanted, requested, kept or
      * loaded; -1: none. */
     int probe_scene_user(int i, uint64_t scene_id) const;

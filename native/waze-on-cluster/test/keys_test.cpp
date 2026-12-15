@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen's keys, their
-// defaults as shipped and their ranges (mirror_keys_error).
+// defaults as shipped and their ranges (mirror_keys_error). 2026-12-15, DrStranger: hud_turn_card on.
 /* Host test of the settings keys (keys.h), as the program loads them: the
  * shipped waze-on-cluster.conf with only the defined keys (no extra_keys),
  * and every key the program reads by name defined. A key the conf sets but
@@ -56,6 +56,8 @@ int main()
     define_keys(&defaults);
     ok("guidance is on by default", defaults.num("guidance") == 1);
     ok("the turn card at the top by default", defaults.str("turn_card") == "top");
+    ok("the HUD's turn arrow on by default and as shipped", defaults.str("hud_turn_card") == "1" &&
+                                                              shipped.str("hud_turn_card") == "1");
     ok("the hooks' socket where patch/inmem.js names it", defaults.str("guidance_socket") == "/run/waze-on-cluster/guidance.sock" &&
                                                               shipped.str("guidance_socket") == defaults.str("guidance_socket"));
     std::string bad;

@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0
      Copyright (C) 2026 Robert Nisipeanu
-     Modified 2026-12-13 by DrStranger: the HUD slot probe ("Probing the HUD's slots"). -->
+     Modified 2026-12-13 by DrStranger: the HUD slot probe ("Probing the HUD's slots").
+     Modified 2026-12-15 by DrStranger: a probe in hud's own slot waits for hud's own scene to leave ("Probing
+     the HUD's slots", step 1). -->
 
 # cluster-render protocol, version 1
 
@@ -1192,7 +1194,15 @@ then shown):
    S is asked for only once a slot table the KOMBI reports after that has S
    enabled (status 1 or 2) with nothing else mapped there, within 3000 ms;
    the F Series HUD's KOMBI disables 0x350-0x352 while `hud` is in 0x371 or
-   0x373. Not so: `ended`, `not_shown`, nothing asked for in S.
+   0x373. Not so: `ended`, `not_shown`, nothing asked for in S. Another
+   scene in `hud`'s own slot: a table may still list `hud`'s own scene there
+   right after its release (the KOMBI answers before the unmap reaches it).
+   That is `hud`'s own scene leaving, not content in S: the step waits until
+   the release has settled (as any release: confirmed and unsubscribed, or
+   1000 ms) and asks for a table then; one of those that still lists it ends
+   the step as content in S (`slot 0x373 shows 0x1000400 (stock)`), and
+   still listed at 3000 ms it ends `slot 0xS still shows 0xC (hud's own,
+   leaving) after 3000 ms`.
 2. `asking`: one request into S, never another (not even the map again
    that the service otherwise repeats while a starting display shows
    nothing). Refused, parked behind other content, no answer within 5000

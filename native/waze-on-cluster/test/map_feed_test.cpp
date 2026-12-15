@@ -3,6 +3,7 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD map's widest size by the
 // HUD's size (100 % on 480x240, 85 % on the others). 2026-12-14, DrStranger: the whole frame in a host
 // (whole_in_host) and MapFeeds' two sources, the phone's map and the centre screen's copy (cluster_sources).
+// 2026-12-15, DrStranger: the HUD's turn arrow (hud_turn_arrow, hud_arrow_with_copy, hud_arrow_refused).
 /* Host test of the map feed (map_feed.h) against the shared cluster renderer
  * (cluster-render, the CR tree) on fake display backends, over its socket:
  * - the map is a contending content layer on the map target, covering the
@@ -112,7 +113,21 @@
  *   turned off and on, a HUD made just before the switch, or one with
  *   nothing of the phone's yet; the host gone, the phone's at once and
  *   never the copy on the map's own slot; no part for the decoder, no turn
- *   card, the status's and the report's source. */
+ *   card, the status's and the report's source;
+ * - the HUD's turn arrow (hud_turn_arrow): an image layer over the HUD map
+ *   at its own place for the HUD's size (800x480: 235x96 at 496,108), the
+ *   arrow drawn for it, that never asks for or holds the slot or keeps the
+ *   HUD over pop-ups, its guide_hold the map's; where it was whatever the
+ *   HUD map's size and place; its pixels replaced on the same layer; none
+ *   without a manoeuvre (no_route), with the setting off (off), while the
+ *   map's picture is blank, its video stalled or the HUD off (no_map), back
+ *   with them; with the cluster's map in a theme's window and the copy on
+ *   the cluster (hud_arrow_with_copy): no card in the window or on the map
+ *   slot, the arrow on the HUD all along, following the phone's stream and
+ *   not the copy's; the renderer refusing it (hud_arrow_refused): none,
+ *   no_map, asked again with the next manoeuvre, a refusal of one dropped
+ *   since not the HUD map's, on the F Series HUD (480x240) at 258,62,
+ *   176x72, and made again for another HUD size in a later hello. */
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -1187,6 +1202,9 @@ struct OldRenderer {
     std::vector<std::string> ops;
     bool packed = false, fresh = false;
     std::string targets = "map:1088x480,panel:1920x720";   /* its hello's */
+    /* layer_events: each video layer reported shown as it is made;
+     * refuse_images: each image layer refused (an error event) */
+    bool layer_events = false, refuse_images = false;
 
     OldRenderer()
     {
@@ -1239,9 +1257,31 @@ struct OldRenderer {
                 const std::string h = cr::encode(cr::kJson, cr::json_object(kv));
                 if (write(cfd, h.data(), h.size()) != (ssize_t)h.size())
                     std::printf("old renderer: hello not written\n");
+            } else if ((layer_events || refuse_images) && j["op"] == "layer" && !j["kind"].empty()) {
+                std::string e;
+                if (j["kind"] == "image" && refuse_images)
+                    e = cr::json_object({{"ev", cr::json_quote("error")}, {"op", cr::json_quote("layer")},
+                                         {"ref", j["ref"]}, {"reason", cr::json_quote("too many layers")}});
+                else if (j["kind"] == "video" && layer_events)
+                    e = cr::json_object({{"ev", cr::json_quote("layer")}, {"ref", j["ref"]},
+                                         {"state", cr::json_quote("shown")}, {"reason", cr::json_quote("")}});
+                if (!e.empty()) {
+                    const std::string h = cr::encode(cr::kJson, e);
+                    if (write(cfd, h.data(), h.size()) != (ssize_t)h.size())
+                        std::printf("old renderer: event not written\n");
+                }
             }
         }
         in.erase(0, off);
+    }
+    /* the last layer op of a kind ("" any) */
+    std::string layer_op(const char *kind) const
+    {
+        const std::string k = std::string("\"kind\":\"") + kind + "\"";
+        for (auto o = ops.rbegin(); o != ops.rend(); ++o)
+            if (o->find("\"layer\"") != std::string::npos && o->find(k) != std::string::npos)
+                return *o;
+        return std::string();
     }
     /* the last layer op */
     std::string layer_op() const
@@ -2758,6 +2798,267 @@ static void turn_card()
        !card_layer(&r) && !r.feed->card_drawn() && r.st().state == "showing");
 }
 
+
+/* The image layer on the target, if the renderer has one. */
+static const crs::Layer *image_on(Rig &r, const char *target)
+{
+    for (const crs::Layer *l : r.svc->compositor().layers())
+        if (r.svc->slots().targets()[l->target()].name == target && std::string(l->kind()) == "image")
+            return l;
+    return nullptr;
+}
+
+/* The target's scene has these RGBA pixels. */
+static bool has_pixels(Rig &r, const char *target, const std::vector<uint8_t> &px)
+{
+    crs::FakeGraph *g = r.gpu.graph(target);
+    bool with = false;
+    if (g)
+        for (const auto &kv : g->shown.buffers)
+            with = with || kv.second.px == px;
+    return with;
+}
+
+/* The HUD's turn arrow (MapFeeds::set_hud_card) over the HUD map alone on
+ * the 800x480 HUD: at its own place whatever the map's size and place,
+ * only while the map is shown and live and a manoeuvre is there. */
+static void hud_turn_arrow()
+{
+    const std::vector<uint8_t> f = phone_atlas(5);
+    Rig b(false, 6000, false, true, true);
+    b.feed.reset();
+    FeedConfig fc;
+    fc.socket = b.path;
+    fc.video.level_bits = 0;
+    fc.video.stall_ms = 6000;
+    MapFeeds feeds(fc, false, true, 10);
+    feeds.set_stream(true, false, Picture::Shown);
+    std::vector<uint8_t> spare;
+    bool frames = true;
+    const auto pump = [&](int64_t ms) {
+        for (int64_t t = 0; t < ms; t += 5) {
+            b.now += 5;
+            if (frames && t % 65 == 0) {
+                spare.assign(f.begin(), f.end());
+                feeds.offer(&spare, (uint64_t)b.now, b.now);
+            }
+            for (int round = 0, waits = 0; round < 400; round++) {
+                std::vector<pollfd> fds;
+                const size_t first = b.svc->poll_fds(&fds);
+                const int n = ::poll(fds.data(), fds.size(), 0);
+                b.port.tick(b.now);
+                b.svc->after_poll(fds, first, b.now);
+                const bool pending = feeds.hud_feed() && feeds.hud_feed()->wants_write();
+                const bool wait = scaling(feeds, b.now) && waits < 2000;
+                if (wait) {
+                    usleep(1000);
+                    waits++;
+                    round--;
+                }
+                feeds.poll(b.now);
+                if (round > 0 && n <= 0 && !pending && !wait)
+                    break;
+            }
+        }
+    };
+    const auto st = [&]() { return feeds.status("decode"); };
+    pump(2000);
+    ok("hud arrow: the HUD map alone showing, no manoeuvre: no arrow, the status no_route, the setting on",
+       st().hud_state == "showing" && !image_on(b, "hud") && st().hud_card == "no_route" && st().hud_turn_card);
+    Maneuver m;
+    m.kind = Maneuver::Left;
+    m.distance = "200 m";
+    m.road = "Rua Exemplo";
+    feeds.set_maneuver(m);
+    pump(300);
+    const crs::Layer *c = image_on(b, "hud");
+    const crs::Layer *map = video_on(b, "hud");
+    ok("hud arrow: an image layer on the HUD, 235x96 at 496,108 (the 800x480 HUD's place), over the map, shown",
+       c && map && c->params.visible && c->params.rect.x == 496 && c->params.rect.y == 108 && c->params.rect.w == 235 &&
+           c->params.rect.h == 96 && c->params.z == map->params.z + 1 && st().hud_state == "showing" &&
+           feeds.hud_feed()->card_drawn() && st().hud_card == "on");
+    ok("hud arrow: it neither asks for nor holds the slot or keeps the HUD over pop-ups, its guide_hold the map's",
+       c && map && !c->params.contend && c->params.yield && c->params.guide_hold == map->params.guide_hold);
+    std::vector<uint8_t> want;
+    render_hud_card(m, &want, 4.0f / 3);
+    ok("hud arrow: its pixels the arrow drawn for the 800x480 HUD (4/3)", has_pixels(b, "hud", want));
+    ok("hud arrow: never on the cluster's targets", !image_on(b, "map") && !image_on(b, "panel"));
+    const int mx = map ? map->params.rect.x : -1, mw = map ? (int)map->params.rect.w : -1;
+    feeds.set_hud_width(85);
+    pump(300);
+    feeds.set_hud_offset(40, -30);
+    pump(300);
+    c = image_on(b, "hud");
+    map = video_on(b, "hud");
+    ok("hud arrow: the HUD map made 85 % wide and moved, the arrow where it was",
+       c && map && (map->params.rect.x != mx || (int)map->params.rect.w != mw) && c->params.rect.x == 496 &&
+           c->params.rect.y == 108 && c->params.visible && st().hud_card == "on");
+    m.distance = "150 m";
+    feeds.set_maneuver(m);
+    pump(300);
+    render_hud_card(m, &want, 4.0f / 3);
+    ok("hud arrow: another distance replaces its pixels, the same layer", image_on(b, "hud") == c &&
+                                                                         has_pixels(b, "hud", want));
+    feeds.set_hud_card(false);
+    pump(300);
+    ok("hud arrow: the setting off: none, the status off", !image_on(b, "hud") && st().hud_card == "off" &&
+                                                             !st().hud_turn_card && st().hud_state == "showing");
+    feeds.set_hud_card(true);
+    pump(300);
+    ok("hud arrow: on again: back", image_on(b, "hud") && st().hud_card == "on" && st().hud_turn_card);
+    feeds.set_stream(true, false, Picture::Blank);
+    pump(300);
+    ok("hud arrow: the map's picture blank (the map hidden): none, no_map", !image_on(b, "hud") &&
+                                                                            st().hud_card == "no_map");
+    feeds.set_stream(true, false, Picture::Shown);
+    pump(1500);
+    c = image_on(b, "hud");
+    ok("hud arrow: shown again with the map", c && c->params.visible && c->params.rect.x == 496 && st().hud_card == "on");
+    frames = false;
+    pump(6100);
+    ok("hud arrow: the HUD map's video stalled: none, no_map", !image_on(b, "hud") && !feeds.hud_feed()->card_drawn() &&
+                                                                st().hud_card == "no_map");
+    frames = true;
+    pump(2500);
+    ok("hud arrow: frames again: the map and its arrow back", image_on(b, "hud") && st().hud_state == "showing" &&
+                                                                 st().hud_card == "on");
+    feeds.set_maneuver(Maneuver());
+    pump(300);
+    ok("hud arrow: no manoeuvre any more: none, no_route", !image_on(b, "hud") && st().hud_card == "no_route");
+    feeds.set_stream(true, false, Picture::Blank);
+    pump(300);
+    ok("hud arrow: no manoeuvre and the map hidden: no_map", !image_on(b, "hud") && st().hud_card == "no_map");
+    feeds.set_stream(true, false, Picture::Shown);
+    pump(1500);
+    feeds.set_maneuver(m);
+    feeds.set_hud(false);
+    pump(300);
+    ok("hud arrow: the HUD off: no layer at all, no_map, the setting kept", !image_on(b, "hud") &&
+                                                                          st().hud_card == "no_map" && st().hud_turn_card);
+    feeds.set_hud(true);
+    pump(2500);
+    c = image_on(b, "hud");
+    ok("hud arrow: the HUD on again: its arrow with it, at its place", c && c->params.rect.x == 496 &&
+                                                                       c->params.rect.y == 108 && st().hud_card == "on");
+}
+
+/* The HUD's arrow with the cluster's map in a theme's window: no card in
+ * the window (the cluster's card is never drawn hosted), the arrow on the
+ * HUD with the phone's map and with the copy on the cluster, following the
+ * phone's stream. */
+static void hud_arrow_with_copy()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), c1 = copy_atlas(1);
+    Two t(false, true, false);
+    t.pump(2500, &p1, &c1);
+    t.feeds->set_turn_card(true, true);
+    Maneuver m;
+    m.kind = Maneuver::Right;
+    m.distance = "300 m";
+    t.feeds->set_maneuver(m);
+    t.pump(500, &p1, &c1);
+    ok("hud arrow, hosted: the phone's map in the window, no card there or on the map slot; the arrow on the HUD",
+       t.feeds->cluster_source() == Source::Phone && t.st().hosted && !image_on(t.b, "panel") &&
+           !image_on(t.b, "map") && image_on(t.b, "hud") && t.st().hud_card == "on");
+    t.feeds->set_cluster_source(Source::Mirror, t.b.now);
+    t.pump(1500, &p1, &c1);
+    const crs::Layer *c = image_on(t.b, "hud");
+    ok("hud arrow: the copy on the cluster, the HUD the phone's: its arrow stays, nothing in the window",
+       t.feeds->cluster_source() == Source::Mirror && c && c->params.visible && t.st().hud_card == "on" &&
+           !image_on(t.b, "panel") && !image_on(t.b, "map") && t.hud_phone() && !t.hud_lit);
+    t.feeds->set_stream(Source::Phone, false, false, Picture::None);
+    t.pump(500, nullptr, &c1);
+    ok("hud arrow: the phone's stream not live, the copy still on the cluster: none, no_map",
+       !image_on(t.b, "hud") && t.st().hud_card == "no_map" && t.feeds->cluster_source() == Source::Mirror);
+    t.feeds->set_stream(Source::Phone, true, false, Picture::Shown);
+    t.pump(2500, &p1, &c1);
+    ok("hud arrow: the phone's stream live again: the arrow back over the HUD's map",
+       image_on(t.b, "hud") && t.st().hud_card == "on" && !t.hud_lit && !t.hud_bit);
+}
+
+/* The renderer refusing the arrow's layer: none, no_map; the next
+ * manoeuvre asks again. On the F Series HUD (480x240) at 258,62, 176x72;
+ * a later hello with the 800x480 HUD: drawn and placed again for it. */
+static void hud_arrow_refused()
+{
+    OldRenderer r;
+    r.targets = "map:1088x480,panel:1920x720,hud:480x240";
+    r.layer_events = true;
+    r.refuse_images = true;
+    FeedConfig fc;
+    fc.socket = r.path;
+    MapFeeds feeds(fc, false, true, 10);
+    feeds.set_stream(true, false, Picture::Shown);
+    int64_t now = 100000;
+    auto run = [&] {
+        for (int i = 0; i < 200; i++) {
+            now += 5;
+            r.poll();
+            feeds.poll(now);
+            r.poll();
+        }
+    };
+    /* the layer op's rect */
+    auto rect = [](const std::string &op, long *x, long *y, long *w, long *h) {
+        cr::Json j;
+        if (op.empty() || !cr::parse_json(op, &j))
+            return false;
+        *x = std::strtol(j["x"].c_str(), nullptr, 10);
+        *y = std::strtol(j["y"].c_str(), nullptr, 10);
+        *w = std::strtol(j["w"].c_str(), nullptr, 10);
+        *h = std::strtol(j["h"].c_str(), nullptr, 10);
+        return true;
+    };
+    run();
+    Maneuver m;
+    m.kind = Maneuver::SlightRight;
+    m.distance = "1,5 km";
+    feeds.set_maneuver(m);
+    run();
+    long x = 0, y = 0, w = 0, h = 0;
+    const bool asked = rect(r.layer_op("image"), &x, &y, &w, &h);
+    ok("hud arrow on the F Series HUD: asked for at 258,62, 176x72",
+       asked && x == 258 && y == 62 && w == 176 && h == 72);
+    ok("hud arrow refused: no layer, no_map, the HUD map as it was",
+       !feeds.hud_feed()->card_drawn() && feeds.status("d").hud_card == "no_map" &&
+           !r.layer_op("video").empty());
+    r.refuse_images = false;
+    const size_t ops = r.ops.size();
+    run();
+    ok("hud arrow refused: not asked again by itself", std::count_if(r.ops.begin() + ops, r.ops.end(), [](const std::string &o) {
+                                                            return o.find("\"kind\":\"image\"") != std::string::npos;
+                                                        }) == 0);
+    m.distance = "1,4 km";
+    feeds.set_maneuver(m);
+    run();
+    ok("hud arrow: the next manoeuvre asks again, drawn", feeds.hud_feed()->card_drawn() &&
+                                                            feeds.status("d").hud_card == "on" &&
+                                                            rect(r.layer_op("image"), &x, &y, &w, &h) && x == 258 &&
+                                                            y == 62);
+    /* refused after it was dropped (the setting off before the renderer
+     * answered): not the HUD map's refusal */
+    r.refuse_images = true;
+    feeds.set_hud_card(false);
+    run();
+    feeds.set_hud_card(true);
+    feeds.set_hud_card(false);
+    run();
+    ok("hud arrow: refused once dropped: the HUD map not taken as refused, still showing",
+       feeds.status("d").hud_state == "showing" && feeds.status("d").hud_card == "off" &&
+           !feeds.hud_feed()->card_drawn());
+    r.refuse_images = false;
+    feeds.set_hud_card(true);
+    run();
+    ok("hud arrow: on again: drawn", feeds.hud_feed()->card_drawn() && feeds.status("d").hud_card == "on");
+    r.targets = "map:1088x480,panel:1920x720,hud:800x480";
+    r.hang_up();
+    run();
+    run();
+    ok("hud arrow: a hello with the 800x480 HUD: drawn and placed again for it (235x96 at 496,108)",
+       rect(r.layer_op("image"), &x, &y, &w, &h) && x == 496 && y == 108 && w == 235 && h == 96 &&
+           feeds.hud_feed()->card_drawn());
+}
+
 int main()
 {
     signal(SIGPIPE, SIG_IGN);
@@ -2779,6 +3080,9 @@ int main()
     copy_standby_clean();
     vpp_standby();
     copy_host_rebuild();
+    hud_turn_arrow();
+    hud_arrow_with_copy();
+    hud_arrow_refused();
     Rig r;
     r.pump(100);
     const crs::Layer *l = r.map_layer();

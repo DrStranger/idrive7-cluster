@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: --hud, the HUD's turn arrows
+// (render_hud_card), at scale 1 (the F Series HUD's) or another (--hud=1.333: the 800x480 HUD's).
 /* Writes every kind of turn card, over a map-coloured ground, as one PAM
  * picture (RGB_ALPHA), to look at the drawing; "compact" the compact cards
  * (below the arrow), "eta" each with an arrival time and a time left, under
  * an hour on some and over on others; "scripts" the road names in the
  * scripts the road font's packs draw (fonts/ in this tree), before and after
- * a cut:
+ * a cut; "--hud" the HUD's turn arrows instead (render_hud_card, its plate
+ * black as the HUD shows it), "--hud=S" at scale S:
  *
- *   make build/host/turn_card_preview && build/host/turn_card_preview [compact] [eta] [scripts] > cards.pam
+ *   make build/host/turn_card_preview && build/host/turn_card_preview [compact] [eta] [scripts] [--hud[=S]] > cards.pam
  */
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -19,14 +23,25 @@ using namespace woc;
 
 int main(int argc, char **argv)
 {
-    bool compact = false, eta = false, scripts = false;
+    bool compact = false, eta = false, scripts = false, hud = false;
+    float scale = 1;
     for (int i = 1; i < argc; i++) {
-        compact = compact || std::string(argv[i]) == "compact";
-        eta = eta || std::string(argv[i]) == "eta";
-        scripts = scripts || std::string(argv[i]) == "scripts";
+        const std::string a = argv[i];
+        compact = compact || a == "compact";
+        eta = eta || a == "eta";
+        scripts = scripts || a == "scripts";
+        if (a == "--hud" || a.compare(0, 6, "--hud=") == 0) {
+            hud = true;
+            if (a.size() > 6)
+                scale = std::strtof(a.c_str() + 6, nullptr);
+            if (!(scale > 0.25f && scale < 8))
+                scale = 1;
+        }
     }
     card_pack_dir(WOC_FONTS);
-    const unsigned ch = compact ? kTurnCardCompactH : kTurnCardH;
+    unsigned cw = kTurnCardW, ch = compact ? kTurnCardCompactH : kTurnCardH;
+    if (hud)
+        hud_card_size(scale, &cw, &ch);
     struct Case {
         Maneuver::Kind kind;
         int exit;
@@ -82,7 +97,7 @@ int main(int argc, char **argv)
     const int n = scripts ? sizeof script_cases / sizeof script_cases[0] : sizeof cases / sizeof cases[0], cols = 2,
               pad = 12;
     const int rows = (n + cols - 1) / cols;
-    const int W = cols * (int)kTurnCardW + (cols + 1) * pad, H = rows * (int)ch + (rows + 1) * pad;
+    const int W = cols * (int)cw + (cols + 1) * pad, H = rows * (int)ch + (rows + 1) * pad;
     std::vector<uint8_t> img((size_t)W * H * 4);
     for (int i = 0; i < W * H; i++) {
         img[i * 4] = 92, img[i * 4 + 1] = 110, img[i * 4 + 2] = 96, img[i * 4 + 3] = 255;
@@ -107,11 +122,14 @@ int main(int argc, char **argv)
             m.remaining = ls;
         }
         std::vector<uint8_t> card;
-        render_turn_card(m, &card, compact);
-        const int ox = pad + (k % cols) * ((int)kTurnCardW + pad), oy = pad + (k / cols) * ((int)ch + pad);
+        if (hud)
+            render_hud_card(m, &card, scale);
+        else
+            render_turn_card(m, &card, compact);
+        const int ox = pad + (k % cols) * ((int)cw + pad), oy = pad + (k / cols) * ((int)ch + pad);
         for (unsigned y = 0; y < ch; y++)
-            for (unsigned x = 0; x < kTurnCardW; x++) {
-                const uint8_t *s = &card[(y * kTurnCardW + x) * 4];
+            for (unsigned x = 0; x < cw; x++) {
+                const uint8_t *s = &card[(y * cw + x) * 4];
                 uint8_t *d = &img[((size_t)(oy + y) * W + ox + x) * 4];
                 const float a = s[3] / 255.0f;
                 for (int c = 0; c < 3; c++)

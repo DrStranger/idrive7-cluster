@@ -9,6 +9,9 @@
 // and the For checks line (Copy, in three rows), all only with a render that has the copy.
 // 2026-12-15, DrStranger: CarPlay's Test variant (a drop-down of patchd's views) with the hint
 // under it, and For checks' Snapshot of the centre screen, its note and its line in three rows.
+// 2026-12-15, DrStranger: Test variant and its hint gone again; under Screen copy the fine-tune (the
+// scale and shift line, Larger, Smaller, Higher, Lower, Reset) while the copy is chosen, with a
+// render that has it; under HUD the Turn arrow on the HUD checkbox and its line.
 /**
  * robertn_waze_cluster - the control panel for the native
  * waze-on-cluster tool, which puts the CarPlay cluster map on the instrument
@@ -31,16 +34,16 @@
  * Clusters theme hosts the map, which greys the card's rows) and Own
  * settings for this driver (profile_sync.js) with its line; Screen copy
  * (experimental), shown only while the render has the copy: what the copy
- * does, Crop, Frame rate and the test (a press each, sent to the render
- * alone); CarPlay:
- * Status, Test variant (a drop-down of patchd's views, the variants of the
- * patch to test in the car, shown only with a patchd that has them while
- * CarPlay's patch is in effect or its Patch can act, greyed while patchd is
- * busy or not reachable; a pick is CarPlay's Patch with that view) and the
- * two rows of the hint after a pick, Patch (shown only while it can act), Remove patch
+ * does, Crop, the fine-tune (the scale and shift line, Larger, Smaller,
+ * Higher, Lower and Reset: shown only while the copy is chosen or tested,
+ * with a render that has the fine-tune), Frame rate and the test (a press
+ * each, sent to the render alone); CarPlay:
+ * Status, Patch (shown only while it can act), Remove patch
  * (shown while it can act; the first press only asks for a second within ARM_MS),
  * CarPlay Wi-Fi, and the restart's two rows again; HUD (experimental):
- * HUD map, Keep HUD map over BMW's pop-ups, the Size slider, Position with
+ * HUD map, Keep HUD map over BMW's pop-ups, Turn arrow on the HUD (a
+ * checkbox, sent to the render alone) and its line (shown only with a
+ * render that draws the arrow), the Size slider, Position with
  * Move left, Move right, Move up, Move down and Centre, all shown only
  * while Show on includes the HUD; Android Auto: show / hide (none where
  * Android Auto is not supported or built in and no patch of ours is left
@@ -96,7 +99,7 @@ const OnlineApp = require('oap-sdk/src/core/OnlineApp.js');
 const logging = require('oap-sdk/src/logging/logging');
 const someipBuilders = require('oap-sdk/src/someip/someipBuilders');
 const i18n = require('./i18n.js');
-const { WazeClusterControl, ZOOM_STEP, SHOWN_ON, MIRROR_MODES, MIRROR_DETAIL_ROWS, VIEWS, SNAPSHOT_ROWS } = require('./waze_cluster_control.js');
+const { WazeClusterControl, ZOOM_STEP, SHOWN_ON, MIRROR_MODES, MIRROR_DETAIL_ROWS, SNAPSHOT_ROWS } = require('./waze_cluster_control.js');
 const { LogsControl, ROWS: LOGS_ROWS } = require('./logs_control.js');
 const { ProfileSync, sessionReader } = require('./profile_sync.js');
 
@@ -171,9 +174,15 @@ const MIRROR_TEST_NAME = 'wocMirrorTest';
 /* the render's words about the copy, in MIRROR_DETAIL_ROWS rows (waze_cluster_control.js mirrorDetailRows) */
 const MIRROR_DETAIL_NAMES = Array.from({ length: MIRROR_DETAIL_ROWS }, (_, i) => `wocMirrorDetail${i ? i + 1 : ''}`);
 const MIRROR_ROW_NAMES = [HEAD_MIRROR_NAME, MIRROR_STATUS_NAME, MIRROR_CROP_NAME, MIRROR_FPS_NAME, MIRROR_TEST_NAME].concat(MIRROR_DETAIL_NAMES);
-/* CarPlay's Test variant (patchd's views) and the two rows of the hint after a pick */
-const VIEW_NAME = 'wocView';
-const VIEW_HINT_NAMES = ['wocViewHint', 'wocViewHint2'];
+/* the copy's fine-tune: its line and buttons, shown only while the copy is chosen with a render that has it */
+const MIRROR_TUNE_NAME = 'wocMirrorTune';
+const MIRROR_ZOOM_NAMES = { larger: 'wocMirrorLarger', smaller: 'wocMirrorSmaller' };
+const MIRROR_SHIFT_NAMES = { up: 'wocMirrorHigher', down: 'wocMirrorLower' };
+const MIRROR_RESET_NAME = 'wocMirrorReset';
+const MIRROR_TUNE_NAMES = [MIRROR_TUNE_NAME].concat(Object.values(MIRROR_ZOOM_NAMES), Object.values(MIRROR_SHIFT_NAMES), [MIRROR_RESET_NAME]);
+/* the HUD's turn arrow: its checkbox and line, among the HUD's rows, shown only with a render that draws it */
+const HUD_TURN_NAME = 'wocHudTurn';
+const HUD_TURN_STATUS_NAME = 'wocHudTurnStatus';
 /* the snapshot of the centre screen under For checks: the button, its note and its line in SNAPSHOT_ROWS rows */
 const SNAPSHOT_NAME = 'wocSnapshot';
 const SNAPSHOT_NOTE_NAME = 'wocSnapshotNote';
@@ -223,7 +232,8 @@ class WazeClusterApp extends OnlineApp {
         this._hudShown = false;     /* the HUD's rows shown: as Show on last said */
         this._clusterShown = true;  /* Show on includes the cluster: as it last said */
         this._mirrorShown = false;  /* the copy's rows shown: as the render last said whether it has the copy */
-        this._viewShown = false;    /* Test variant shown: as patchd last said outside an operation */
+        this._tuneShown = false;    /* the copy's fine-tune shown: as the render last said (has it, the copy chosen) */
+        this._hudTurnShown = false; /* the HUD's turn arrow shown: as the render last said whether it draws it */
         this._snapshotShown = false; /* the snapshot's rows shown: as the render last said whether it takes one */
         this._qr = { url: undefined, file: null, chain: Promise.resolve() };
         this._sawForeground = false;
@@ -307,8 +317,8 @@ class WazeClusterApp extends OnlineApp {
             .concat(Object.values(HUD_MOVE_NAMES), [HUD_CENTRE_NAME, CAPTURE_NAME, CAPTURE_STATUS,
                 LOGS_NAME, LOGS_SAVE, LOGS_STATUS, LOGS_QR, LOGS_URL], LOGS_ROW_NAMES,
             [MORE_NAME, FIX_NAME, RESTART2_NAME, RESTART_STATUS2_NAME, HEAD_CARPLAY_NAME, HEAD_AA_NAME, AA_MORE_NAME,
-                HEAD_CHECKS_NAME, MAP_DETAIL_NAME, MIRROR_NAME], MIRROR_ROW_NAMES,
-            [VIEW_NAME, SNAPSHOT_NAME, SNAPSHOT_NOTE_NAME], VIEW_HINT_NAMES, SNAPSHOT_STATUS_NAMES);
+                HEAD_CHECKS_NAME, MAP_DETAIL_NAME, MIRROR_NAME], MIRROR_ROW_NAMES, MIRROR_TUNE_NAMES,
+            [SNAPSHOT_NAME, SNAPSHOT_NOTE_NAME, HUD_TURN_NAME, HUD_TURN_STATUS_NAME], SNAPSHOT_STATUS_NAMES);
         names.forEach((name) => { this._components[name] = rhmi.getByName(name); });
         const missing = names.filter((name) => !this._components[name]);
         if (missing.length) {
@@ -351,6 +361,12 @@ class WazeClusterApp extends OnlineApp {
             this._control.toggleHudKeep();
             this._render();
         });
+        this._bind(HUD_TURN_NAME, () => {
+            /* as for the turn box: the render's answer decides the tick */
+            delete this._written[`selected:${HUD_TURN_NAME}`];
+            this._control.toggleHudTurnCard();
+            this._render();
+        });
         this._bind(PROFILE_NAME, () => {
             /* as for the turn box: patchd's answer decides the tick */
             delete this._written[`selected:${PROFILE_NAME}`];
@@ -371,18 +387,17 @@ class WazeClusterApp extends OnlineApp {
             this._control.setMirror(MIRROR_MODES[ev && ev.row]);
             this._render();
         }));
-        /* CarPlay's view: a pick is CarPlay's Patch with it; as for Show on, the drop-down shows the control's */
-        this._components[VIEW_NAME].on('action', (ev) => this._press(VIEW_NAME, () => {
-            delete this._written[`cell:${VIEW_NAME}:SelectedItem`];
-            this._control.setView(VIEWS[ev && ev.row]);
-            this._render();
-        }));
         /* one picture of the centre screen, to the render alone; its next status says how it goes */
         this._bind(SNAPSHOT_NAME, () => this._control.takeSnapshot());
         /* the copy's crop and frame rate, each the next in turn, and the test; the render's next status shows them */
         this._bind(MIRROR_CROP_NAME, () => this._control.nextMirrorCrop());
         this._bind(MIRROR_FPS_NAME, () => this._control.nextMirrorFps());
         this._bind(MIRROR_TEST_NAME, () => this._control.testMirror());
+        /* the copy's fine-tune, one command a press; the render's next status shows it */
+        this._bind(MIRROR_ZOOM_NAMES.larger, () => this._control.zoomMirror(1));
+        this._bind(MIRROR_ZOOM_NAMES.smaller, () => this._control.zoomMirror(-1));
+        Object.keys(MIRROR_SHIFT_NAMES).forEach((dir) => this._bind(MIRROR_SHIFT_NAMES[dir], () => this._control.shiftMirror(dir)));
+        this._bind(MIRROR_RESET_NAME, () => this._control.resetMirrorTune());
         /* the SDK writes the slider's new step after telling it: the slider
          * shows that step then, and the control's (a step past the widest
          * the HUD shows goes back to the widest) is written again after that */
@@ -755,8 +770,8 @@ class WazeClusterApp extends OnlineApp {
             this._hudShown = shownOnNow === 'hud' || shownOnNow === 'both';
         }
         HUD_ROW_NAMES.forEach((name) => this._setVisibleComp(name, this._hudShown));
+        this._renderHudTurn();
         this._renderMirror(shownOnNow);
-        this._renderView();
         this._renderSnapshot();
         /* Android Auto: folded by default, gone where it is not supported and nothing is left to remove */
         const aaOffered = c.aaOffered(), aaRows = aaOffered && this._aaOpen;
@@ -840,28 +855,34 @@ class WazeClusterApp extends OnlineApp {
         const detail = c.mirrorDetailRows();
         MIRROR_DETAIL_NAMES.forEach((name, i) => this._write(name, detail[i]));
         [MIRROR_CROP_NAME, MIRROR_FPS_NAME, MIRROR_TEST_NAME].forEach((name) => this._setEnabled(name, c.canSetMirror()));
+        /* the fine-tune: while the copy is chosen (or tested) with a render that has it, as last said while it says nothing */
+        const tune = c.mirrorTuneOffered();
+        if (tune !== null) {
+            this._tuneShown = tune;
+        }
+        MIRROR_TUNE_NAMES.forEach((name) => this._setVisibleComp(name, this._mirrorShown && this._tuneShown));
+        this._write(MIRROR_TUNE_NAME, c.mirrorTuneText());
+        [[MIRROR_ZOOM_NAMES.larger, t('Larger'), c.canZoomMirror(1)], [MIRROR_ZOOM_NAMES.smaller, t('Smaller'), c.canZoomMirror(-1)],
+            [MIRROR_SHIFT_NAMES.up, t('Higher'), c.canShiftMirror('up')], [MIRROR_SHIFT_NAMES.down, t('Lower'), c.canShiftMirror('down')],
+            [MIRROR_RESET_NAME, t('Reset'), c.canResetMirrorTune()]].forEach(([name, text, enabled]) => {
+            this._write(name, text);
+            this._setEnabled(name, enabled);
+        });
     }
 
-    /* CarPlay's Test variant: shown while patchd offers it (as last said while it says nothing), '—' in its place
-     * until the view is known; the hint's rows after a pick. */
-    _renderView() {
+    /* The HUD's turn arrow: its checkbox and line among the HUD's rows, with a render that draws it (as last said
+     * while it says nothing); ticked as the render says. */
+    _renderHudTurn() {
         const c = this._control;
-        const offered = c.viewOffered();
-        if (offered !== null) {
-            this._viewShown = offered;
+        const has = c.hudTurnCardSupported();
+        if (has !== null) {
+            this._hudTurnShown = has;
         }
-        this._setVisibleComp(VIEW_NAME, this._viewShown);
-        const view = VIEWS.indexOf(c.view());
-        this._writeCell(VIEW_NAME, 'HeaderText', t('Test variant'), 'Text');
-        [t('1 — As now'), t('2 — Wide map area'), t('3 — As in older versions')].forEach((text, row) =>
-            this._writeCell(VIEW_NAME, 'ItemText', row === 0 && view < 0 ? '—' : text, 'Text', row));
-        this._writeCell(VIEW_NAME, 'SelectedItem', Math.max(view, 0), 'UInt');
-        this._setEnabled(VIEW_NAME, c.canChooseView());
-        const hint = c.viewHintRows();
-        VIEW_HINT_NAMES.forEach((name, i) => {
-            this._write(name, hint[i]);
-            this._setVisibleComp(name, hint[i] !== '');
-        });
+        [HUD_TURN_NAME, HUD_TURN_STATUS_NAME].forEach((name) => this._setVisibleComp(name, this._hudShown && this._hudTurnShown));
+        this._write(HUD_TURN_NAME, t('Turn arrow on the HUD'));
+        this._setSelected(HUD_TURN_NAME, c.hudTurnCard() === true);
+        this._setEnabled(HUD_TURN_NAME, c.canSetHudTurnCard());
+        this._write(HUD_TURN_STATUS_NAME, c.hudTurnCardText());
     }
 
     /* The snapshot of the centre screen: its rows while the render takes it (as last said while it says nothing),

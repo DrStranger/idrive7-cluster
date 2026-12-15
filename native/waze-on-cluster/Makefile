@@ -5,7 +5,8 @@
 # mirror_setting_test, screen_grab_test, mirror_test); the decoder and NAL reader tests read its fixture
 # (test/data/mirror_1280x480.h264), the fake MSDK reads a real SPS. 2026-12-15, DrStranger: the snapshot of the
 # centre screen (snapshot.cpp, the grabber's child helpers in grabber_child.cpp) and its tests (jpeg_check_test,
-# snapshot_test; mirror_test with it); CarPlay's views through patchd (patchd_view_test.js).
+# snapshot_test; mirror_test with it); CarPlay's views through patchd (patchd_view_test.js). 2026-12-15, DrStranger:
+# the HUD's turn arrow and the status line's turn fields in turn_card_test (src/turn_status.h).
 # waze-on-cluster. See README.md.
 #
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
@@ -354,7 +355,7 @@ CARD_SRC = src/turn_card.cpp src/card_font.cpp src/card_font_data.cpp src/card_p
 # the road font's packs (card_pack.h) in this tree
 CARD_FONTS = -DWOC_FONTS='"$(abspath fonts)"'
 
-$(BUILD)/host/turn_card_test: test/turn_card_test.cpp $(CARD_SRC) src/turn_card.h src/card_font.h src/card_pack.h src/card_choice.h src/turn_card_setting.cpp src/turn_card_setting.h $(CR)/src/log.cpp $(wildcard fonts/*.font)
+$(BUILD)/host/turn_card_test: test/turn_card_test.cpp $(CARD_SRC) src/turn_card.h src/card_font.h src/card_pack.h src/card_choice.h src/turn_card_setting.cpp src/turn_card_setting.h src/turn_status.h $(CR)/src/log.cpp $(wildcard fonts/*.font)
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(CARD_FONTS) -Isrc -I$(CR)/src -o $@ test/turn_card_test.cpp $(CARD_SRC) src/turn_card_setting.cpp $(CR)/src/log.cpp -lpthread
 

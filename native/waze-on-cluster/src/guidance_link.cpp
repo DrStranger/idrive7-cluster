@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: source(), whose the card's manoeuvre is.
 #include "guidance_link.h"
 
 #include <dlfcn.h>
@@ -606,6 +607,7 @@ bool GuidanceLink::take(Maneuver *m)
             shown = card_.shown(now_ms);
         }
         on_hook_.store(source >= 0);
+        source_.store(source >= 0 ? source : -1);
         if (shown.kind != Maneuver::None && card_.guiding() != 0) {
             shown.arrival = arrival_.time();
             shown.remaining = arrival_.left();

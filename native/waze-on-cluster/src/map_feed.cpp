@@ -5,7 +5,9 @@
 // 2026-12-14, DrStranger: the whole frame in a host's rect (set_whole_in_host, host_layout), none on the
 // feed's own target while so; newest_whole and id_bits, for the centre screen's copy (MapFeeds' sources).
 // 2026-12-14, DrStranger: forget_picture and newest_part for a switch of sources; the whole frame kept to its
-// shape in a host's rect of another shape (whole_place).
+// shape in a host's rect of another shape (whole_place). 2026-12-15, DrStranger: the turn card over the HUD
+// map too, at its own place in the HUD's pixels (the HUD's turn arrow: sync_card, card_can_show, hello_size);
+// a refusal of a card's layer dropped since never taken for the map's (drop_card).
 #include "map_feed.h"
 
 #include <poll.h>
@@ -142,9 +144,13 @@ MapFeed::MapFeed(const FeedConfig &cfg)
         if (card_layer_ && ref == card_layer_) {
             /* the map stays as it is without its card */
             log_warn("render: turn card: %s refused: %s", op.c_str(), reason.c_str());
-            client_.drop(card_layer_);
-            card_layer_ = 0;
+            drop_card();
             card_refused_ = true;
+            return;
+        }
+        if (ref && std::find(dropped_cards_.begin(), dropped_cards_.end(), ref) != dropped_cards_.end()) {
+            /* a card's layer dropped since: nothing of the map's */
+            log_warn("render: an earlier turn card: %s refused: %s", op.c_str(), reason.c_str());
             return;
         }
         log_error("render: %s refused: %s", op.c_str(), reason.c_str());
@@ -323,8 +329,7 @@ void MapFeed::set_card(const std::vector<uint8_t> *rgba, unsigned w, unsigned h,
             client_.pixels(card_layer_, {fr}, part.data(), part.size());
         }
     } else if (card_layer_) {
-        client_.drop(card_layer_);
-        card_layer_ = 0;
+        drop_card();
     }
     card_px_ = *rgba;
     card_w_ = w;
@@ -334,19 +339,42 @@ void MapFeed::set_card(const std::vector<uint8_t> *rgba, unsigned w, unsigned h,
     sync_card();
 }
 
+bool MapFeed::card_can_show() const
+{
+    /* only while the map is shown and its video live: not before its first
+     * frame, stalled or refused; on the cluster only over a map shown at
+     * its picture's size on a target of the feed's own (the card's place is
+     * in the picture's pixels); on the HUD over the HUD's own map wherever
+     * it is (the card's place is in the HUD's pixels) */
+    const bool live = lo_.visible && layer_state_ != "stalled" && layer_state_ != "error" && layer_state_ != "hidden";
+    if (!layer_ || !live || hosted())
+        return false;
+    return cfg_.target == "hud" || (!scaling_ && lo_.w == cfg_.video.w && lo_.h == cfg_.video.h);
+}
+
+void MapFeed::drop_card()
+{
+    client_.drop(card_layer_);
+    /* its refusal may still come: never taken for the map's */
+    dropped_cards_.push_back(card_layer_);
+    if (dropped_cards_.size() > 8)
+        dropped_cards_.erase(dropped_cards_.begin());
+    card_layer_ = 0;
+}
+
+bool MapFeed::hello_size(uint32_t *tw, uint32_t *th) const
+{
+    return target_size(client_.targets, cfg_.target, tw, th);
+}
+
 void MapFeed::sync_card()
 {
-    /* only over a map shown at its picture's size on a cluster target of
-     * the feed's own (the card's place is in the picture's pixels), and
-     * only while that map is shown and its video live: not before its
-     * first frame, stalled or refused. Otherwise no layer at all. */
-    const bool live = lo_.visible && layer_state_ != "stalled" && layer_state_ != "error" && layer_state_ != "hidden";
-    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && !hosted() && !scaling_ &&
-                      cfg_.target != "hud" && lo_.w == cfg_.video.w && lo_.h == cfg_.video.h;
+    /* a layer only while a card is set and can show (card_can_show),
+     * otherwise none at all */
+    const bool want = !card_px_.empty() && !card_refused_ && card_can_show();
     if (!want || (card_layer_ && card_lo_.target != lo_.target)) {
         if (card_layer_)
-            client_.drop(card_layer_);
-        card_layer_ = 0;
+            drop_card();
         if (!want)
             return;
     }
@@ -354,15 +382,16 @@ void MapFeed::sync_card()
      * hidden or keeps the target over the HMI's pop-ups: the video alone
      * decides (the renderer ORs contend and ANDs guide_hold and yield over
      * a target's layers). */
+    const bool hud = cfg_.target == "hud";
     cr::LayerOptions lo;
     lo.target = lo_.target;
     lo.klass = lo_.klass;
     lo.z = lo_.z + 1;
     lo.contend = false;
-    lo.guide_hold = true;
+    lo.guide_hold = hud ? lo_.guide_hold : true;
     lo.yield = true;
-    lo.x = lo_.x + card_x_;
-    lo.y = lo_.y + card_y_;
+    lo.x = hud ? card_x_ : lo_.x + card_x_;
+    lo.y = hud ? card_y_ : lo_.y + card_y_;
     lo.w = card_w_;
     lo.h = card_h_;
     if (!card_layer_) {
@@ -377,10 +406,11 @@ void MapFeed::sync_card()
         }
         client_.pixels(card_layer_, {}, card_px_.data(), card_px_.size());
         card_lo_ = lo;
-        log_info("render: turn card on %s, %ux%u at %d,%d", lo.target.c_str(), lo.w, lo.h, lo.x, lo.y);
+        log_info("render: turn %s on %s, %ux%u at %d,%d", hud ? "arrow" : "card", lo.target.c_str(), lo.w, lo.h,
+                 lo.x, lo.y);
         return;
     }
-    if (lo.x != card_lo_.x || lo.y != card_lo_.y) {
+    if (lo.x != card_lo_.x || lo.y != card_lo_.y || lo.guide_hold != card_lo_.guide_hold) {
         card_lo_ = lo;
         client_.set(card_layer_, lo);
     }

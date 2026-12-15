@@ -26,5 +26,11 @@ source of the mgu Store (channel: releases), beside [DrStranger/idrive7-apps](ht
   2026-12-15: CarPlay's patch in three views for a test in the car (Google Maps' route overview on the centre
   screen while the cluster has the map), a snapshot of the centre screen for Save logs and the CarPlay session's
   commands among patchd's DLT markers: waze-on-cluster and Maps on cluster (their CHANGELOGs).
+  2026-12-15: the HUD's own turn arrow (BMW's is off while our HUD map holds its slot), the navigation's next turn
+  in the render's status for a theme's turn sign, the copy of the centre screen cropped to the map alone by
+  default (by whether CarPlay guides) with a fine-tune, the snapshot taken during the copy, and Maps on cluster's
+  rows for them (the test variant of CarPlay's patch no longer offered): waze-on-cluster and Maps on cluster (their
+  CHANGELOGs); cluster-render's HUD probe no longer takes the HUD's own leaving picture for BMW's
+  (native/cluster-render/CHANGELOG.md).
 
 All of it stays GPL-3.0-or-later (the client parts of cluster-render MPL-2.0), as upstream.

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the probe of another scene in hud's own slot
+ * waits while that slot still lists hud's own scene, leaving, instead of ending as if it showed stock content. */
 #include "slots.h"
 
 #include <algorithm>
@@ -2484,15 +2486,27 @@ std::string SlotManager::hud_probe_range_text() const
     return hex(first) + "-" + hex(last);
 }
 
-const SlotInfo *SlotManager::probe_other_row(uint64_t slot) const
+const SlotInfo *SlotManager::probe_other_row(uint64_t slot, uint64_t leaving) const
 {
     auto it = slots_.find(slot);
     if (it == slots_.end())
         return nullptr;
     for (const SlotInfo &r : it->second)
-        if (r.content && r.map_status >= 1 && r.map_status <= 3 && holder_of(r.content, r.slot) != Holder::Us)
+        if (r.content && r.content != leaving && r.map_status >= 1 && r.map_status <= 3 &&
+            holder_of(r.content, r.slot) != Holder::Us)
             return &r;
     return nullptr;
+}
+
+bool SlotManager::probe_lists(uint64_t slot, uint64_t content) const
+{
+    auto it = slots_.find(slot);
+    if (it == slots_.end())
+        return false;
+    for (const SlotInfo &r : it->second)
+        if (r.content == content && r.map_status >= 1 && r.map_status <= 3)
+            return true;
+    return false;
 }
 
 int SlotManager::probe_scene_user(int i, uint64_t scene_id) const
@@ -2736,11 +2750,39 @@ bool SlotManager::probe_tick(int i, bool up, int64_t now_ms)
     /* Content not ours in S, while it moves (from a report since hud's
      * release: an older one may still list hud's own row there) or is
      * shown; while it is asked for, the display's answer says it
-     * (parked, refused). */
+     * (parked, refused). Another scene in hud's own slot: a table may
+     * still list hud's own scene there after the release (the display's
+     * answer comes before the unmap reaches the cluster); that is hud's own
+     * leaving, not stock content, until its release has settled and a
+     * table asked for after that still lists it. */
     auto seq = slot_seq_.find(p.slot);
     const bool fresh = seq != slot_seq_.end() && seq->second > p.release_seq;
+    bool own_settled = false, leaving = false;
+    if (p.phase == ProbePhase::Moving) {
+        /* hud's own release settled too (its scene id may differ from Z) */
+        TargetSpec own = spec;
+        own.slot = p.own_slot;
+        own.scene_id = p.own_scene;
+        auto rel = released_.find(p.own_scene);
+        own_settled = rel == released_.end() || now_ms - rel->second >= kConfirmMs ||
+                      (port_->confirmed(own) && !subscribed(p.own_scene));
+        if (p.slot == p.own_slot && fresh && probe_lists(p.slot, p.own_scene)) {
+            if (own_settled && p.settled_seq < 0) {
+                /* a table of after the release's settling, at once */
+                p.settled_seq = (int64_t)slots_seq_;
+                port_->refresh_slots();
+                p.poll_ms = now_ms + kHudProbePollMs;
+            }
+            leaving = !own_settled || (int64_t)seq->second <= p.settled_seq;
+            if (leaving && !p.leaving_logged) {
+                p.leaving_logged = true;
+                log_info("hud probe %llu: slot 0x%llx still lists hud's own scene 0x%llx: waiting for it to leave",
+                         (unsigned long long)p.seq, (unsigned long long)p.slot, (unsigned long long)p.own_scene);
+            }
+        }
+    }
     if ((p.phase == ProbePhase::Moving && fresh) || p.phase == ProbePhase::Shown)
-        if (const SlotInfo *r = probe_other_row(p.slot)) {
+        if (const SlotInfo *r = probe_other_row(p.slot, leaving ? p.own_scene : 0)) {
             std::snprintf(b, sizeof b, "slot 0x%llx shows 0x%llx (%s)", (unsigned long long)p.slot,
                           (unsigned long long)r->content, holder_name(holder_of(r->content, r->slot)));
             probe_end(cut, b, now_ms);
@@ -2753,14 +2795,7 @@ bool SlotManager::probe_tick(int i, bool up, int64_t now_ms)
             return false;
         }
         const int st = slot_status(p.slot);
-        /* hud's own release settled too (its scene id may differ from Z) */
-        TargetSpec own = spec;
-        own.slot = p.own_slot;
-        own.scene_id = p.own_scene;
-        auto rel = released_.find(p.own_scene);
-        const bool own_settled = rel == released_.end() || now_ms - rel->second >= kConfirmMs ||
-                                 (port_->confirmed(own) && !subscribed(p.own_scene));
-        if (fresh && (st == 1 || st == 2) && own_settled && settled(i, now_ms)) {
+        if (fresh && !leaving && (st == 1 || st == 2) && own_settled && settled(i, now_ms)) {
             p.phase = ProbePhase::Asking;
             p.asking_ms = now_ms;
             log_info("hud probe %llu: slot 0x%llx reported status %d after %lld ms: asking", (unsigned long long)p.seq,
@@ -2773,7 +2808,10 @@ bool SlotManager::probe_tick(int i, bool up, int64_t now_ms)
             return false;   /* the usual Idle path asks for it */
         }
         if (now_ms - p.start_ms >= kHudProbeEnableMs) {
-            if (fresh)
+            if (leaving)
+                std::snprintf(b, sizeof b, "slot 0x%llx still shows 0x%llx (hud's own, leaving) after %lld ms",
+                              (unsigned long long)p.slot, (unsigned long long)p.own_scene, (long long)kHudProbeEnableMs);
+            else if (fresh)
                 std::snprintf(b, sizeof b, "slot 0x%llx not enabled within %lld ms (status %d)", (unsigned long long)p.slot,
                               (long long)kHudProbeEnableMs, st);
             else

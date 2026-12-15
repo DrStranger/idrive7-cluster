@@ -5,6 +5,10 @@
 // centre screen (mirror): its status fields and the mirror command, as the render takes it.
 // 2026-12-15, DrStranger: patchd's CarPlay views (view, view_applied, an apply's view refused or
 // spaced) and the render's snapshot of the centre screen as a state machine.
+// 2026-12-15, DrStranger: the render's copy with its fine-tune (the crops map, map_route, map_free,
+// map_cards; zoom and shift; the auto crop following CarPlay's guidance), a snapshot during the copy
+// taken with the copy paused, the HUD's turn arrow (turn_card hud, hud_turn_card, hud_card) and the
+// status's turn fields.
 'use strict';
 /**
  * Stand-ins for the two native waze-on-cluster sockets, for tests and desk
@@ -33,16 +37,37 @@
  * waiting for CarPlay with the phone's map on the cluster. Its status comes
  * `statusDelayMs` late when set, and none of them with `mirrorMute` set (a
  * command it turns down).
+ * With `mirror.tune` set the render has the copy's fine-tune (the render's
+ * mirror_setting.cpp and mirror.cpp of this release): its crops are also map
+ * (the default: map_route while CarPlay guides, else map_free), map_route,
+ * map_free and map_cards; zoom "+1", "-1", "0" (-5..5) and shift "up",
+ * "down", "left", "right" (-10..10 steps each way, up and left below 0) or
+ * "reset" (the shift alone), a crop's failures let go as a crop's; its status
+ * says mirror_zoom, mirror_dx, mirror_dy, mirror_rect (the crop's rect with
+ * the fine-tune: each +1 is 0.9 of the rect around the car (1348,582) for
+ * map_route, its centre otherwise; 32 and 24 px a step; held inside the
+ * screen, even) and mirror_crop_now (route or free for map, else ''). guide(on)
+ * is CarPlay guiding or not: map's route at once, free `mirrorMs.free` after
+ * the guidance stops, at least `mirrorMs.remake` between two changes.
  * `snapshot` null is a render without the snapshot of the centre screen (no
  * snapshot fields); { state, detail } one with it, said as snapshot and
  * snapshot_detail. A snapshot command, as the render takes it: refused
- * while one is taken (still taking), busy while the copy's grabber runs
- * (mirror starting, showing or retrying); otherwise waiting, again from
+ * while one is taken (still taking); otherwise waiting, again from
  * the start while it waits, until CarPlay has been on the centre screen
  * (`centre`; centreScreen(on) changes it) for `snapshotMs.settle`,
  * `snapshotMs.blind` with no reading of the centre screen (`centre` null),
  * failed after `snapshotMs.max` without CarPlay there; then taking for
  * `snapshotMs.take`, and ok, or failed with `snapshotFails` as its words.
+ * While the copy's grabber runs (mirror starting, showing or retrying) the
+ * snapshot is taken all the same: the copy is paused for it (`copyHeld`
+ * meanwhile; `copyHolds` counts them), and its words end with the crop
+ * (route or free for map).
+ * `hudTurn` null is a render without the HUD's turn arrow; 0 or 1 its
+ * setting, said as hud_turn_card with hud_card (off; no_map while the HUD
+ * map is not shown live; no_route without a manoeuvre; else on), and the
+ * status's turn fields (turn, turn_exit_deg, turn_dist, turn_src,
+ * turn_age_ms) from the last maneuver command; turn_card's hud "0" or "1"
+ * sets it.
  *
  * FakePatch speaks the patch daemon protocol: on connect the log backlog and
  * the current state; apply -> busy, then patched with the asked panel;
@@ -93,6 +118,26 @@ const STEP_MS = 40;
 const BACKLOG = 60;
 const RENDER_PAGE = 'map';
 const RENDER_FPS = '30 updates/s';
+
+/* The copy's crops of the 1920x720 centre screen as the render of this release has them (mirror_setting.cpp), and
+ * where the car is in the route's view. */
+const CROPS = { map_route: [822, 284, 968, 412], map_free: [396, 88, 1280, 544], map_cards: [158, 12, 1638, 696],
+    full: [0, 0, 1920, 720], dock_left: [128, 0, 1632, 720], dock_right: [160, 0, 1632, 720] };
+const CAR = [1348, 582];
+
+/* The copy's rect with its fine-tune, as the render resolves it: map to the route's view or the map around the car,
+ * 0.9 of the rect a scale step around the car (the route's view) or its centre, 32 and 24 px a shift step, held
+ * inside the screen at the same aspect, even. */
+function mirrorRect(m) {
+    const name = m.crop === 'map' ? (m.now === 'route' ? 'map_route' : 'map_free') : m.crop;
+    const base = CROPS[name] || String(name).split(',').map(Number);
+    const anchor = name === 'map_route' ? CAR : [base[0] + base[2] / 2, base[1] + base[3] / 2];
+    const k = Math.min(Math.pow(0.9, m.zoom || 0), 1920 / base[2], 720 / base[3]);
+    const even = (v) => 2 * Math.round(v / 2);
+    const w = even(base[2] * k), h = even(base[3] * k);
+    const x = anchor[0] - (anchor[0] - base[0]) * k + (m.dx || 0) * 32, y = anchor[1] - (anchor[1] - base[1]) * k + (m.dy || 0) * 24;
+    return [even(Math.max(0, Math.min(1920 - w, x))), even(Math.max(0, Math.min(720 - h, y))), w, h];
+}
 
 class LineServer extends EventEmitter {
     constructor(path) {
@@ -195,6 +240,13 @@ class FakeRender extends LineServer {
         this.centre = false;       /* CarPlay on the centre screen; null: no reading of it */
         this.snapshotMs = { settle: 2000, blind: 10000, max: 120000, take: 600 };
         this.snapshotFails = null; /* the next snapshot fails with these words */
+        this.copyHeld = false;     /* the copy's grabber paused for a snapshot */
+        this.copyHolds = 0;
+        this.hudTurn = null;       /* the HUD's turn arrow: 0 | 1; null: a render without it */
+        this.maneuver = null;      /* the last maneuver command with a kind other than none, and when */
+        this.guiding = false;      /* CarPlay guides (the copy's auto crop) */
+        this.mirrorMs = { free: 5000, remake: 10000 };
+        this._guideTimer = null;
         this._snapTimer = null;
         this._showTimer = null;
     }
@@ -234,6 +286,16 @@ class FakeRender extends LineServer {
             Object.assign(s, { source: m.source || 'phone', mirror: m.mode, mirror_state: m.state || 'off', mirror_why: m.why || '',
                 mirror_screen: m.screen || 'other', mirror_crop: m.crop, mirror_fps: m.fps, mirror_rate: m.rate || 0,
                 mirror_test_min: m.test_min || 0, mirror_retry_s: m.retry_s || 0, mirror_detail: m.detail || '' });
+            if (m.tune) {
+                Object.assign(s, { mirror_crop_now: m.crop === 'map' ? m.now || 'free' : '', mirror_rect: mirrorRect(m).join(','),
+                    mirror_zoom: m.zoom || 0, mirror_dx: m.dx || 0, mirror_dy: m.dy || 0 });
+            }
+        }
+        if (this.hudTurn !== null) {
+            const v = this.maneuver;
+            Object.assign(s, { hud_turn_card: this.hudTurn, hud_card: this._hudCard(), turn: v ? v.kind : 'none',
+                turn_exit_deg: v && v.exit_deg ? Number(v.exit_deg) : 0, turn_dist: v ? v.distance || '' : '', turn_src: v ? 'carplay' : '',
+                turn_age_ms: v ? Date.now() - v.at : -1 });
         }
         if (this.snapshot) {
             Object.assign(s, { snapshot: this.snapshot.state || 'none', snapshot_detail: this.snapshot.detail || '' });
@@ -253,7 +315,39 @@ class FakeRender extends LineServer {
         }
     }
 
-    /* The render's snapshot command: refused while one is taken (it stays taking), busy while the copy's grabber runs. */
+    /* The HUD's turn arrow as the render says it: off, no live map on the HUD, no manoeuvre, or shown. */
+    _hudCard() {
+        if (!this.hudTurn) return 'off';
+        if (this.hud !== 1 || (this.hudState || this.state) !== 'showing') return 'no_map';
+        return this.maneuver ? 'on' : 'no_route';
+    }
+
+    /* CarPlay guides or not: the copy's crop map follows it (route at once, free a while after; a pause between changes). */
+    guide(on) {
+        if (!on && this.guiding) this._guideOffAt = Date.now();
+        this.guiding = on;
+        this._guideTick();
+    }
+
+    _guideTick() {
+        clearTimeout(this._guideTimer);
+        const m = this.mirror;
+        if (!m || !m.tune) return;
+        const want = this.guiding ? 'route' : 'free', now = Date.now();
+        if (want === (m.now || 'free')) return;
+        const at = Math.max(want === 'route' ? now : (this._guideOffAt || now) + this.mirrorMs.free,
+            (this._remadeAt === undefined ? -Infinity : this._remadeAt) + this.mirrorMs.remake);
+        if (at <= now) {
+            m.now = want;
+            this._remadeAt = now;
+            this.log(`mirror: the crop map shows ${want}`);
+            this._broadcast(this._status());
+        } else {
+            this._guideTimer = setTimeout(() => this._guideTick(), at - now);
+        }
+    }
+
+    /* The render's snapshot command: refused while one is taken (it stays taking); during the copy taken all the same. */
     _snapshot() {
         const s = this.snapshot;
         if (s.state === 'taking') {
@@ -261,14 +355,13 @@ class FakeRender extends LineServer {
             this._broadcast(this._status());
             return;
         }
-        if (this.mirror && ['starting', 'showing', 'retrying'].indexOf(this.mirror.state) >= 0) {
-            clearTimeout(this._snapTimer);
-            Object.assign(s, { state: 'busy', detail: 'the centre-screen copy\'s grabber is running' });
-            this._broadcast(this._status());
-            return;
-        }
         this._waitStart = Date.now();
         this._snapWait();
+    }
+
+    /* The copy's grabber runs: a snapshot pauses it while it is taken. */
+    _copyRuns() {
+        return !!this.mirror && ['starting', 'showing', 'retrying'].indexOf(this.mirror.state) >= 0;
     }
 
     _snapWait() {
@@ -289,18 +382,25 @@ class FakeRender extends LineServer {
     }
 
     _snapTake() {
-        const s = this.snapshot;
-        Object.assign(s, { state: 'taking', detail: 'winston-grabber running' });
+        const s = this.snapshot, m = this.mirror;
+        const crop = this._copyRuns() ? `, ${m.crop === 'map' ? m.now || 'free' : m.crop}` : '';
+        if (crop) {
+            this.copyHeld = true;
+            this.copyHolds++;
+        }
+        Object.assign(s, { state: 'taking', detail: crop ? 'the copy paused; winston-grabber running' : 'winston-grabber running' });
         this._broadcast(this._status());
         this._snapTimer = setTimeout(() => {
             const fails = this.snapshotFails;
-            Object.assign(s, fails ? { state: 'failed', detail: fails } : { state: 'ok', detail: '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05' });
+            this.copyHeld = false;
+            Object.assign(s, fails ? { state: 'failed', detail: fails } : { state: 'ok', detail: `1920x720 JPEG, 183 KB, 0.6 s, 18:42:05${crop}` });
             this._broadcast(this._status());
         }, this.snapshotMs.take);
     }
 
     close() {
         clearTimeout(this._snapTimer);
+        clearTimeout(this._guideTimer);
         return super.close();
     }
 
@@ -343,8 +443,14 @@ class FakeRender extends LineServer {
             this.turnCard = msg.mode;
             this._broadcast(this._status());
         }
+        if (msg.cmd === 'turn_card' && (msg.hud === '0' || msg.hud === '1') && this.hudTurn !== null) {
+            this.hudTurn = Number(msg.hud);
+            this._broadcast(this._status());
+        }
         if (msg.cmd === 'maneuver') {
             this.maneuvers = (this.maneuvers || []).concat([msg]);
+            this.maneuver = msg.kind && msg.kind !== 'none' ? Object.assign({ at: Date.now() }, msg) : null;
+            if (this.hudTurn !== null) this._broadcast(this._status());
         }
         if (msg.cmd === 'mirror' && this.mirror && !this.mirrorMute) {
             this._mirror(msg);
@@ -399,8 +505,24 @@ class FakeRender extends LineServer {
             m.test_min = 0;
             any = true;
         }
-        if (/^(dock_left|dock_right|full|\d+,\d+,\d+,\d+)$/.test(msg.crop || '')) {
+        const crops = m.tune ? /^(map|map_route|map_free|map_cards|dock_left|dock_right|full|\d+,\d+,\d+,\d+)$/
+            : /^(dock_left|dock_right|full|\d+,\d+,\d+,\d+)$/;
+        if (crops.test(msg.crop || '')) {
             m.crop = msg.crop;
+            any = true;
+            this._guideTick();
+        }
+        /* the fine-tune, a render with it: held at its ends */
+        if (m.tune && ['+1', '-1', '0'].indexOf(msg.zoom) >= 0) {
+            m.zoom = msg.zoom === '0' ? 0 : Math.max(-5, Math.min(5, (m.zoom || 0) + Number(msg.zoom)));
+            any = true;
+        }
+        const SHIFTS = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+        if (m.tune && (SHIFTS[msg.shift] || msg.shift === 'reset')) {
+            const d = SHIFTS[msg.shift];
+            const lim = (v) => Math.max(-10, Math.min(10, v));
+            m.dx = d ? lim((m.dx || 0) + d[0]) : 0;
+            m.dy = d ? lim((m.dy || 0) + d[1]) : 0;
             any = true;
         }
         if (['5', '10', '15'].indexOf(msg.fps) >= 0) {
@@ -754,7 +876,7 @@ class FakeLogs extends LineServer {
     }
 }
 
-module.exports = { FakeRender, FakePatch, FakeLogs, RENDER_PAGE, RENDER_FPS };
+module.exports = { FakeRender, FakePatch, FakeLogs, RENDER_PAGE, RENDER_FPS, mirrorRect };
 
 if (require.main === module) {
     const render = new FakeRender(process.argv[2] || '/tmp/woc-render.sock');

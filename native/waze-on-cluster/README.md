@@ -125,14 +125,19 @@ the centre screen into its 2D route overview while the cluster gets the
 3D map; without it the centre screen is normal and the cluster has no map.
 What our cluster description does differently from an Audi where Google
 Maps kept both screens in step is most likely the safe area, then the URL
-the phone is asked for. Maps on cluster's **Test variant** (More) applies
-the patch as one of three views, each one plan (PATCH.md "Views"):
+the phone is asked for. patchd's apply makes the patch one of three
+views, each one plan (PATCH.md "Views"). Maps on cluster no longer offers
+them (its **Test variant** went again: Google Maps' own 3D setting put the
+centre screen right), so they are for a test by command; a view other than
+`map` saved before stays saved until an apply with `"view":"map"`, which
+the app's **Patch** sends while such a view is saved or running (its Status
+then reads `Update needed`).
 
-| View | App | The phone is asked for | Safe area at 1088x480 |
-|---|---|---|---|
-| `map` | 1 — As now | the map alone (Edits 5 and 6: `maps:/car/instrumentcluster/map`) | 8x368 at (534, 72) |
-| `wide` | 2 — Wide map area | the map alone, as `map` | 504x368 at (286, 72) |
-| `classic` | 3 — As in older versions | its full cluster page (both URL edits stock, as cars ran before 0.9.11) | 504x368 at (286, 72) |
+| View | The phone is asked for | Safe area at 1088x480 |
+|---|---|---|
+| `map` | the map alone (Edits 5 and 6: `maps:/car/instrumentcluster/map`) | 8x368 at (534, 72) |
+| `wide` | the map alone, as `map` | 504x368 at (286, 72) |
+| `classic` | its full cluster page (both URL edits stock, as cars ran before 0.9.11) | 504x368 at (286, 72) |
 
 `map` is the default and the way back. patchd's apply with `"view"` saves
 it (`/var/opt/waze-on-cluster/carplay-view`), plans it and restarts
@@ -173,7 +178,8 @@ the arrival time and the time left as an image layer over the cluster map
 (`src/turn_card.h`): at the top of the map, on two lines (the default);
 below the phone's position arrow and the street name it writes there,
 compact (all on one line); or none. It shows and hides with the map, on
-the map slot only (not while hosted, not on the HUD). The app's **Turn
+the map slot only (not while hosted: a theme that hosts the map draws its
+own sign from the status line's turn fields, below). The app's **Turn
 card** sets where, kept in `turn_card_state_file`. Where the carplay
 build allows it, CarPlay's patch asks the phone for the map alone, so the phone draws no turn card or arrival
 time of its own there, and centres its car arrow in a narrow safe area
@@ -211,7 +217,50 @@ raised. Scripts that need a shaping engine (Devanagari and the other Indic
 scripts, Khmer, Myanmar, Lao) are not drawn. A letter none of the fonts
 has is a `?`, and a line that does not fit ends in an ellipsis.
 `make build/host/turn_card_preview` writes every kind of card as one
-picture, `scripts` the road names in each pack's script.
+picture, `scripts` the road names in each pack's script, `--hud` the HUD's
+arrows.
+
+**The HUD's turn arrow.** With the map on the HUD, the same manoeuvre goes
+over it as a small card of its own (`render_hud_card`): a white arrow about
+64 px high, the distance's number in 34 px digits with its unit after it
+(or below it where both do not fit), a roundabout's arrow with its exit,
+a dot for a manoeuvre whose arrow is not known; no road, no arrival time.
+Its plate is opaque black, which a HUD shows as clear glass: it only keeps
+the map's lines from under the arrow. It has a fixed place in the HUD's
+own pixels, whatever the HUD map's **Size** and **Position**: on the F
+Series HUD (480x240 in slot 0x373, of which the windshield shows about x
+22-446, y 54-199, BMW's speed limit, its bar and the speed always over the
+left part) 176x72 at 258,62, in the free right part (x 228-440, y 60-193);
+on the 800x480 HUD 4/3 as large (235x96) at 496,108; on any other 8 % in
+from the HUD's top right corner (`hud_card_place`, `src/turn_card.h`; the
+places are within about 15 px until a photo of the car's HUD checks them).
+It is there only while the HUD map shows the phone's map, live, and a
+manoeuvre is there: never the copy of the centre screen, which never goes
+to the HUD, so it stays while the cluster shows the copy. Its layer never
+asks for or holds the HUD's slot or keeps the HUD over BMW's pop-ups. Our
+HUD map in 0x373 makes the cluster turn off BMW's own HUD arrow (slot
+0x350), so this one stands in for it. On by default (`hud_turn_card = 1`);
+the app's checkbox for it keeps its choice in
+`turn_card_state_file` beside the card's (`{"cmd":"turn_card","hud":"0"|"1"}`).
+The status line says the setting, `"hud_turn_card":0|1`, and where the
+arrow is, `"hud_card"`: `on`, `off`, `no_route` (the HUD map shown, no
+manoeuvre) or `no_map` (no HUD map shown and live for it).
+
+**Turn fields.** Every status line (and `status.json`) has the
+navigation's next manoeuvre, for an app that draws its own turn sign (a
+Cat Clusters theme's map window): `"turn"` its kind as the control socket
+names it (`none` without one), `"turn_exit_deg"` a roundabout's exit,
+`"turn_dist"` the distance as shown (`"200 m"`, `""` without one),
+`"turn_src"` whose it is (`carplay`, `aa`, `bmw` for the BMW navigation's
+route box, `""`) and `"turn_age_ms"`, the time since it was last set or
+confirmed (each pass of the render's loop confirms it while the navigation
+link still holds it; `-1` without one) (`src/turn_status.h`). Never a
+road name, never the app's example. The navigation is read once the turn
+card, the HUD's arrow, a theme's window hosting the map or the copy of the
+centre screen is first on. While a manoeuvre is there, `status.json` is
+written every second whether or not the line changed, so a reader that
+adds the file's own age to `turn_age_ms` (Cat Clusters takes a turn under
+3 s old) keeps it.
 
 What it shows is the phone's own next manoeuvre, whatever the cluster's
 central display area is set to, while the patch's hooks report it
@@ -461,10 +510,11 @@ beside the phone's stream, with an MSDK session of its own (`mirror:`,
 `mirror decoder:`, `mirror h264:` in the log). The phone's stream is
 decoded throughout, one picture a second while the copy is shown (the HUD's
 rate with the HUD on), so the phone's map is back in the same pass when the
-copy ends. The copy's crop
-of the 1280x480 stream, 86,0,1088,480 by default, is the map's 1088x480
-at 1:1; the whole of it is scaled into the window (678x288 in Track:
-0.62, stretched across by 3.9 %). A window whose shape differs from it by
+copy ends. The copy's crop (below) is cut from the 1280x480 stream by the
+decoder's VPP and scaled to the map's 1088x480 (the default's map without a
+route, 264,58,854,364 of the stream; with one, 548,190,646,274), and the
+whole of it into the window (678x288 in Track, whose shape the map crops
+are made for). A window whose shape differs from it by
 more than 5 % gets it at its own shape, centred, with the theme's window
 showing above and below it or at its sides (the log's `render: hosted
 on ...` line says which, and by how much).
@@ -491,13 +541,54 @@ may show in the window for a moment.
 
 **Choices** (the app's **More**, **Screen copy (experimental)**, kept by
 the render in `/var/opt/waze-on-cluster/state/mirror.state.conf`, as the
-turn card's):
-the crop (`dock_left`, CarPlay's dock on the left of a left-hand-drive
-car, cut off: 128,0,1632,720 of the screen; `dock_right` 160,0,1632,720;
-`full`, squeezed across by 15 %, to check; X,Y,W,H by command only), and
-5, 10 or 15 frames a second. A new crop or rate restarts the grabber (a
-new crop also the copy's producer, once the old grabber is gone): the copy
-stays in the window with its last picture until the new one's first.
+turn card's): the crop, its fine-tune and 5, 10 or 15 frames a second.
+The crops are rects of the 1920x720 screen (`src/mirror_setting.h`), the
+map crops made for the shape of Track's window (678x288, within 0.3 %):
+
+- `map` (the default; the app's **Map only (auto)**): only the map, no
+  CarPlay dock, Google Maps card or button. `map_route` while CarPlay
+  guides (the BMW navigation's guidingProvider is CarPlay), `map_free`
+  otherwise, also while the navigation cannot be read (`guidance = 0`,
+  vsomeip not reachable). It goes to the route's crop at once and back 5 s
+  after the guiding stops, and at least 10 s pass between two such changes
+  (each restarts the grabber), so a route that flickers on and off does
+  not restart it again and again. The status's `mirror_crop_now` says
+  which (`route` or `free`).
+- `map_route` 822,284,968,412: Google Maps' 3D view with a route, its car
+  at 1348,582 (54 % across, 72 % down).
+- `map_free` 396,88,1280,544: the same without a route, the car about
+  1038,361.
+- `map_cards` 158,12,1638,696 (**Map with Google's cards**): all but the
+  dock and the buttons, Google's turn and arrival cards kept.
+- `full` 0,0,1920,720 (**Whole screen**, squeezed across by 11.7 % in
+  Track's window, to check); `dock_left` 128,0,1632,720 (CarPlay's dock on
+  the left cut off) and `dock_right` 160,0,1632,720, no longer offered by
+  the app; X,Y,W,H of one's own (even, inside the screen) by command only.
+
+The presets' edges and the car are from photos (within about 8 px); the
+snapshot of the centre screen (Logs) is there to measure them. The
+**fine-tune** (the app's **Larger**, **Smaller**, **Higher**, **Lower** and
+**Reset**, shown while the copy is chosen) applies to whichever rect the
+crop comes to: `mirror_zoom` -5..5, each step up 0.9 of the rect (the map
+larger in the window), each step down 1/0.9, around the car for the
+route's crop and around the rect's centre otherwise; `mirror_dx` and
+`mirror_dy` -10..10 steps of 32 and 24 px (up: `mirror_dy` below 0, the
+part copied higher on the screen); the result held inside the screen, its
+shape kept, every number even (`{"cmd":"mirror","zoom":"+1"|"-1"|"0"}`,
+`{"cmd":"mirror","shift":"up"|"down"|"left"|"right"|"reset"}`; reset
+clears the shift, not the zoom). A step that would not move the picture
+(at the screen's edge, or the end of the scale) is not taken and logged
+so: the numbers stay where the picture stopped, and the first step back
+moves it (for `map`, a step counts when it moves the route's or the free
+map's rect). The status says the rect in use,
+`mirror_rect` (`"X,Y,W,H"`), and `mirror_zoom`, `mirror_dx`, `mirror_dy`.
+A state file of a release before (its crop `dock_left`, the old default,
+`dock_right` or `full`, and no `mirror_crop_rev`) is moved to `map` once,
+with `mirror_crop_rev = 2` written and a log line; a crop chosen after that
+is kept, whatever it is. A new crop, zoom, shift or rate restarts the
+grabber (a new rect also the copy's producer, once the old grabber is
+gone): the copy stays in the window with its last picture until the new
+one's first.
 **Test without CarPlay (15 min)** copies
 the screen whatever it shows, still only in a theme's window, to check the
 grabber, the decoder and the crop where the CarPlay check does not work;
@@ -596,8 +687,16 @@ sources are left out.
   that connection, waits 10 s instead. A second command while it waits
   starts the wait again. The grabber runs as the copy's does (its own
   process group, `oom_score_adj` 1000, never waited for in the main loop)
-  and is killed after 5 s; it never runs at the same time as the copy's,
-  and a snapshot asked while the copy's grabber runs is `busy`. A whole
+  and is killed after 5 s; it never runs at the same time as the copy's.
+  During the copy, once the snapshot is due, the render stops the copy's
+  grabber as for a planned restart (the copy keeps its last picture in the
+  window, still `showing`), takes the JPEG once that grabber is gone, then
+  starts the copy's again; `busy` only if the copy's grabber has not gone
+  within 4 s, or while another snapshot is held for or taken (then the
+  command is refused and the state stays as it is). With the copy's mode
+  on, `snapshot_detail` ends with what the copy showed, such as `; copy
+  route 822,284,968,412` (`route`, `free`, the preset's name or `own`, and
+  the rect), so the picture can be matched to the crop. A whole
   JPEG (SOI, a frame header with its size, EOI; zero padding after the EOI
   cut) of at most 2 MB (a bigger one fails, `too big for Save logs`) goes
   to `/run/waze-on-cluster/screen.jpg`, 0640: the render's own, no other
@@ -785,4 +884,8 @@ lists it. 2026-12-14, DrStranger: the copy of the centre screen ("Copy of
 the centre screen", above); its grabber's code follows JustAnotherPU's
 screen_grab (`SOURCE.md`). 2026-12-15, DrStranger: CarPlay's views ("Using
 it") and the snapshot of the centre screen and patchd's DLT markers
-("Logs").
+("Logs"); the app's Test variant gone again ("Using it"). 2026-12-15, DrStranger: the HUD's turn arrow and the status line's
+turn fields ("The HUD's turn arrow", "Turn fields"). 2026-12-15, DrStranger:
+the copy's map crops, their choice by CarPlay's guiding and their fine-tune
+("Choices" under "Copy of the centre screen"), the snapshot taken during the
+copy ("Logs").

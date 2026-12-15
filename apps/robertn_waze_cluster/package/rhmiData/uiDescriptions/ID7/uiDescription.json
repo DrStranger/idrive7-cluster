@@ -501,6 +501,138 @@
             }
           ]
         },
+        "11": {
+          "type": "label",
+          "name": "wocMirrorTune",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Scale: —, shift: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "12": {
+          "type": "button",
+          "name": "wocMirrorLarger",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Larger",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "13": {
+          "type": "button",
+          "name": "wocMirrorSmaller",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Smaller",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "14": {
+          "type": "button",
+          "name": "wocMirrorHigher",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Higher",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "15": {
+          "type": "button",
+          "name": "wocMirrorLower",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Lower",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "16": {
+          "type": "button",
+          "name": "wocMirrorReset",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Reset",
+                "type": "Text"
+              }
+            }
+          ]
+        },
         "75": {
           "type": "button",
           "name": "wocMirrorFps",
@@ -584,94 +716,6 @@
             {
               "Text": {
                 "value": "Status: Connecting…",
-                "type": "Text"
-              }
-            }
-          ]
-        },
-        "42": {
-          "type": "dropDownMenu",
-          "name": "wocView",
-          "properties": {
-            "Visible": {
-              "value": 0,
-              "type": "UInt"
-            },
-            "Focusable": {
-              "value": 3,
-              "type": "UInt"
-            }
-          },
-          "cells": {
-            "HeaderText": {
-              "value": "Test variant",
-              "type": "Text"
-            },
-            "SelectedItem": {
-              "value": 0,
-              "type": "UInt"
-            }
-          },
-          "rows": [
-            {
-              "ItemText": {
-                "value": "1 — As now",
-                "type": "Text"
-              }
-            },
-            {
-              "ItemText": {
-                "value": "2 — Wide map area",
-                "type": "Text"
-              }
-            },
-            {
-              "ItemText": {
-                "value": "3 — As in older versions",
-                "type": "Text"
-              }
-            }
-          ]
-        },
-        "43": {
-          "type": "label",
-          "name": "wocViewHint",
-          "properties": {
-            "Visible": {
-              "value": 0,
-              "type": "UInt"
-            },
-            "Focusable": {
-              "value": 0,
-              "type": "UInt"
-            }
-          },
-          "rows": [
-            {
-              "Text": {
-                "value": "",
-                "type": "Text"
-              }
-            }
-          ]
-        },
-        "44": {
-          "type": "label",
-          "name": "wocViewHint2",
-          "properties": {
-            "Visible": {
-              "value": 0,
-              "type": "UInt"
-            },
-            "Focusable": {
-              "value": 0,
-              "type": "UInt"
-            }
-          },
-          "rows": [
-            {
-              "Text": {
-                "value": "",
                 "type": "Text"
               }
             }
@@ -853,6 +897,54 @@
               "eParam_RowSelected": {
                 "value": false,
                 "type": "Bool"
+              }
+            }
+          ]
+        },
+        "17": {
+          "type": "checkBox",
+          "name": "wocHudTurn",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Turn arrow on the HUD",
+                "type": "Text"
+              },
+              "eParam_RowSelected": {
+                "value": false,
+                "type": "Bool"
+              }
+            }
+          ]
+        },
+        "18": {
+          "type": "label",
+          "name": "wocHudTurnStatus",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "HUD arrow: —",
+                "type": "Text"
               }
             }
           ]

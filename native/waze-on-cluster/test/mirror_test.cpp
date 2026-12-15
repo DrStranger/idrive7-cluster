@@ -3,7 +3,11 @@
 // 2026-12-14, DrStranger: a producer made again under the copy on the cluster, probe.txt's lines, the minute
 // line, a theme's rebuild, and the copy's failures and holds while it shows. 2026-12-15, DrStranger: the
 // snapshot of the centre screen on the copy's reading of 6030, refused while the copy's grabber runs, which
-// is held back while the snapshot's runs.
+// is held back while the snapshot's runs. 2026-12-15, DrStranger: map's crop by CarPlay's guiding (one remake
+// a flip, back after 5 s, flapping held by the 10 s between remakes), the zoom and shift commands, the new status
+// fields; the snapshot taken during the copy (its grabber stopped and started again, the copy on the cluster
+// throughout). 2026-12-15, DrStranger: map's switch not logged while the copy is off; a step at the screen's
+// edge not taken.
 /* Test of the copy of the centre screen as the render's main loop runs it
  * (mirror.h), in real time: Mirror with the map feeds (map_feeds.h) against
  * the shared renderer's service on fake backends, its panel's scene hosting
@@ -14,7 +18,8 @@
  * CarPlay's main-screen connection a /proc/net/tcp6 table of the test's.
  *
  * Off: the status fields as control.h has them, in order, nothing made, the
- * connection logged. Chosen: the producer and its FIFO before any grabber;
+ * connection logged; CarPlay guiding and stopping: map's choice followed
+ * (mirror_crop_now), nothing logged of it (no copy). Chosen: the producer and its FIFO before any grabber;
  * waiting while CarPlay is not on the screen, or the map not in a window;
  * then in the window, the grabber started, the stream cropped 1:1, the copy
  * on the cluster (source mirror, showing) only after the settle, the crash
@@ -32,6 +37,15 @@
  * grabber: failed (no_grabber). A stream of another size than asked: the
  * crop scaled to it.
  *
+ * map (the default crop) while the copy shows: the free map's part
+ * (264,58,854,364 of the 1280x480 stream) without guiding; CarPlay guiding:
+ * one remake to the route's part (548,190,646,274), at once, the copy on the
+ * cluster throughout; the guiding off and on within seconds: no remake (5 s
+ * before the free map's, and 10 s between remakes); off for good: the free
+ * map's again only 5 s later, one remake. The zoom and the shift: a remake
+ * at once to the fine-tuned rect, kept in the state file, in the status;
+ * steps past the screen's edge not taken, logged so.
+ *
  * Then a theme hosting the window from its layers (Cat Clusters): its
  * rebuild (layers dropped and made again) keeps the copy on the cluster
  * and showing; gone for longer, not_hosted. While the copy shows: the
@@ -45,9 +59,13 @@
  * Then the snapshot of the centre screen (snapshot.h) as main runs it
  * beside the copy (off): waiting while 6030 is absent as the copy reads
  * it, taken 2 s after the copy reads it connected, not before, into
- * screen.jpg; refused (busy) while the copy's grabber runs; the copy chosen
- * while the snapshot's grabber runs: its grabber held back until the
- * snapshot is done, never both at once, then started, no failure.
+ * screen.jpg, no copy in its words; while the copy shows: its grabber
+ * stopped as planned, the snapshot's taken, never both at once, the copy on
+ * the cluster with its last picture throughout, then its grabber started
+ * again (no failure, no start counted) and new pictures, the copy's crop in
+ * the snapshot's words; the copy chosen while the snapshot's grabber runs:
+ * its grabber held back until the snapshot is done, never both at once,
+ * then started, no failure.
  *
  * Linux only (make test-x86): the producer's pipes, the grabber's spawn. */
 #include <poll.h>
@@ -152,6 +170,7 @@ struct Bench {
     uint64_t phone_id = 0, log_seq = 0;
     std::vector<std::string> lines;   /* logged since mark() */
     Snapshot *snapshot = nullptr;     /* ticked as main does, when set */
+    bool guiding = false;             /* CarPlay guides, as main tells the copy */
 
     explicit Bench(const std::string &fixture_path) : fixture(fixture_path)
     {
@@ -299,9 +318,9 @@ struct Bench {
             }
             feeds->set_stream(Source::Phone, true, false, Picture::Shown);
             if (mirror && snapshot)
-                mirror->hold_grabber(snapshot->taking());
+                mirror->hold_grabber(snapshot->holds_copy());
             if (mirror)
-                mirror->tick(now, feeds.get());
+                mirror->tick(now, feeds.get(), guiding);
             if (snapshot)
                 snapshot->tick(now, mirror ? mirror->snapshot_screen() : SnapshotScreen(), mirror && mirror->grab().alive());
             std::vector<pollfd> fds;
@@ -342,9 +361,10 @@ int main(int argc, char **argv)
     b->make_mirror();
     b->run(300);
     const std::string fields = b->mirror->status_fields(cld::now_ms(), "phone");
-    const char *order[] = {"\"source\":",        "\"mirror\":",       "\"mirror_state\":",   "\"mirror_why\":",
-                           "\"mirror_screen\":", "\"mirror_crop\":",  "\"mirror_fps\":",     "\"mirror_rate\":",
-                           "\"mirror_test_min\":", "\"mirror_retry_s\":", "\"mirror_detail\":"};
+    const char *order[] = {"\"source\":",          "\"mirror\":",          "\"mirror_state\":",   "\"mirror_why\":",
+                           "\"mirror_screen\":",   "\"mirror_crop\":",     "\"mirror_crop_now\":", "\"mirror_rect\":",
+                           "\"mirror_zoom\":",     "\"mirror_dx\":",       "\"mirror_dy\":",      "\"mirror_fps\":",
+                           "\"mirror_rate\":",     "\"mirror_test_min\":", "\"mirror_retry_s\":", "\"mirror_detail\":"};
     size_t at = 0;
     bool in_order = fields.compare(0, 1, ",") == 0;
     for (const char *k : order) {
@@ -354,12 +374,14 @@ int main(int argc, char **argv)
     }
     std::map<std::string, std::string> s = b->status();
     ok("off: the status fields of control.h, in order, each once" + (in_order ? std::string() : ": " + fields),
-       in_order && s.size() == 11);
-    ok("off: source phone, mirror off, state off with no why, screen other, crop dock_left, 10 a second, no rate, "
-       "test or retry",
+       in_order && s.size() == 16);
+    ok("off: source phone, mirror off, state off with no why, screen other, crop map (now free, 396,88,1280,544, no "
+       "fine-tune), 10 a second, no rate, test or retry",
        s["source"] == "phone" && s["mirror"] == "off" && s["mirror_state"] == "off" && s["mirror_why"].empty() &&
-           s["mirror_screen"] == "other" && s["mirror_crop"] == "dock_left" && s["mirror_fps"] == "10" &&
-           s["mirror_rate"] == "0" && s["mirror_test_min"] == "0" && s["mirror_retry_s"] == "0");
+           s["mirror_screen"] == "other" && s["mirror_crop"] == "map" && s["mirror_crop_now"] == "free" &&
+           s["mirror_rect"] == "396,88,1280,544" && s["mirror_zoom"] == "0" && s["mirror_dx"] == "0" &&
+           s["mirror_dy"] == "0" && s["mirror_fps"] == "10" && s["mirror_rate"] == "0" && s["mirror_test_min"] == "0" &&
+           s["mirror_retry_s"] == "0");
     ok("off: the detail says the connection and carplay's ports, at most 200 characters: " + s["mirror_detail"],
        s["mirror_detail"].find("6030 absent") == 0 && s["mirror_detail"].find("5000 6031") != std::string::npos &&
            s["mirror_detail"].size() <= 200);
@@ -367,6 +389,15 @@ int main(int argc, char **argv)
                                                           !b->mirror->grab().alive() && !b->mirror->busy());
     ok("off: CarPlay's main-screen connection logged all the same",
        b->logged("mirror: CarPlay's main-screen connection (6030): absent; carplay's connections on 5000 6031"));
+    b->guiding = true;
+    b->run(300);
+    ok("off, CarPlay guides: map's choice followed (now route), not logged (no copy)",
+       b->status()["mirror_crop_now"] == "route" && b->status()["mirror_rect"] == "822,284,968,412" &&
+           !b->logged("CarPlay guides") && !b->mirror->has_producer());
+    b->guiding = false;
+    b->run(CropAuto::kFreeAfterMs + 300);
+    ok("off, the guiding over: the free map's 5 s later, not logged",
+       b->status()["mirror_crop_now"] == "free" && !b->logged("stopped guiding") && !b->logged("the copy shows"));
 
     /* ---- carplay chosen: no window, then CarPlay not on the screen ---- */
     b->command("mode", "carplay");
@@ -409,9 +440,9 @@ int main(int argc, char **argv)
        s["source"] == "mirror" && s["mirror_state"] == "showing" && s["mirror_why"].empty() &&
            b->feeds->status("d").state == "showing" && b->feeds->status("d").hosted);
     ok("showing: pictures a second in the status (" + s["mirror_rate"] + ")", std::atoi(s["mirror_rate"].c_str()) > 0);
-    ok("the 1280x480 stream cropped at 86,0 to 1088x480, 1:1 (VPP set up for it)",
-       source_crop_text(b->mirror->crop()) == "1280x480:86,0,1088,480" &&
-           fake_msdk::count("vpp-init 86,0,1088,480") > 0);
+    ok("the 1280x480 stream cropped to the free map's part, 264,58,854,364 (VPP set up for it)",
+       source_crop_text(b->mirror->crop()) == "1280x480:264,58,854,364" &&
+           fake_msdk::count("vpp-init 264,58,854,364") > 0);
     ok("the grabber's command as the design has it",
        b->mirror->grab().args().size() == 6 && b->mirror->grab().args()[1] == "--geometry=1280x480" &&
            b->mirror->grab().args()[4] == "--pipeline=h264_msdk(gop=10,gop_ref_dist=1,cbr=2M),file" &&
@@ -419,7 +450,7 @@ int main(int argc, char **argv)
     ok("the crash marker holds this boot's id while the grabber runs", read_file(marker) == "boot-one\n");
     ok("the detail: the stream, the crop, the grabber: " + s["mirror_detail"],
        s["mirror_detail"].find("6030 connected") == 0 && s["mirror_detail"].find("stream 1280x480") != std::string::npos &&
-           s["mirror_detail"].find("crop 86,0,1088,480") != std::string::npos &&
+           s["mirror_detail"].find("crop 264,58,854,364") != std::string::npos &&
            s["mirror_detail"].find("grabber pid") != std::string::npos);
     const std::string probe = b->mirror->probe_report(cld::now_ms());
     ok("probe.txt's section: the gate, the grabber, its command, the producer's FIFO and pipe, the render, the cgroup, "
@@ -571,7 +602,7 @@ int main(int argc, char **argv)
     b->mark();
     b->make_mirror();
     ok("1600x600 asked, 1280x480 sent: the crop scaled to it, the copy on the cluster",
-       b->run(10000, [&] { return b->showing() && source_crop_text(b->mirror->crop()) == "1280x480:86,0,1088,480"; }) &&
+       b->run(10000, [&] { return b->showing() && source_crop_text(b->mirror->crop()) == "1280x480:264,58,854,364"; }) &&
            b->logged("the grabber sends 1280x480, not 1600x600"));
     b.reset();
 
@@ -663,6 +694,184 @@ int main(int argc, char **argv)
        b->feeds->cluster_source() == Source::Phone && b->status()["mirror_state"] == "off");
     b.reset();
 
+    /* ---- map's crop by CarPlay's guiding, the zoom and the shift ---- */
+    b.reset(new Bench(fixture));
+    b->make_mirror();
+    b->command("mode", "carplay");
+    b->set_screen(true);
+    b->host(true);
+    ok("(the copy on the cluster, map, not guiding)", b->run(10000, [&] { return b->showing(); }));
+    s = b->status();
+    ok("not guiding: the free map's part (264,58,854,364 of the stream), map now free: " + s["mirror_rect"],
+       source_crop_text(b->mirror->crop()) == "1280x480:264,58,854,364" && s["mirror_crop"] == "map" &&
+           s["mirror_crop_now"] == "free" && s["mirror_rect"] == "396,88,1280,544");
+    {
+        const unsigned planned0 = b->mirror->grab().planned_restarts();
+        /* until the crop is the stream's rect, a frame decoded since; when it became so */
+        auto remade_to = [&](const char *crop, int64_t ms, int64_t *at, bool *stayed) {
+            *at = -1;
+            return b->run(ms, [&] {
+                *stayed = *stayed && b->showing();
+                if (*at < 0 && source_crop_text(b->mirror->crop()) == std::string("1280x480:") + crop)
+                    *at = cld::now_ms();
+                return *at >= 0 && b->mirror->producer() && b->mirror->producer()->last_frame_ms() >= *at;
+            });
+        };
+        b->mark();
+        b->guiding = true;
+        const int64_t guided_at = cld::now_ms();
+        bool stayed = true;
+        int64_t remade_at = -1;
+        const bool routed = remade_to("548,190,646,274", 8000, &remade_at, &stayed);
+        s = b->status();
+        ok("CarPlay guides: the route's part at once (" + std::to_string(remade_at - guided_at) +
+               " ms), one planned restart, decoding",
+           routed && remade_at - guided_at < 3000 && b->mirror->grab().planned_restarts() == planned0 + 1 &&
+               fake_msdk::count("vpp-init 548,190,646,274") > 0 &&
+               b->logged("mirror: CarPlay guides: the copy shows the route's part of the map (route 822,284,968,412)"));
+        ok("... map now route, 822,284,968,412", s["mirror_crop_now"] == "route" && s["mirror_rect"] == "822,284,968,412" &&
+                                                     s["mirror_crop"] == "map");
+        ok("... the copy on the cluster with its last picture throughout", stayed && !b->logged("mirror: off the cluster"));
+
+        /* the guiding over right after: 5 s, but 10 s between remakes */
+        b->mark();
+        b->guiding = false;
+        const int64_t off1 = cld::now_ms();
+        b->run(std::max<int64_t>(0, remade_at + 9000 - cld::now_ms()));
+        ok("the guiding over at once: still the route's part 9 s after its remake (" +
+               std::to_string(cld::now_ms() - off1) + " ms after the guiding, 10 s between remakes)",
+           cld::now_ms() - off1 > CropAuto::kFreeAfterMs && source_crop_text(b->mirror->crop()) == "1280x480:548,190,646,274" &&
+               b->mirror->grab().planned_restarts() == planned0 + 1 && b->status()["mirror_crop_now"] == "route");
+        int64_t freed_at = -1;
+        const bool freed = remade_to("264,58,854,364", 4000, &freed_at, &stayed);
+        ok("... the free map's part 10 s after the route's remake (" + std::to_string(freed_at - remade_at) +
+               " ms), one remake more",
+           freed && freed_at - remade_at >= 9500 && freed_at - remade_at < 11500 &&
+               b->mirror->grab().planned_restarts() == planned0 + 2 && stayed &&
+               b->logged("mirror: CarPlay stopped guiding: the copy shows the map without a route (free 396,88,1280,544)"));
+
+        /* guiding again within 10 s of that: held, then the route's */
+        b->guiding = true;
+        const int64_t on2 = cld::now_ms();
+        b->run(std::max<int64_t>(0, freed_at + 9000 - cld::now_ms()));
+        ok("guiding again within 10 s of the last remake: held (" + std::to_string(cld::now_ms() - on2) + " ms)",
+           source_crop_text(b->mirror->crop()) == "1280x480:264,58,854,364" &&
+               b->mirror->grab().planned_restarts() == planned0 + 2);
+        int64_t routed_at = -1;
+        const bool routed_again = remade_to("548,190,646,274", 4000, &routed_at, &stayed);
+        ok("... the route's part 10 s after it (" + std::to_string(routed_at - freed_at) + " ms)",
+           routed_again && routed_at - freed_at >= 9500 && routed_at - freed_at < 11500 &&
+               b->mirror->grab().planned_restarts() == planned0 + 3 && stayed);
+
+        /* the guiding off and on (a recalculation, a stop on the way) */
+        b->mark();
+        bool flapped_stayed = true;
+        for (int i = 0; i < 4; i++) {
+            b->guiding = false;
+            b->run(1500, [&] {
+                flapped_stayed = flapped_stayed && b->showing();
+                return false;
+            });
+            b->guiding = true;
+            b->run(500, [&] {
+                flapped_stayed = flapped_stayed && b->showing();
+                return false;
+            });
+        }
+        ok("the guiding off for 1.5 s and on again, four times over 8 s: no remake, the route's part on",
+           b->mirror->grab().planned_restarts() == planned0 + 3 &&
+               source_crop_text(b->mirror->crop()) == "1280x480:548,190,646,274" && flapped_stayed &&
+               b->status()["mirror_crop_now"] == "route" && !b->logged("stopped guiding"));
+
+        /* off for good, 10 s after the last remake: the free map's 5 s later */
+        b->run(std::max<int64_t>(0, routed_at + 10500 - cld::now_ms()));
+        b->mark();
+        b->guiding = false;
+        const int64_t off_at = cld::now_ms();
+        b->run(4500);
+        ok("the guiding over: still the route's part 4.5 s later",
+           source_crop_text(b->mirror->crop()) == "1280x480:548,190,646,274" &&
+               b->mirror->grab().planned_restarts() == planned0 + 3 && b->status()["mirror_crop_now"] == "route");
+        stayed = true;
+        const bool freed_again = remade_to("264,58,854,364", 4000, &freed_at, &stayed);
+        ok("... the free map's part 5 s after (" + std::to_string(freed_at - off_at) + " ms), one remake more",
+           freed_again && freed_at - off_at >= 5000 && freed_at - off_at < 6500 &&
+               b->mirror->grab().planned_restarts() == planned0 + 4 && stayed && b->logged("mirror: CarPlay stopped guiding"));
+    }
+    {
+        /* the fine-tune: each a remake at once */
+        const unsigned planned0 = b->mirror->grab().planned_restarts();
+        b->mark();
+        b->command("zoom", "+1");
+        b->command("shift", "up");
+        s = b->status();
+        ok("zoom +1 and shift up: in the status at once (" + s["mirror_rect"] + ")",
+           s["mirror_zoom"] == "1" && s["mirror_dy"] == "-1" && s["mirror_dx"] == "0" &&
+               s["mirror_rect"] == "462,92,1148,488");
+        bool stayed = true;
+        const bool tuned = b->run(8000, [&] {
+            stayed = stayed && b->showing();
+            return source_crop_text(b->mirror->crop()) == "1280x480:308,62,766,324" && b->mirror->producer() &&
+                   b->mirror->producer()->last_frame_ms() >= 0 && fake_msdk::count("vpp-init 308,62,766,324") > 0;
+        });
+        ok("... the producer made again for it, decoding, the copy on the cluster throughout (" +
+               source_crop_text(b->mirror->crop()) + ")",
+           tuned && stayed && b->mirror->grab().planned_restarts() >= planned0 + 1 &&
+               b->mirror->grab().planned_restarts() <= planned0 + 2);
+        ok("... kept in the state file", read_file(b->mc.state_file).find("mirror_zoom = 1\nmirror_dx = 0\nmirror_dy = -1\n") !=
+                                             std::string::npos);
+        ok("... logged", b->logged("mirror: zoom +1") && b->logged("mirror: shift up: +0,-1"));
+        b->command("zoom", "0");
+        b->command("shift", "reset");
+        ok("zoom 0 and reset: the free map's part again",
+           b->run(8000, [&] { return source_crop_text(b->mirror->crop()) == "1280x480:264,58,854,364" && b->showing(); }) &&
+               b->status()["mirror_rect"] == "396,88,1280,544" && b->status()["mirror_zoom"] == "0" &&
+               b->status()["mirror_dy"] == "0");
+        b->command("zoom", "2");
+        b->command("shift", "north");
+        ok("other values: refused, logged, nothing changed",
+           b->logged("mirror: zoom must be +1, -1 or 0") && b->logged("mirror: shift must be up, down, left, right or reset") &&
+               b->status()["mirror_zoom"] == "0" && b->status()["mirror_dy"] == "0");
+        /* the free map's part reaches the bottom at dy 4 (88 px over 24 px
+         * steps), the route's at 1: the fifth and sixth step move neither */
+        b->mark();
+        for (int i = 0; i < 6; i++)
+            b->command("shift", "down");
+        s = b->status();
+        ok("six steps down: four taken, the free map's part at the screen's bottom, two not taken and logged so (" +
+               s["mirror_rect"] + ")",
+           s["mirror_dy"] == "4" && s["mirror_rect"] == "396,176,1280,544" &&
+               b->logged("mirror: shift down not taken: the part copied is at the screen's edge (+0,+4 steps)") &&
+               !b->logged("must be"));
+        b->command("shift", "up");
+        ok("... the first step up moves it", b->status()["mirror_dy"] == "3" && b->status()["mirror_rect"] == "396,160,1280,544");
+        b->command("shift", "reset");
+        b->command("zoom", "+1");
+        b->command("zoom", "0");
+        b->command("crop", "full");
+        b->command("zoom", "-1");
+        ok("full at zoom 0: smaller not taken, logged so",
+           b->status()["mirror_zoom"] == "0" && b->status()["mirror_rect"] == "0,0,1920,720" &&
+               b->logged("mirror: zoom -1 not taken: the part copied is at the screen's edge or the scale's end (zoom +0)"));
+        b->command("crop", "map");
+        ok("... map again, nothing left of the steps", b->status()["mirror_rect"] == "396,88,1280,544" &&
+                                                           b->status()["mirror_zoom"] == "0" && b->status()["mirror_dy"] == "0");
+        b->command("crop", "map_cards");
+        ok("map_cards: no choice in words, its rect",
+           b->run(8000, [&] { return source_crop_text(b->mirror->crop()) == "1280x480:106,8,1092,464" && b->showing(); }) &&
+               b->status()["mirror_crop_now"].empty() && b->status()["mirror_rect"] == "158,12,1638,696");
+        const unsigned planned1 = b->mirror->grab().planned_restarts();
+        b->guiding = true;
+        b->run(2000);
+        ok("... the guiding does not remake it", b->mirror->grab().planned_restarts() == planned1 &&
+                                                     b->status()["mirror_crop_now"].empty());
+        b->command("crop", "map");
+        ok("map again while guiding: the route's part",
+           b->run(8000, [&] { return source_crop_text(b->mirror->crop()) == "1280x480:548,190,646,274" && b->showing(); }) &&
+               b->status()["mirror_crop_now"] == "route");
+    }
+    b.reset();
+
     /* ---- the snapshot of the centre screen beside the copy ---- */
     b.reset(new Bench(fixture));
     b->make_mirror();
@@ -678,7 +887,7 @@ int main(int argc, char **argv)
     setenv("FAKE_SNAPSHOT_DATA", jpeg.c_str(), 1);
     b->set_screen(false);
     b->run(1200);
-    ok("the snapshot asked (the copy off)", snap->request(cld::now_ms(), b->mirror->grab().alive()));
+    ok("the snapshot asked (the copy off)", snap->request(cld::now_ms()));
     b->run(1500);
     ok("CarPlay not on the centre screen (6030 absent as the copy reads it): waiting, no grabber: " +
            snap->detail(cld::now_ms()),
@@ -696,18 +905,53 @@ int main(int argc, char **argv)
            " ms), into screen.jpg",
        taken && taking_at - on_at >= 2000 && taking_at - on_at <= 3600 &&
            read_file(b->root + "/screen.jpg") == read_file(jpeg) && b->status()["mirror_state"] == "off");
+    ok("... the copy off: nothing of it in the words: " + snap->detail(cld::now_ms()),
+       snap->detail(cld::now_ms()).find("; copy") == std::string::npos);
 
     b->command("mode", "carplay");
     b->host(true);
     ok("(the copy on the cluster)", b->run(8000, [&] { return b->showing() && b->mirror->grab().alive(); }));
-    ok("the copy's grabber running: the snapshot refused, busy",
-       !snap->request(cld::now_ms(), b->mirror->grab().alive()) && snap->state() == Snapshot::State::Busy &&
-           snap->pid() < 0);
+    {
+        /* the snapshot during the copy */
+        const unsigned starts0 = b->mirror->grab().starts(), fails0 = b->mirror->grab().failures(),
+                       planned0 = b->mirror->grab().planned_restarts();
+        const pid_t copy_pid = b->mirror->grab().pid();
+        b->mark();
+        ok("the copy's grabber running: the snapshot asked all the same", snap->request(cld::now_ms()) &&
+                                                                              snap->state() == Snapshot::State::Waiting);
+        bool both = false, stayed = true, copy_stopped = false;
+        const bool done = b->run(8000, [&] {
+            both = both || (snap->taking() && b->mirror->grab().alive());
+            stayed = stayed && b->showing() && b->status()["mirror_state"] == "showing";
+            copy_stopped = copy_stopped || !b->mirror->grab().alive();
+            return snap->state() == Snapshot::State::Ok;
+        });
+        ok("... the copy's grabber stopped, the snapshot taken, never both at once: " + snap->detail(cld::now_ms()),
+           done && copy_stopped && !both && read_file(b->root + "/screen.jpg") == read_file(jpeg));
+        ok("... the copy on the cluster with its last picture throughout, never off it",
+           stayed && !b->logged("mirror: off the cluster"));
+        ok("... the copy's crop in the snapshot's words",
+           snap->detail(cld::now_ms()).find("; copy free 396,88,1280,544") != std::string::npos);
+        ok("... logged: the grabber stops for it, the snapshot's grabber after the copy's stopped",
+           b->logged("mirror: the snapshot of the centre screen: the grabber stops for it") &&
+               b->logged("the copy's grabber stopped for it"));
+        const int64_t frames = b->mirror->producer() ? b->mirror->producer()->last_frame_ms() : -1;
+        ok("... then the copy's grabber started again, as planned (no failure, not counted for the limits), new pictures",
+           b->run(6000, [&] {
+               return b->mirror->grab().alive() && b->mirror->grab().pid() != copy_pid && b->mirror->producer() &&
+                      b->mirror->producer()->last_frame_ms() > frames;
+           }) && b->mirror->grab().failures() == fails0 && b->mirror->grab().starts() == starts0 + 1 &&
+               b->mirror->grab().planned_restarts() == planned0 + 1 && b->showing() &&
+               b->logged("mirror: the snapshot of the centre screen is done"));
+        ok("... asked again at once: taken again, the copy still on the cluster",
+           snap->request(cld::now_ms()) && b->run(8000, [&] { return snap->state() == Snapshot::State::Ok; }) &&
+               b->run(6000, [&] { return b->mirror->grab().alive(); }) && b->showing());
+    }
     b->command("mode", "off");
     ok("(the copy off, its grabber gone)", b->run(3000, [&] { return !b->mirror->grab().alive(); }));
     setenv("FAKE_SNAPSHOT_DELAY", "1", 1);
     ok("asked again: taken at once (6030 connected for long)",
-       snap->request(cld::now_ms(), b->mirror->grab().alive()) && b->run(1000, [&] { return snap->taking(); }));
+       snap->request(cld::now_ms()) && b->run(1000, [&] { return snap->taking(); }));
     const unsigned copy_starts = b->mirror->grab().starts(), copy_fails = b->mirror->grab().failures();
     b->command("mode", "carplay");
     bool never_both = true;

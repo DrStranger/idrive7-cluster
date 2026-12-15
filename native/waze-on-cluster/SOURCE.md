@@ -30,8 +30,21 @@ of its own carplay restart, each dated in its file, with their tests
 (test/snapshot_test.cpp, test/jpeg_check_test.cpp, test/mirror_test.cpp,
 test/data/fake_grabber.sh, test/data/snapshot_64x32*.jpg,
 patch/test/patchd_view_test.js, patch/test/locate_test.js,
-patch/test/patchd_dlt_test.js, patch/test/collect_logs_test.js). Upstream's
-work is otherwise unchanged.
+patch/test/patchd_dlt_test.js, patch/test/collect_logs_test.js). 2026-12-15,
+DrStranger: the HUD's turn arrow and the status line's turn fields
+(src/turn_status.h new; changes to src/turn_card.*, src/turn_card_setting.*,
+src/map_feed.*, src/map_feeds.*, src/guidance_link.*, src/keys.cpp,
+src/main.cpp, src/control.h, waze-on-cluster.conf, the Makefile,
+tools/turn_card_preview.cpp and their tests: test/turn_card_test.cpp,
+test/map_feed_test.cpp, test/keys_test.cpp). 2026-12-15, DrStranger: the copy
+of the centre screen's map crops (map, map_route, map_free, map_cards; map
+the default, chosen by CarPlay's guiding), their fine-tune and the one-time
+move of an earlier crop to map, and the snapshot taken during the copy
+(changes to src/mirror_setting.*, src/mirror.*, src/snapshot.*,
+src/main.cpp, src/control.h, src/keys.cpp, waze-on-cluster.conf and their
+tests: test/mirror_setting_test.cpp, test/mirror_test.cpp,
+test/snapshot_test.cpp), each dated in its file. Upstream's work is
+otherwise unchanged.
 
 src/screen_grab.h and src/screen_grab.cpp, which run the head unit's screen
 grabber as the render's child, follow JustAnotherPU's screen_grab

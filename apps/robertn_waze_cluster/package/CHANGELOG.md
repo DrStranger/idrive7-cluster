@@ -2,19 +2,30 @@
 
 ## Unreleased
 
-**More** has two things for a test in the car, while Google Maps shows its
-route overview on the centre screen with the map on the cluster. Under
-**CarPlay**, **Test variant** chooses how CarPlay's patch asks the phone for
-the cluster's map: **1 — As now** (the default), **2 — Wide map area** (a wider
-safe area) or **3 — As in older versions** (the phone asked as before 0.9.11).
-A choice applies the patch with it and restarts CarPlay (about 30 s); then
-open CarPlay and touch nothing. **Patch** keeps the variant chosen; after
-**Remove patch** the list stays, so **1 — As now** is one choice away. Under
-**For checks**, **Snapshot of the centre screen** takes one picture of the
-centre screen once CarPlay is on it, for **Save logs**; the line under it
-says how it went (while the copy of the CarPlay screen runs, it says to turn
-the copy off first). The picture holds everything on the screen. Needs the
-waze-on-cluster released with it; with an older one none of these rows show.
+Under **More**, with the waze-on-cluster released with it (with an older one
+none of this shows and the rows are as before):
+
+- **Screen copy:** **Crop** has three choices: **Map only (auto)** (the
+  default now: the map alone, without CarPlay's dock or Google Maps' cards
+  and buttons; while CarPlay guides it shows the route ahead of the car,
+  otherwise the map around it, and the row says which), **Map with Google's
+  cards** and **Whole screen**; another crop reads **Custom**. A copy that
+  showed the whole screen or cut CarPlay's dock off moves to **Map only
+  (auto)** once. While the copy is chosen, **Larger**, **Smaller**,
+  **Higher**, **Lower** and **Reset** fine-tune what it shows; the row above
+  them says the scale and the shift.
+- **HUD:** **Turn arrow on the HUD** (ticked by default) draws the next turn
+  and its distance at the top right of the HUD map while the HUD shows the
+  phone's map and the route has a turn ahead; the row under it says whether
+  the arrow shows, and why not.
+- **For checks:** **Snapshot of the centre screen** takes one picture of the
+  centre screen once CarPlay is on it, for **Save logs**; the row under it
+  says how it went. During the copy of the CarPlay screen it is taken too:
+  the copy pauses for a moment. The picture holds everything on the screen.
+
+A test build's **Test variant** of CarPlay's view is gone. If one of its
+other views (wide, or as in older versions) was chosen there, Status reads
+`Update needed`: **Patch** puts the map's view back in one press.
 
 ## 0.7.5
 

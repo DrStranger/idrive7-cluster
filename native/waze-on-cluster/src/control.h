@@ -3,7 +3,10 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: hud_max_pct and the size and place as
 // asked (hud_*_asked) in the status. 2026-12-14, DrStranger: the copy of the centre screen's command
 // (mirror) and status fields (source, mirror*). 2026-12-15, DrStranger: the snapshot of the centre screen's
-// command (snapshot) and status fields (snapshot, snapshot_detail).
+// command (snapshot) and status fields (snapshot, snapshot_detail). 2026-12-15, DrStranger: the HUD's turn
+// arrow (turn_card's hud, hud_turn_card, hud_card) and the turn fields (turn*) in the status. 2026-12-15,
+// DrStranger: the copy's map crops, zoom and shift, its status fields mirror_crop_now, mirror_rect, mirror_zoom,
+// mirror_dx and mirror_dy; the snapshot taken during the copy.
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -14,36 +17,55 @@
  *                  {"cmd":"hud","hud_keep_shown":"0"|"1"}  kept shown over BMW's pop-ups, or not
  *                  {"cmd":"guide","hide":0|1}  BMW's turn box hidden or not (guide_setting.h)
  *                  {"cmd":"turn_card","mode":"off"|"bottom"|"top"}  the turn card over the map (turn_card_setting.h)
+ *                  {"cmd":"turn_card","hud":"0"|"1"}  the HUD's turn arrow over the HUD map off or on
+ *                  (render_hud_card; kept in turn_card_state_file; mode and hud may come together)
  *                  {"cmd":"maneuver","kind":...,"distance":...,"road":...,"exit":...}  what the card shows
  *                  (turn_card.h's kinds; "exit": a roundabout's, in degrees); kind "none": nothing
  *                  {"cmd":"mirror","mode":"off"|"carplay"}  the copy of the centre screen (mirror.h)
  *                  off, or on while CarPlay is on the centre screen; kept (mirror_state_file)
  *                  {"cmd":"mirror","test":"15"|"0"}  a 15-minute test that skips the CarPlay check,
  *                  never kept; "0" ends it
- *                  {"cmd":"mirror","crop":"dock_left"|"dock_right"|"full"|"X,Y,W,H"}  the part of the
- *                  1920x720 screen copied (mirror_setting.h)
+ *                  {"cmd":"mirror","crop":"map"|"map_route"|"map_free"|"map_cards"|"full"|"dock_left"|
+ *                  "dock_right"|"X,Y,W,H"}  the part of the 1920x720 screen copied (mirror_setting.h;
+ *                  map: map_route while CarPlay guides, else map_free)
+ *                  {"cmd":"mirror","zoom":"+1"|"-1"|"0"}  the crop 0.9 times (+1: the map larger) or
+ *                  1/0.9 times as large, -5..5 steps, around the car (map_route) or its centre; 0: none
+ *                  {"cmd":"mirror","shift":"up"|"down"|"left"|"right"|"reset"}  the crop moved a step
+ *                  (24 or 32 px of the screen; up: the part copied higher), -10..10 each; reset: none
+ *                  (the zoom kept)
  *                  {"cmd":"mirror","fps":"5"|"10"|"15"}  the grabber's frames a second
- *                  (any of mode, test, crop and fps in one command; each lets a failed grabber
- *                  start again, and mode or test ends a hold after a crash or a lack of resources)
+ *                  (any of mode, test, crop, zoom, shift and fps in one command, each kept; each
+ *                  lets a failed grabber start again, and mode or test ends a hold after a crash
+ *                  or a lack of resources)
  *                  {"cmd":"snapshot"}  one JPEG of the centre screen into screen.jpg beside
  *                  fifo_path, once CarPlay's main-screen connection has been up for 2 s (120 s
  *                  at most; 10 s without the copy, which reads it), for Save logs (snapshot.h);
- *                  refused (busy) while the copy's grabber is there; again while it waits:
- *                  the wait starts again
+ *                  the copy's grabber stopped for it and started again after it (the copy keeps
+ *                  its last picture meanwhile); refused while one is being taken; again while
+ *                  it waits: the wait starts again
  *   tool -> owner  {"ev":"status",...,"hide_bmw_guidance":0|1,"guide_disabled":0|1,
  *                   "cluster":0|1,"hud":0|1,"hud_state":"off"|"disabled"|"idle"|"starting"|"showing"|...,
  *                   "hud_width_pct":...,["hud_max_pct":...,]"hud_x":...,"hud_y":...,
  *                   "hud_width_asked":...,"hud_x_asked":...,"hud_y_asked":...,"hud_keep_shown":0|1,
- *                   "turn_card":"off"|"bottom"|"top",
+ *                   "turn_card":"off"|"bottom"|"top",["turn_card_blocked":...,]
+ *                   "hud_turn_card":0|1,"hud_card":"on"|"off"|"no_route"|"no_map",
+ *                   "turn":"none"|"straight"|"left"|...,"turn_exit_deg":...,"turn_dist":...,
+ *                   "turn_src":"carplay"|"aa"|"bmw"|"","turn_age_ms":...,
  *                   ["source":"phone"|"mirror","mirror":"off"|"carplay"|"test",
  *                   "mirror_state":"off"|"waiting"|"starting"|"showing"|"retrying"|"failed",
  *                   "mirror_why":""|"other"|"unknown"|"not_hosted"|"cluster_off"|"no_grabber"|
  *                   "no_access"|"no_wayland"|"exited"|"no_frames"|"decoder"|"blank"|"crash"|
  *                   "too_many"|"resources","mirror_screen":"carplay"|"other"|"unknown",
- *                   "mirror_crop":...,"mirror_fps":5|10|15,"mirror_rate":...,
+ *                   "mirror_crop":...,"mirror_crop_now":"route"|"free"|"","mirror_rect":"X,Y,W,H",
+ *                   "mirror_zoom":-5..5,"mirror_dx":-10..10,"mirror_dy":-10..10,
+ *                   "mirror_fps":5|10|15,"mirror_rate":...,
  *                   "mirror_test_min":...,"mirror_retry_s":...,"mirror_detail":...],
  *                   "snapshot":"none"|"waiting"|"taking"|"ok"|"failed"|"busy","snapshot_detail":...}
- *                  (hud_width_pct: the size in effect, held to hud_max_pct, the widest the
+ *                  (hud_turn_card: the HUD's turn arrow's setting; hud_card: where it is, drawn
+ *                  over the HUD map (on), off by the setting, no manoeuvre over a HUD map that
+ *                  would take it (no_route), or no HUD map shown and live for it (no_map);
+ *                  turn*: the navigation's next manoeuvre, in every line (turn_status.h);
+ *                  hud_width_pct: the size in effect, held to hud_max_pct, the widest the
  *                  renderer's HUD shows: 100 on the F Series HUD, 85 on the others; there
  *                  only once the HUD map's feed knows the HUD's size; hud_x/hud_y: where the
  *                  map is placed, which a wide map may hold nearer the centre; *_asked: the
@@ -53,13 +75,18 @@
  *                  while one runs); mirror_state and mirror_why, where the copy is
  *                  (mirror_gate.h: waiting blank, the grabber runs and the picture is black);
  *                  mirror_screen, what CarPlay's main-screen connection says; mirror_crop and
- *                  mirror_fps, as chosen; mirror_rate, the copy's pictures a second;
+ *                  mirror_fps, as chosen; mirror_crop_now, map's choice now ("" for another crop);
+ *                  mirror_rect, the rect of the 1920x720 screen copied, the fine-tune in it;
+ *                  mirror_zoom, mirror_dx, mirror_dy, the fine-tune; mirror_rate, the copy's
+ *                  pictures a second;
  *                  mirror_test_min, a test's minutes left (0: none); mirror_retry_s, seconds
  *                  to the grabber's next start (0: none); mirror_detail, at most 200
  *                  characters in English for a photo: the connection, carplay's ports, the
  *                  stream's size and crop, the grabber's pid, time up, CPU and last words;
  *                  snapshot and snapshot_detail, in every line: the last snapshot's state and at
- *                  most 160 bytes of English about it, "" before any, Snapshot::detail)
+ *                  most 160 bytes of English about it, "" before any, Snapshot::detail; a picture
+ *                  taken while the copy's mode is on ends "; copy route 822,284,968,412", what
+ *                  the copy showed)
  *                  {"ev":"log","line":...}
  *
  * One connection is the owner; a second one is told "busy" and closed. */

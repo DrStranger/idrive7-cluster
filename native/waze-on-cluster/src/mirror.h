@@ -2,6 +2,10 @@
 // Copyright (C) 2026 DrStranger
 // 2026-12-15, DrStranger: CarPlay's main-screen connection for the snapshot (snapshot_screen), and the
 // grabber held back while a snapshot is taken (hold_grabber).
+// 2026-12-15, DrStranger: map's crop by CarPlay's guiding (tick's guiding, CropAuto), the fine-tune commands
+// (zoom, shift), the producer made again whenever the rect changes, the new status fields (mirror_crop_now,
+// mirror_rect, mirror_zoom, mirror_dx, mirror_dy); hold_grabber stops a running grabber (the snapshot is taken
+// during the copy), the copy's crop in snapshot_screen for the snapshot's words.
 /* Mirror: the copy of the centre screen (README.md "Copy of the centre
  * screen"), everything of it the render's main loop needs: main makes one
  * while mirror_fifo is set and calls tick() on every pass after the phone's
@@ -15,10 +19,18 @@
  * the grabber (ScreenGrab), the copy's own producer (VideoProducer "mirror":
  * the FIFO only, its own MSDK session) and the gate (MirrorGate).
  *
+ * The crop is the rect MirrorSetting::rect() resolves to: for map, the
+ * route's part while CarPlay guides (tick's guiding: the navigation's
+ * guidingProvider is CarPlay; false while that is not known, as without the
+ * Guidance service), the free map's otherwise, as CropAuto decides (at
+ * once to the route's, back 5 s after the guiding stops, at least 10 s
+ * between remakes); every crop with the app's fine-tune (zoom, shift).
+ *
  * The producer is made at the first tick with a mode other than off, before
  * the grabber can start (the FIFO must be there when the grabber opens it),
  * and dropped once the mode is off and the grabber is gone. It is made
- * again, and the grabber restarted, for a new crop or for a stream of
+ * again, and the grabber restarted, whenever that rect changes (a crop, a
+ * zoom or a shift chosen, map's choice switched) or for a stream of
  * another size than asked (the crop scaled to the size the SPS says; a
  * planned restart, not a failure): the grabber stopped first, the producer
  * made again once it is gone (so none of its stream reaches the new
@@ -53,8 +65,11 @@
  *
  * The snapshot of the centre screen (snapshot.h) waits on the same reading
  * of CarPlay's main-screen connection (snapshot_screen: since when it is
- * what it is), and while its own grabber runs, main holds this one's start
- * back (hold_grabber): the two never run at once. */
+ * what it is, and what the copy shows, for its words). Once it is due, and
+ * while its own grabber runs, main holds this one (hold_grabber): a running
+ * grabber is stopped as a planned restart (the copy stays on the cluster
+ * with its last picture, its state running), none is started, and it starts
+ * again once the snapshot is done: the two never run at once. */
 #ifndef WOC_MIRROR_H
 #define WOC_MIRROR_H
 
@@ -81,7 +96,7 @@ struct MirrorConfig {
     std::string fifo = "/run/waze-on-cluster/screen.h264";   /* mirror_fifo */
     std::string state_file = "/var/opt/waze-on-cluster/state/mirror.state.conf";   /* mirror_state_file */
     std::string mode = "off";                    /* mirror */
-    std::string crop = "dock_left";              /* mirror_crop */
+    std::string crop = "map";                    /* mirror_crop */
     unsigned fps = MirrorSetting::kDefaultFps;   /* mirror_fps */
     uint32_t stream_w = 1280, stream_h = 480;    /* mirror_geometry */
     ScreenGrabConfig grab;                       /* its fifo, geometry and fps as above */
@@ -114,27 +129,34 @@ public:
 
     /* The producer's ready fd, appended (it wakes the loop for a picture). */
     void poll_fds(std::vector<pollfd> *fds) const;
-    /* One pass of the main loop, after the phone's picture went to feeds. */
-    void tick(int64_t now_ms, MapFeeds *feeds);
+    /* One pass of the main loop, after the phone's picture went to feeds.
+     * guiding: CarPlay guides (GuidanceLink::provider() == 1); false while
+     * not known: map's crop is then the free map's. */
+    void tick(int64_t now_ms, MapFeeds *feeds, bool guiding = false);
     /* {"cmd":"mirror", "mode":"off"|"carplay", "test":"15"|"0",
-     * "crop":"dock_left"|"dock_right"|"full"|"X,Y,W,H", "fps":"5"|"10"|"15"}
-     * (control.h), any of them; each applied at once and logged, a value
-     * not known logged and left. Any of them lets a failed grabber start
-     * again; a mode or a test also ends a hold (crash, resources). */
+     * "crop":"map"|"map_route"|"map_free"|"map_cards"|"full"|"dock_left"|
+     * "dock_right"|"X,Y,W,H", "fps":"5"|"10"|"15", "zoom":"+1"|"-1"|"0",
+     * "shift":"up"|"down"|"left"|"right"|"reset"} (control.h), any of them;
+     * each applied at once and logged, a value not known logged and left.
+     * Any of them lets a failed grabber start again; a mode or a test also
+     * ends a hold (crash, resources). */
     void on_command(const std::map<std::string, std::string> &msg, int64_t now_ms);
     /* Wants a pass at least every 250 ms: the screen decides, a grabber is
      * there or waits to start, or the producer is still to go. */
     bool busy() const;
-    /* While on, no grabber is started (one running goes on): main's, while
-     * the snapshot's grabber runs. */
+    /* While on, no grabber is started, and one running is stopped as a
+     * planned restart (the copy keeps its last picture): main's, while the
+     * snapshot is due or its grabber runs (Snapshot::holds_copy). */
     void hold_grabber(bool on) { hold_grabber_ = on; }
     /* CarPlay's main-screen connection as last read, for the snapshot: not
-     * read at all with mirror_screen_port 0. */
+     * read at all with mirror_screen_port 0; and what the copy shows
+     * (MirrorSetting::context) while its mode is on. */
     SnapshotScreen snapshot_screen() const;
 
     /* The status line's fields, each with its comma first (control.h):
      * source (the cluster's: "phone" or "mirror"), mirror, mirror_state,
-     * mirror_why, mirror_screen, mirror_crop, mirror_fps, mirror_rate,
+     * mirror_why, mirror_screen, mirror_crop, mirror_crop_now, mirror_rect,
+     * mirror_zoom, mirror_dx, mirror_dy, mirror_fps, mirror_rate,
      * mirror_test_min, mirror_retry_s and mirror_detail. */
     std::string status_fields(int64_t now_ms, const std::string &source) const;
     /* probe.txt's "--- mirror" section. */
@@ -154,6 +176,10 @@ public:
     unsigned rate() const { return rate_; }
     /* The crop the producer was made with (none: the whole picture). */
     const SourceCrop &crop() const { return crop_; }
+    /* map's choice: the route's part or the free map's. */
+    bool route() const { return auto_.route(); }
+    /* The rect of the 1920x720 screen the crop resolves to now. */
+    ScreenRect rect() const { return setting_.rect(auto_.route()); }
     /* At most 200 characters, for a photo of the app's page. */
     std::string detail(int64_t now_ms) const;
 
@@ -188,9 +214,12 @@ private:
     uint32_t stream_w_, stream_h_;          /* the size crop_ is for */
     SourceCrop crop_;
     double crop_off_pct_ = 0;
-    bool remake_ = false;                   /* a crop chosen: made again at the next tick */
+    CropAuto auto_;                         /* map's choice */
+    ScreenRect made_rect_;                  /* the rect the producer was made for */
+    int64_t remade_ms_ = -1;                /* the producer last made again for a new rect */
     bool swap_due_ = false;                 /* the producer made again once the grabber is gone */
-    bool hold_grabber_ = false;             /* no grabber started: a snapshot's runs */
+    bool hold_grabber_ = false;             /* no grabber started, a running one stopped: a snapshot's */
+    bool held_for_snapshot_ = false;        /* ... said in the log */
     /* The copy kept on the cluster with the old producer's last picture
      * until the new one's first, at most until then; -1: not. */
     int64_t bridge_until_ms_ = -1;

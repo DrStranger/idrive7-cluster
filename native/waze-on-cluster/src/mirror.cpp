@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
 // 2026-12-15, DrStranger: the main-screen reading for the snapshot, the grabber held back while one is taken.
+// 2026-12-15, DrStranger: map's crop by CarPlay's guiding, the fine-tune commands, a remake for every new rect,
+// the new status fields; the grabber stopped for a snapshot taken during the copy, the copy's crop for its words.
+// 2026-12-15, DrStranger: a zoom or shift step held at the screen's edge logged as such; map's switch logged only
+// while the copy is on.
 #include "mirror.h"
 
 #include <grp.h>
@@ -232,6 +236,9 @@ SnapshotScreen Mirror::snapshot_screen() const
     s.read = cfg_.screen_port != 0;
     s.carplay = s.read && screen_ == MirrorScreen::CarPlay;
     s.since_ms = screen_since_ms_;
+    /* what the copy shows, while it is on (a test included) */
+    if (setting_.mode() != MirrorMode::Off || testing_)
+        s.copy = setting_.context(auto_.route());
     return s;
 }
 
@@ -250,9 +257,10 @@ bool Mirror::make_producer(int64_t now_ms)
     vc.au_flush_ms = cfg_.au_flush_ms;
     vc.pipe_bytes = cfg_.pipe_bytes;
     vc.drop_corrupted = true;
-    if (const char *why = setting_.crop_for(stream_w_, stream_h_, &crop_, &crop_off_pct_, vc.tex_width, vc.tex_height))
+    made_rect_ = setting_.rect(auto_.route());
+    if (const char *why = setting_.crop_for(stream_w_, stream_h_, &crop_, &crop_off_pct_, auto_.route()))
         log_warn("mirror: the crop %s cannot be used in a %ux%u stream: %s; the whole picture instead",
-                 setting_.crop().c_str(), stream_w_, stream_h_, why);
+                 setting_.context(auto_.route()).c_str(), stream_w_, stream_h_, why);
     vc.src_crop = crop_;
     try {
         producer_.reset(new VideoProducer(vc));
@@ -266,9 +274,9 @@ bool Mirror::make_producer(int64_t now_ms)
     taken_ms_ = -1;
     rate_since_ms_ = now_ms;
     rate_pictures_ = pictures_;
-    log_info("mirror: producer for a %ux%u stream, %s, into %ux%u", stream_w_, stream_h_,
+    log_info("mirror: producer for a %ux%u stream, %s, into %ux%u (%s: %s)", stream_w_, stream_h_,
              crop_.enabled() ? ("crop " + source_crop_text(crop_)).c_str() : "the whole picture", vc.tex_width,
-             vc.tex_height);
+             vc.tex_height, setting_.crop().c_str(), setting_.context(auto_.route()).c_str());
     return true;
 }
 
@@ -290,7 +298,7 @@ void Mirror::remake(int64_t now_ms, const char *why)
     swap_due_ = true;
 }
 
-void Mirror::tick(int64_t now_ms, MapFeeds *feeds)
+void Mirror::tick(int64_t now_ms, MapFeeds *feeds, bool guiding)
 {
     const MirrorMode mode = setting_.mode_now(now_ms);
     if (testing_ && !setting_.testing(now_ms))
@@ -301,12 +309,28 @@ void Mirror::tick(int64_t now_ms, MapFeeds *feeds)
     watching_ = mode != MirrorMode::Off && held_ == MirrorWhy::None && cluster_on && hosted;
     read_screen(now_ms, watching_ && mode == MirrorMode::CarPlay);
 
+    /* map's choice: the route's part while CarPlay guides, the free map's 5 s
+     * after it stops; a switch that makes the producer again at least
+     * CropAuto::kGapMs after the last (none made yet: at once). Followed
+     * while the copy is off too (its first rect right when it is chosen),
+     * logged only while it is on or its producer still is: no copy, no
+     * line in the owner's logs on every route */
+    const bool by_route = setting_.crop() == "map";
+    if (auto_.tick(guiding, now_ms, by_route && producer_ ? remade_ms_ : -1) && by_route &&
+        (mode != MirrorMode::Off || producer_))
+        log_info("mirror: %s: the copy shows %s (%s)", guiding ? "CarPlay guides" : "CarPlay stopped guiding",
+                 auto_.route() ? "the route's part of the map" : "the map without a route",
+                 setting_.context(auto_.route()).c_str());
+
     /* The producer, for any mode but off and before the grabber can start;
-     * made again for a new crop, or for a stream of another size than the
-     * crop is for (the grabber did not scale as asked). */
-    if (remake_ && producer_)
-        remake(now_ms, "a new crop");
-    remake_ = false;
+     * made again for a new rect (a crop, a zoom or a shift chosen, map's
+     * choice switched), or for a stream of another size than the crop is
+     * for (the grabber did not scale as asked). */
+    if (producer_ && !swap_due_ && setting_.rect(auto_.route()) != made_rect_) {
+        const std::string why = "the crop now " + setting_.context(auto_.route());
+        remake(now_ms, why.c_str());
+        remade_ms_ = now_ms;
+    }
     /* made again once the grabber is gone, so none of its stream reaches
      * the new decoder; a copy on the cluster stays there meanwhile with the
      * old producer's last picture, until the new one's first */
@@ -412,6 +436,21 @@ void Mirror::tick(int64_t now_ms, MapFeeds *feeds)
         last_why_ = gate_.why();
     }
 
+    /* the snapshot of the centre screen due or taken: a running grabber
+     * stops as a planned restart (the copy keeps its last picture, its state
+     * running), none starts until it is done */
+    if (hold_grabber_ != held_for_snapshot_) {
+        held_for_snapshot_ = hold_grabber_;
+        if (hold_grabber_)
+            log_info("mirror: the snapshot of the centre screen: %s", grab_->alive()
+                                                                         ? "the grabber stops for it, the copy keeps its last picture"
+                                                                         : "no grabber started meanwhile");
+        else
+            log_info("mirror: the snapshot of the centre screen is done: the grabber may start again");
+    }
+    if (hold_grabber_ && grab_->alive())
+        grab_->restart(now_ms);   /* once: nothing while it stops */
+
     /* the grabber: only while the gate wants it and its FIFO is read */
     grab_->tick(now_ms, gate_.want_grabber() && producer_, producer_ ? producer_->fifo_bytes() : 0,
                 producer_ ? producer_->last_frame_ms() : -1, !swap_due_ && !hold_grabber_);
@@ -483,17 +522,49 @@ void Mirror::on_command(const std::map<std::string, std::string> &msg, int64_t n
             log_warn("mirror: test must be 0 or the minutes (1-60), not \"%s\"", v->c_str());
         }
     }
+    /* a new rect makes the producer again at the next tick */
     if (const std::string *v = value("crop")) {
         known = true;
-        const std::string before = setting_.crop();
         if (setting_.set_crop(*v)) {
             any = true;
-            log_info("mirror: crop %s", setting_.crop().c_str());
-            if (setting_.crop() != before)
-                remake_ = true;
+            log_info("mirror: crop %s: %s", setting_.crop().c_str(), setting_.context(auto_.route()).c_str());
         } else {
-            log_warn("mirror: crop must be dock_left, dock_right, full or X,Y,W,H (even, inside 1920x720), not \"%s\"",
+            log_warn("mirror: crop must be map, map_route, map_free, map_cards, full, dock_left, dock_right or X,Y,W,H "
+                     "(even, inside 1920x720), not \"%s\"",
                      v->c_str());
+        }
+    }
+    /* a step that would move nothing (the screen's edge, the scale's end)
+     * is not taken: logged, the numbers kept (mirror_setting.h) */
+    if (const std::string *v = value("zoom")) {
+        known = true;
+        bool held = false;
+        if (!setting_.set_zoom(*v, &held)) {
+            log_warn("mirror: zoom must be +1, -1 or 0, not \"%s\"", v->c_str());
+        } else if (held) {
+            log_info("mirror: zoom %s not taken: the part copied is at the screen's edge or the scale's end "
+                     "(zoom %+d): %s",
+                     v->c_str(), setting_.zoom(), setting_.context(auto_.route()).c_str());
+        } else {
+            any = true;
+            log_info("mirror: zoom %+d (the part copied %.2f of the crop's): %s", setting_.zoom(),
+                     std::pow(0.9, setting_.zoom()), setting_.context(auto_.route()).c_str());
+        }
+    }
+    if (const std::string *v = value("shift")) {
+        known = true;
+        bool held = false;
+        const bool taken = setting_.set_shift(*v, &held);
+        if (taken && held) {
+            log_info("mirror: shift %s not taken: the part copied is at the screen's edge (%+d,%+d steps): %s",
+                     v->c_str(), setting_.dx(), setting_.dy(), setting_.context(auto_.route()).c_str());
+        } else if (taken) {
+            any = true;
+            log_info("mirror: shift %s: %+d,%+d steps of %u,%u px: %s", v->c_str(), setting_.dx(), setting_.dy(),
+                     (unsigned)MirrorSetting::kStepX, (unsigned)MirrorSetting::kStepY,
+                     setting_.context(auto_.route()).c_str());
+        } else {
+            log_warn("mirror: shift must be up, down, left, right or reset, not \"%s\"", v->c_str());
         }
     }
     if (const std::string *v = value("fps")) {
@@ -510,7 +581,7 @@ void Mirror::on_command(const std::map<std::string, std::string> &msg, int64_t n
         }
     }
     if (!known)
-        log_warn("mirror: a command with none of mode, test, crop or fps");
+        log_warn("mirror: a command with none of mode, test, crop, fps, zoom or shift");
     /* the grabber may start again at once */
     if (any)
         grab_->reset_failures();
@@ -543,7 +614,11 @@ std::string Mirror::status_fields(int64_t now_ms, const std::string &source) con
            ",\"mirror_state\":" + json_escape(mirror_state_name(gate_.state())) +
            ",\"mirror_why\":" + json_escape(mirror_why_name(gate_.why())) +
            ",\"mirror_screen\":" + json_escape(mirror_screen_name(screen_)) +
-           ",\"mirror_crop\":" + json_escape(setting_.crop()) + ",\"mirror_fps\":" + std::to_string(setting_.fps()) +
+           ",\"mirror_crop\":" + json_escape(setting_.crop()) +
+           ",\"mirror_crop_now\":" + json_escape(setting_.crop_now(auto_.route())) +
+           ",\"mirror_rect\":" + json_escape(screen_rect_text(setting_.rect(auto_.route()))) +
+           ",\"mirror_zoom\":" + std::to_string(setting_.zoom()) + ",\"mirror_dx\":" + std::to_string(setting_.dx()) +
+           ",\"mirror_dy\":" + std::to_string(setting_.dy()) + ",\"mirror_fps\":" + std::to_string(setting_.fps()) +
            ",\"mirror_rate\":" + std::to_string(rate_) +
            ",\"mirror_test_min\":" + std::to_string(setting_.test_left_min(now_ms)) +
            ",\"mirror_retry_s\":" + std::to_string(grab_->retry_s(now_ms)) + ",\"mirror_detail\":" + json_escape(detail(now_ms));
@@ -584,10 +659,12 @@ std::string Mirror::probe_report(int64_t now_ms) const
     std::string r = "--- mirror\n";
     char b[512];
     std::snprintf(b, sizeof b,
-                  "mirror: %s (chosen %s), %s%s%s%s, %u frames a second, crop %s, held %s, test %u min left\n",
+                  "mirror: %s (chosen %s), %s%s%s%s, %u frames a second, crop %s: %s (zoom %+d, shift %+d,%+d), held "
+                  "%s, test %u min left\n",
                   setting_.mode_name(now_ms), mirror_mode_name(setting_.mode()), mirror_state_name(gate_.state()),
                   gate_.why() != MirrorWhy::None ? " (" : "", mirror_why_name(gate_.why()),
                   gate_.why() != MirrorWhy::None ? ")" : "", setting_.fps(), setting_.crop().c_str(),
+                  setting_.context(auto_.route()).c_str(), setting_.zoom(), setting_.dx(), setting_.dy(),
                   held_ == MirrorWhy::None ? "no" : mirror_why_name(held_), setting_.test_left_min(now_ms));
     r += b;
     std::snprintf(b, sizeof b, "screen: CarPlay's main-screen connection (%u): %s, connected %u times, absent %u; "
@@ -605,9 +682,11 @@ std::string Mirror::probe_report(int64_t now_ms) const
     r += b;
     r += grab_->report(now_ms);
     uint32_t w = 0, h = 0;
-    std::snprintf(b, sizeof b, "producer: %s, made %u times, for a %ux%u stream, %s (%+.1f %% across against the map)%s\n",
+    std::snprintf(b, sizeof b,
+                  "producer: %s, made %u times, for a %ux%u stream, %s (%+.1f %% across against a %ux%u window)%s\n",
                   producer_ ? "up" : "none", producers_made_, stream_w_, stream_h_,
                   crop_.enabled() ? ("crop " + source_crop_text(crop_)).c_str() : "the whole picture", crop_off_pct_,
+                  (unsigned)MirrorSetting::kViewW, (unsigned)MirrorSetting::kViewH,
                   producer_ && producer_->sequence(&w, &h)
                       ? (", the SPS " + std::to_string(w) + "x" + std::to_string(h)).c_str()
                       : "");

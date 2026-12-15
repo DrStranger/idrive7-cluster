@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the HUD's turn arrow (render_hud_card,
+// hud_card_place: an opaque black plate, the arrow, the distance in large digits, its text scaled from the
+// distance's font) and the kinds' names (maneuver_kind_name).
 #include "turn_card.h"
 
 #include <cmath>
@@ -14,16 +17,17 @@ const float kPi = 3.14159265f;
 
 struct Canvas {
     std::vector<uint8_t> *px;
-    unsigned h;   /* rows: kTurnCardH, or kTurnCardCompactH */
+    unsigned w;   /* columns: kTurnCardW, or the HUD arrow's */
+    unsigned h;   /* rows: kTurnCardH, or kTurnCardCompactH, or the HUD arrow's */
 
     /* colour over what is there, at coverage a (0-1). */
     void blend(int x, int y, uint8_t r, uint8_t g, uint8_t b, float a)
     {
-        if (x < 0 || y < 0 || x >= (int)kTurnCardW || y >= (int)h || a <= 0)
+        if (x < 0 || y < 0 || x >= (int)w || y >= (int)h || a <= 0)
             return;
         if (a > 1)
             a = 1;
-        uint8_t *p = &(*px)[((size_t)y * kTurnCardW + x) * 4];
+        uint8_t *p = &(*px)[((size_t)y * w + x) * 4];
         const float da = p[3] / 255.0f, oa = a + da * (1 - a);
         const uint8_t c[3] = {r, g, b};
         for (int i = 0; i < 3; i++)
@@ -343,38 +347,98 @@ void draw_line(Canvas *c, const std::vector<CardRun> &runs, int x, int y, uint8_
     }
 }
 
+/* runs drawn k times their font's size, the pen at x, the baseline at y
+ * (both in pixels of the canvas, fractions kept): each pixel's centre taken
+ * back into the glyph's picture and its coverage read there between its
+ * four nearest pixels. Larger (k > 1), the edge's ramp, about a pixel of
+ * the glyph's, is made a pixel of the canvas's again; smaller, each pixel
+ * the mean of 3 x 3 such reads. At k 1, draw_line's own pixels. */
+void draw_line_scaled(Canvas *c, const std::vector<CardRun> &runs, float x, float y, float k, uint8_t r, uint8_t g,
+                      uint8_t b)
+{
+    if (k == 1.0f) {
+        draw_line(c, runs, (int)std::lround(x), (int)std::lround(y), r, g, b);
+        return;
+    }
+    const int sub = k < 1 ? 3 : 1;
+    for (const CardRun &run : runs) {
+        const CardGlyph &gl = *run.g;
+        if (!gl.w || !gl.h)
+            continue;
+        const float left = x + (run.x16 / 16.0f + gl.x) * k, top = y + (run.dy + gl.y) * k;
+        /* coverage 0-1 of the glyph's picture at (u, v), its pixels' centres at whole numbers */
+        auto at = [&](float u, float v) {
+            const int u0 = (int)std::floor(u), v0 = (int)std::floor(v);
+            const float fu = u - u0, fv = v - v0;
+            float sum = 0;
+            for (int dy = 0; dy < 2; dy++)
+                for (int dx = 0; dx < 2; dx++) {
+                    const float wgt = (dx ? fu : 1 - fu) * (dy ? fv : 1 - fv);
+                    if (wgt > 0)
+                        sum += wgt * card_glyph_px(*run.f, gl, u0 + dx, v0 + dy) / 255.0f;
+                }
+            return sum;
+        };
+        const int x0 = (int)std::floor(left) - 1, x1 = (int)std::ceil(left + gl.w * k) + 1;
+        const int y0 = (int)std::floor(top) - 1, y1 = (int)std::ceil(top + gl.h * k) + 1;
+        for (int py = y0; py < y1; py++)
+            for (int px = x0; px < x1; px++) {
+                float a = 0;
+                for (int sy = 0; sy < sub; sy++)
+                    for (int sx = 0; sx < sub; sx++) {
+                        const float cx = px + (sx + 0.5f) / sub, cy = py + (sy + 0.5f) / sub;
+                        a += at((cx - left) / k - 0.5f, (cy - top) / k - 0.5f);
+                    }
+                a /= sub * sub;
+                if (k > 1)
+                    a = (a - 0.5f) * k + 0.5f;
+                if (a > 0)
+                    c->blend(px, py, r, g, b, a > 1 ? 1 : a);
+            }
+    }
+}
+
+const struct {
+    const char *name;
+    Maneuver::Kind kind;
+} kKinds[] = {{"none", Maneuver::None},
+              {"straight", Maneuver::Straight},
+              {"slight_left", Maneuver::SlightLeft},
+              {"left", Maneuver::Left},
+              {"sharp_left", Maneuver::SharpLeft},
+              {"slight_right", Maneuver::SlightRight},
+              {"right", Maneuver::Right},
+              {"sharp_right", Maneuver::SharpRight},
+              {"uturn", Maneuver::UTurn},
+              {"uturn_right", Maneuver::UTurnRight},
+              {"keep_left", Maneuver::KeepLeft},
+              {"keep_right", Maneuver::KeepRight},
+              {"exit_left", Maneuver::ExitLeft},
+              {"exit_right", Maneuver::ExitRight},
+              {"roundabout", Maneuver::Roundabout},
+              {"arrive", Maneuver::Arrive},
+              {"arrive_left", Maneuver::ArriveLeft},
+              {"arrive_right", Maneuver::ArriveRight},
+              {"other", Maneuver::Other}};
+
 }  // namespace
 
 bool maneuver_kind(const std::string &name, Maneuver::Kind *out)
 {
-    static const struct {
-        const char *name;
-        Maneuver::Kind kind;
-    } kinds[] = {{"none", Maneuver::None},
-                 {"straight", Maneuver::Straight},
-                 {"slight_left", Maneuver::SlightLeft},
-                 {"left", Maneuver::Left},
-                 {"sharp_left", Maneuver::SharpLeft},
-                 {"slight_right", Maneuver::SlightRight},
-                 {"right", Maneuver::Right},
-                 {"sharp_right", Maneuver::SharpRight},
-                 {"uturn", Maneuver::UTurn},
-                 {"uturn_right", Maneuver::UTurnRight},
-                 {"keep_left", Maneuver::KeepLeft},
-                 {"keep_right", Maneuver::KeepRight},
-                 {"exit_left", Maneuver::ExitLeft},
-                 {"exit_right", Maneuver::ExitRight},
-                 {"roundabout", Maneuver::Roundabout},
-                 {"arrive", Maneuver::Arrive},
-                 {"arrive_left", Maneuver::ArriveLeft},
-                 {"arrive_right", Maneuver::ArriveRight},
-                 {"other", Maneuver::Other}};
-    for (const auto &k : kinds)
+    for (const auto &k : kKinds)
         if (name == k.name) {
             *out = k.kind;
             return true;
         }
     return false;
+}
+
+const char *maneuver_kind_name(Maneuver::Kind kind)
+{
+    for (const auto &k : kKinds)
+        if (kind == k.kind)
+            return k.name;
+    return "none";
 }
 
 void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compact)
@@ -383,7 +447,7 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
     rgba->assign((size_t)kTurnCardW * h * 4, 0);
     if (m.kind == Maneuver::None)
         return;
-    Canvas c{rgba, h};
+    Canvas c{rgba, kTurnCardW, h};
     /* the plate: dark, a little see-through, its corners rounded */
     const float rad = compact ? 10 : 12;
     for (int y = 0; y < (int)h; y++)
@@ -456,6 +520,93 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
         if (!left.empty())
             draw_line(&c, left, text_end - left_w, 48, 176, 182, 190);
     }
+}
+
+bool hud_card_place(uint32_t tw, uint32_t th, HudCardPlace *out)
+{
+    HudCardPlace p;
+    if (tw == 480 && th == 240) {
+        p.x = 258;
+        p.y = 62;
+    } else if (tw == 800 && th == 480) {
+        p.scale = 4.0f / 3;
+        p.x = 496;
+        p.y = 108;
+    } else {
+        hud_card_size(p.scale, &p.w, &p.h);
+        p.x = (int)tw - (int)p.w - (int)std::lround(tw * 0.08);
+        p.y = (int)std::lround(th * 0.08);
+    }
+    hud_card_size(p.scale, &p.w, &p.h);
+    if (!tw || !th || p.x < 0 || p.y < 0 || p.x + p.w > tw || p.y + p.h > th)
+        return false;
+    *out = p;
+    return true;
+}
+
+void hud_card_size(float scale, unsigned *w, unsigned *h)
+{
+    *w = (unsigned)std::lround(kHudCardW * scale);
+    *h = (unsigned)std::lround(kHudCardH * scale);
+}
+
+void render_hud_card(const Maneuver &m, std::vector<uint8_t> *rgba, float scale)
+{
+    if (!(scale > 0.25f && scale < 8))
+        scale = 1;
+    unsigned w = 0, h = 0;
+    hud_card_size(scale, &w, &h);
+    rgba->assign((size_t)w * h * 4, 0);
+    if (m.kind == Maneuver::None)
+        return;
+    /* the plate: opaque black, clear glass on the HUD */
+    for (size_t i = 3; i < rgba->size(); i += 4)
+        (*rgba)[i] = 255;
+    Canvas c{rgba, w, h};
+    const float s = scale;
+    draw_icon(&c, m, (int)std::lround(4 * s), (int)std::lround(4 * s), (int)std::lround(kHudArrow * s));
+    /* the distance: its number and its unit, at the last space ("1,5 km",
+     * "200 m"); a distance without one is all number */
+    std::string number = m.distance, unit;
+    const std::string::size_type sp = number.find_last_of(' ');
+    if (sp != std::string::npos) {
+        unit = number.substr(sp + 1);
+        number.erase(sp);
+        while (!number.empty() && number.back() == ' ')
+            number.pop_back();
+    }
+    if (number.empty())
+        number.swap(unit);
+    if (number.empty())
+        return;
+    const CardFont &df = card_font_distance();
+    const float tx = 72 * s, room = 100 * s, gap = 6 * s;
+    int nw = 0, uw = 0;
+    const std::vector<CardRun> num = card_line(df, number, 10000, &nw);
+    std::vector<CardRun> un = card_line(df, unit, 10000, &uw);
+    /* the digits' height in the distance's font, and a tall letter's for its unit */
+    const CardGlyph *zero = card_glyph(df, '0'), *tall = card_glyph(df, 'k');
+    const float digit_h = zero ? zero->h : df.ascent, unit_h = tall ? tall->h : df.ascent;
+    float nk = (float)kHudDigitPx / df.px * s;
+    if (nw * nk > room)
+        nk = room / nw;
+    const float uk = s;
+    const bool side = un.empty() || nw * nk + gap + uw * uk <= room;
+    if (side) {
+        /* the digits in the middle of the arrow's height */
+        const float base = (4 + kHudArrow / 2.0f) * s + digit_h * nk / 2;
+        draw_line_scaled(&c, num, tx, base, nk, 255, 255, 255);
+        if (!un.empty())
+            draw_line_scaled(&c, un, tx + nw * nk + gap, base, uk, 214, 220, 230);
+        return;
+    }
+    /* the unit below the number, the two in the middle of the arrow's height */
+    if (uw * uk > room)
+        un = card_line(df, unit, (int)(room / uk), &uw);
+    const float block = digit_h * nk + gap + unit_h * uk;
+    const float top = (4 + kHudArrow / 2.0f) * s - block / 2;
+    draw_line_scaled(&c, num, tx, top + digit_h * nk, nk, 255, 255, 255);
+    draw_line_scaled(&c, un, tx, top + block, uk, 214, 220, 230);
 }
 
 }  // namespace woc

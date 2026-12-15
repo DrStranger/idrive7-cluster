@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
+// 2026-12-15, DrStranger: taken during the copy of the centre screen (the copy's grabber held while it is due and
+// taken), the copy's crop in its words.
 #include "snapshot.h"
 
 #include <fcntl.h>
@@ -24,6 +26,7 @@ namespace woc {
 const size_t Snapshot::kDetailMax;
 const size_t Snapshot::kReadMax;
 const int64_t Snapshot::kGoneMs;
+const int64_t Snapshot::kHoldMs;
 
 namespace {
 
@@ -156,6 +159,7 @@ void Snapshot::end(State s, const std::string &detail)
     state_ = s;
     detail_ = cut(detail, kDetailMax);
     wait_from_ms_ = -1;
+    holding_ = false;
     if (s == State::Ok) {
         taken_++;
         last_good_ = detail_;
@@ -169,7 +173,7 @@ void Snapshot::end(State s, const std::string &detail)
     }
 }
 
-bool Snapshot::request(int64_t now_ms, bool copy_grabber)
+bool Snapshot::request(int64_t now_ms)
 {
     asked_++;
     if (state_ == State::Taking) {
@@ -177,8 +181,10 @@ bool Snapshot::request(int64_t now_ms, bool copy_grabber)
         log_warn("snapshot: asked while one is being taken (grabber pid %d): refused", (int)pid_);
         return false;
     }
-    if (copy_grabber) {
-        end(State::Busy, "the centre-screen copy's grabber is running");
+    if (holding_) {
+        refused_++;
+        log_warn("snapshot: asked while one is about to be taken (the centre-screen copy's grabber stops for it): "
+                 "refused");
         return false;
     }
     if (lost_pid_ > 0) {
@@ -220,6 +226,7 @@ void Snapshot::tick(int64_t now_ms, const SnapshotScreen &screen, bool copy_grab
 {
     screen_read_ = screen.read;
     screen_carplay_ = screen.read && screen.carplay;
+    copy_ = screen.copy;
     reap_lost();
     if (pid_ > 0) {
         err_.drain();
@@ -261,14 +268,29 @@ void Snapshot::tick(int64_t now_ms, const SnapshotScreen &screen, bool copy_grab
             return;
         }
     }
-    if (!due)
-        return;
-    if (copy_grabber) {
-        end(State::Busy, "the centre-screen copy's grabber is running");
+    if (!due) {
+        if (holding_) {
+            holding_ = false;
+            log_info("snapshot: CarPlay left the centre screen before it was taken: the copy's grabber may run "
+                     "again; waiting on");
+        }
         return;
     }
     if (lost_pid_ > 0) {
         end(State::Busy, "an earlier snapshot's grabber (pid " + std::to_string((long)lost_pid_) + ") has not gone");
+        return;
+    }
+    /* the copy's grabber held (Mirror::hold_grabber: stopped as planned),
+     * the snapshot's started once it is gone */
+    if (copy_grabber) {
+        if (!holding_) {
+            holding_ = true;
+            hold_from_ms_ = now_ms;
+            log_info("snapshot: due: the centre-screen copy's grabber stops for it");
+        } else if (now_ms - hold_from_ms_ >= kHoldMs) {
+            end(State::Busy, "the centre-screen copy's grabber did not stop in " +
+                                 std::to_string((long long)(kHoldMs / 1000)) + " s");
+        }
         return;
     }
     start(now_ms);
@@ -307,11 +329,15 @@ void Snapshot::start(int64_t now_ms)
     state_ = State::Taking;
     detail_.clear();
     wait_from_ms_ = -1;
+    const bool held = holding_;
+    holding_ = false;
+    taken_copy_ = copy_;
     /* out of memory in the cgroup: the grabber goes first */
     const bool oom_set = grabber_oom_first(pid_);
-    log_info("snapshot: %s: grabber started pid %d%s",
+    log_info("snapshot: %s: grabber started pid %d%s%s%s%s",
              blind_ ? "waited without CarPlay's connection" : "CarPlay on the centre screen", (int)pid_,
-             oom_set ? "" : " (oom_score_adj not set)");
+             oom_set ? "" : " (oom_score_adj not set)", held ? "; the copy's grabber stopped for it" : "",
+             taken_copy_.empty() ? "" : "; the copy: ", taken_copy_.c_str());
 }
 
 void Snapshot::reaped(int status, int64_t now_ms)
@@ -378,7 +404,8 @@ void Snapshot::reaped(int status, int64_t now_ms)
         log_info("snapshot: %zu bytes of padding after the JPEG's EOI cut", data.size() - len);
     char b[96];
     std::snprintf(b, sizeof b, "%ux%u JPEG, %s, %s, %s", w, h, size_text(len).c_str(), took, time_of_day().c_str());
-    end(State::Ok, b);
+    /* what the copy showed then, to measure its crop against the picture */
+    end(State::Ok, taken_copy_.empty() ? std::string(b) : std::string(b) + "; copy " + taken_copy_);
 }
 
 std::string Snapshot::detail(int64_t now_ms) const
@@ -388,7 +415,10 @@ std::string Snapshot::detail(int64_t now_ms) const
         return std::string();
     case State::Waiting: {
         char b[128];
-        if (blind_)
+        if (holding_)
+            std::snprintf(b, sizeof b, "the centre-screen copy's grabber stops for it (%.1f s)",
+                          (double)(now_ms - hold_from_ms_) / 1000.0);
+        else if (blind_)
             std::snprintf(b, sizeof b, "waiting %lld s: CarPlay's main-screen connection is not read here (%lld s left)",
                           (long long)(cfg_.blind_ms / 1000), seconds_left(wait_from_ms_ + cfg_.blind_ms - now_ms));
         else if (screen_carplay_)

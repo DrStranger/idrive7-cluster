@@ -748,8 +748,10 @@ form.
 
 ## Views
 
-CarPlay's views are the variants of the patch the app offers for a test in
-the car. With the patch, Google Maps puts the centre screen into a 2D route
+CarPlay's views are the variants of the patch one test build of the app
+offered for a test in the car; the app no longer offers them, and reads a
+view other than `map` (saved, or planning the running carplay) as a patch
+to update: its Patch sends `"view":"map"`. With the patch, Google Maps puts the centre screen into a 2D route
 overview while the cluster gets the 3D follow view; on an Audi it kept both
 screens in step, and what our cluster description does differently is
 first the safe area, then the URL the phone is asked for. Each view is one
@@ -784,7 +786,7 @@ so boot recovery's re-plan and an install (`activate`, which puts the saved
 view's arguments in place of the record's: `safe_area.js` `withView`)
 plan the same view. The view is saved once the apply's operation runs
 (after the lock), so the busy status that starts it still carries the view
-before; the app shows the view asked for while that operation runs.
+before.
 
 `map` stays the way back when a view fails. Once boot recovery has turned
 off the plan of `wide` or `classic` (the record `enabled: false`, `by:

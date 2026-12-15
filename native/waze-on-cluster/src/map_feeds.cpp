@@ -5,7 +5,8 @@
 // and place as asked (hud_width_asked, hud_x_asked, hud_y_asked). 2026-12-14, DrStranger: the cluster's
 // source (the phone's map or the centre screen's copy), each one's standby, the HUD the phone's only.
 // 2026-12-14, DrStranger: the source left forgotten by the cluster's feed at a switch; the phone's VPP-made
-// part as its standby; the copy kept through its host's short gap.
+// part as its standby; the copy kept through its host's short gap. 2026-12-15, DrStranger: the HUD's turn
+// arrow over the HUD map (send_hud_card, follow_hud_card), its setting and state in the status.
 #include "map_feeds.h"
 
 #include <algorithm>
@@ -67,6 +68,8 @@ void MapFeeds::follow()
             hud_->hold(&copy_, id_[at(Source::Phone)]);
         }
         log_info("hud: on, at most %u frames a second", hud_fps_);
+        hud_card_at_ = HudCardPlace();
+        send_hud_card();
     }
     if (cluster_on_ != !!cluster_) {
         /* off, its connection closes: the renderer drops its layer and the
@@ -113,6 +116,7 @@ void MapFeeds::follow()
          * HUD's slot go */
         hud_.reset();
         copy_ = std::vector<uint8_t>();
+        hud_card_at_ = HudCardPlace();
         log_info("hud: off");
     }
 }
@@ -308,7 +312,22 @@ void MapFeeds::set_maneuver(const Maneuver &m)
     send_card();
 }
 
+void MapFeeds::set_hud_card(bool on)
+{
+    if (on == hud_card_on_)
+        return;
+    hud_card_on_ = on;
+    log_info("hud: turn arrow %s", on ? "on" : "off");
+    send_hud_card();
+}
+
 void MapFeeds::send_card()
+{
+    send_cluster_card();
+    send_hud_card();
+}
+
+void MapFeeds::send_cluster_card()
 {
     if (!cluster_)
         return;
@@ -323,6 +342,40 @@ void MapFeeds::send_card()
     render_turn_card(maneuver_, &card_, compact);
     cluster_->set_card(&card_, kTurnCardW, compact ? kTurnCardCompactH : kTurnCardH, kTurnCardX,
                        card_top_ ? kTurnCardTopY : kTurnCardBottomY);
+}
+
+HudCardPlace MapFeeds::hud_card_wanted() const
+{
+    HudCardPlace at;
+    uint32_t tw = 0, th = 0;
+    if (!hud_card_on_ || maneuver_.kind == Maneuver::None || !card_has_hud_map() || !hud_->hello_size(&tw, &th) ||
+        !hud_card_place(tw, th, &at))
+        return HudCardPlace();
+    return at;
+}
+
+/* The HUD's arrow: drawn for the HUD's size at its place there, the HUD
+ * map's size and place aside (MapFeed::set_card on the HUD). */
+void MapFeeds::send_hud_card()
+{
+    if (!hud_)
+        return;
+    const HudCardPlace at = hud_card_wanted();
+    if (!at.w) {
+        if (hud_card_at_.w)
+            hud_->set_card(nullptr, 0, 0, 0, 0);
+        hud_card_at_ = HudCardPlace();
+        return;
+    }
+    render_hud_card(maneuver_, &hud_card_, at.scale);
+    hud_->set_card(&hud_card_, at.w, at.h, at.x, at.y);
+    hud_card_at_ = at;
+}
+
+void MapFeeds::follow_hud_card()
+{
+    if (hud_ && hud_card_wanted() != hud_card_at_)
+        send_hud_card();
 }
 
 void MapFeeds::set_guide_hold(bool hold)
@@ -363,6 +416,7 @@ void MapFeeds::poll(int64_t now_ms)
         hud_->poll(now_ms);
     keep_copy_hosted(now_ms);
     feed_hud(now_ms);
+    follow_hud_card();
 }
 
 bool MapFeeds::poll(int64_t now_ms, const std::vector<pollfd> &fds, size_t first)
@@ -389,6 +443,7 @@ bool MapFeeds::poll(int64_t now_ms, const std::vector<pollfd> &fds, size_t first
     }
     keep_copy_hosted(now_ms);
     feed_hud(now_ms);
+    follow_hud_card();
     return renderer_ev;
 }
 
@@ -484,7 +539,7 @@ void MapFeeds::repeat(Source s, uint64_t id, int64_t now_ms)
 
 void MapFeeds::set_stream(Source s, bool live, bool frozen, Picture picture)
 {
-    const bool had = card_has_map();
+    const bool had = card_has_map(), had_hud = card_has_hud_map();
     Stream &st = stream_[at(s)];
     st.live = live;
     st.frozen = frozen;
@@ -494,7 +549,9 @@ void MapFeeds::set_stream(Source s, bool live, bool frozen, Picture picture)
     if (hud_ && s == Source::Phone)
         hud_->set_stream(live, frozen, picture);
     if (had != card_has_map())
-        send_card();   /* the card with the map */
+        send_cluster_card();   /* the card with the map */
+    if (had_hud != card_has_hud_map())
+        send_hud_card();   /* the HUD's arrow with the HUD's map */
 }
 
 FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream) const
@@ -540,6 +597,17 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     s.hud_x_asked = base_.hud_offset_x;
     s.hud_y_asked = base_.hud_offset_y;
     s.source = cluster_source_ == Source::Mirror ? "mirror" : "phone";
+    /* the HUD's turn arrow: drawn; or no manoeuvre over a map that would
+     * take it; or no map for it (none on the HUD, not shown or not live) */
+    s.hud_turn_card = hud_card_on_;
+    if (!hud_card_on_)
+        s.hud_card = "off";
+    else if (hud_ && hud_->card_drawn())
+        s.hud_card = "on";
+    else if (hud_ && card_has_hud_map() && hud_->card_can_show() && maneuver_.kind == Maneuver::None)
+        s.hud_card = "no_route";
+    else
+        s.hud_card = "no_map";
     return s;
 }
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The HUD probe of another scene id in the HUD's own slot (0x373 on the F Series HUD) now asks the cluster: a slot table that still lists the HUD's own picture there right after it left is no longer taken as BMW's content, which ended those steps at once with "slot 0x373 shows 0x1000400 (stock)"; the step waits until the HUD's own picture has gone, and once the HUD's release has settled a table asked for after that decides; still listed when the step's 3 s are up, it ends with "slot 0x373 still shows 0x1000400 (hud's own, leaving) after 3000 ms" (Cat Clusters 0.28.0 reads both as the place still held, the step still to do) (PROTOCOL.md "Probing the HUD's slots").
+
 ## 0.9.7
 
 On iDrive 7, with the setting `hud_probe` 1 (on by default in this fork; `hud_probe = 0` in the local conf turns it off), an app can show the HUD for up to 15 s in another of the car's HUD slots, or with another allowed scene id, to see on a parked car whether BMW's own speed readout can be covered; the HUD comes back to its slot by itself. A slot or scene id the cluster does not know, and a slot and scene id pair after which the cluster restarted, are never tried again; after such a restart no probe runs until cluster-render restarts (PROTOCOL.md "Probing the HUD's slots").

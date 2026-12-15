@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the HUD's turn arrow (its size, black plate,
+// arrow, digits, roundabout, dot, place by the HUD's size), its setting (hud_turn_card), the kinds' names and
+// the status line's turn fields (turn_status.h).
 /* Host test of the turn card (turn_card.h), its text (card_font.h) and
  * its setting (turn_card_setting.h): the kinds by name; the text decoded
  * from UTF-8, accents kept, a letter the font lacks folded or '?', a line
@@ -16,7 +19,14 @@
  * (card_choice.h); the setting as the configuration says without a saved
  * choice over CarPlay's map and off over Android Auto's, the app's choice
  * kept across a restart and over either map, other values refused or read
- * as off. */
+ * as off. The HUD's turn arrow (render_hud_card): its size at a scale, an
+ * opaque black plate, the arrow in its left square, the distance's digits
+ * large with the unit after them ("1,5 km" whole) or below them, a
+ * roundabout's exit, a dot for an arrow not known, none for no manoeuvre;
+ * its place by the HUD's size (the F Series HUD's free right part); its
+ * setting, the configuration's or the app's, kept beside the card's. The
+ * kinds' names as the control socket reads them; the status line's turn
+ * fields with and without a manoeuvre (turn_status.h). */
 #include <unistd.h>
 
 #include <cstdio>
@@ -30,6 +40,7 @@
 #include "card_pack.h"
 #include "turn_card.h"
 #include "turn_card_setting.h"
+#include "turn_status.h"
 
 using namespace woc;
 
@@ -344,6 +355,219 @@ static void scripts_test()
     card_pack_dir(WOC_FONTS);
 }
 
+
+/* The HUD's arrow (w wide): white pixels (the arrow, the digits), light
+ * ones (the unit: 214,220,230), and pixels other than opaque black, in a
+ * rectangle. */
+static const uint8_t *hat(const std::vector<uint8_t> &c, unsigned w, unsigned x, unsigned y)
+{
+    return &c[((size_t)y * w + x) * 4];
+}
+static unsigned hud_white(const std::vector<uint8_t> &c, unsigned w, unsigned x0, unsigned y0, unsigned x1, unsigned y1)
+{
+    unsigned n = 0;
+    for (unsigned y = y0; y < y1; y++)
+        for (unsigned x = x0; x < x1; x++)
+            n += hat(c, w, x, y)[0] > 240 && hat(c, w, x, y)[2] > 240;
+    return n;
+}
+static unsigned hud_unit(const std::vector<uint8_t> &c, unsigned w, unsigned x0, unsigned y0, unsigned x1, unsigned y1)
+{
+    unsigned n = 0;
+    for (unsigned y = y0; y < y1; y++)
+        for (unsigned x = x0; x < x1; x++) {
+            const uint8_t *p = hat(c, w, x, y);
+            n += p[0] >= 200 && p[0] <= 220 && p[2] >= 216 && p[2] <= 236;
+        }
+    return n;
+}
+static unsigned hud_ink(const std::vector<uint8_t> &c, unsigned w, unsigned x0, unsigned y0, unsigned x1, unsigned y1)
+{
+    unsigned n = 0;
+    for (unsigned y = y0; y < y1; y++)
+        for (unsigned x = x0; x < x1; x++) {
+            const uint8_t *p = hat(c, w, x, y);
+            n += p[0] > 40 || p[1] > 40 || p[2] > 40;
+        }
+    return n;
+}
+/* the columns with ink, from the first to the last; false: none */
+static bool hud_ink_cols(const std::vector<uint8_t> &c, unsigned w, unsigned h, unsigned x0, unsigned *first,
+                         unsigned *last)
+{
+    bool any = false;
+    for (unsigned x = x0; x < w; x++)
+        if (hud_ink(c, w, x, 0, x + 1, h)) {
+            if (!any)
+                *first = x;
+            *last = x;
+            any = true;
+        }
+    return any;
+}
+
+/* control.cpp's json_escape (control.cpp is the Linux build's) */
+static std::string escape(const std::string &s)
+{
+    std::string o = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') { o.push_back('\\'); o.push_back(c); }
+        else if (c == '\n') o += "\\n";
+        else if ((unsigned char)c < 0x20) o.push_back(' ');
+        else o.push_back(c);
+    }
+    return o + "\"";
+}
+
+/* The HUD's turn arrow, its place, its setting, the kinds' names and the
+ * status line's turn fields. */
+static void hud_card()
+{
+    Maneuver m;
+    m.kind = Maneuver::Left;
+    m.distance = "1,5 km";
+    m.road = "Rua Exemplo";
+    m.arrival = "14:05";
+    m.remaining = "12 min";
+    std::vector<uint8_t> c;
+    render_hud_card(m, &c);
+    const unsigned W = kHudCardW, H = kHudCardH;
+    ok("hud: 176x72 RGBA at scale 1", W == 176 && H == 72 && c.size() == (size_t)W * H * 4);
+    bool opaque = true, black_edge = true;
+    for (size_t i = 3; i < c.size(); i += 4)
+        opaque = opaque && c[i] == 255;
+    for (unsigned x = 0; x < W; x++)
+        black_edge = black_edge && !hud_ink(c, W, x, 0, x + 1, 2) && !hud_ink(c, W, x, H - 2, x + 1, H);
+    ok("hud: an opaque plate, black (clear glass on the HUD) at its edges", opaque && black_edge);
+    ok("hud: the white arrow in its left square, about 64 px", hud_white(c, W, 4, 4, 68, 68) > 400 &&
+                                                                 hud_ink(c, W, 0, 0, 4, H) == 0);
+    unsigned first = 0, last = 0;
+    const bool text = hud_ink_cols(c, W, H, 70, &first, &last);
+    ok("hud: \"1,5 km\" whole on one line right of the arrow, inside the plate",
+       text && first >= 72 && last <= W - 4 && hud_white(c, W, 72, 4, 124, 68) > 200 &&
+           hud_unit(c, W, 124, 30, W - 4, 56) > 40);
+    /* the digits large: taller than the distance's 26 px font's 19 (the
+     * first digit's columns, not the comma's below the line) */
+    unsigned top = H, bottom = 0;
+    for (unsigned y = 0; y < H; y++)
+        if (hud_white(c, W, 72, y, 92, y + 1)) {
+            top = y < top ? y : top;
+            bottom = y;
+        }
+    ok("hud: the digits about 34 px (24-26 px tall), in the middle of the arrow's height",
+       bottom >= top && bottom - top + 1 >= 23 && bottom - top + 1 <= 27 && top + bottom >= 64 && top + bottom <= 80);
+    ok("hud: no road, no arrival time (nothing below the line)", hud_ink(c, W, 72, 60, W, H) == 0);
+    /* a longer number: the unit below it */
+    m.distance = "12,5 km";
+    std::vector<uint8_t> two;
+    render_hud_card(m, &two);
+    ok("hud: \"12,5 km\" too wide for one line: the unit below the number, inside the plate",
+       hud_ink_cols(two, W, H, 70, &first, &last) && last <= W - 4 && hud_unit(two, W, 72, 44, 120, 70) > 40 &&
+           hud_unit(two, W, 124, 0, W, H) == 0 && hud_white(two, W, 72, 4, W, 40) > 200);
+    m.distance = "1.234,5 km";
+    render_hud_card(m, &two);
+    ok("hud: \"1.234,5 km\": the number still inside the plate", hud_ink_cols(two, W, H, 70, &first, &last) &&
+                                                                  last <= W - 2);
+    m.distance.clear();
+    render_hud_card(m, &two);
+    ok("hud: no distance: the arrow alone", hud_white(two, W, 4, 4, 68, 68) > 400 && hud_ink(two, W, 70, 0, W, H) == 0);
+    /* a roundabout: the grey ring, the way round and its exit */
+    Maneuver r;
+    r.kind = Maneuver::Roundabout;
+    r.distance = "100 m";
+    r.exit_deg = 90;
+    std::vector<uint8_t> right, left;
+    render_hud_card(r, &right);
+    r.exit_deg = -90;
+    render_hud_card(r, &left);
+    unsigned grey_px = 0;
+    for (unsigned y = 4; y < 68; y++)
+        for (unsigned x = 4; x < 68; x++) {
+            const uint8_t *p = hat(right, W, x, y);
+            grey_px += p[0] >= 112 && p[0] <= 124 && p[2] >= 134 && p[2] <= 146;
+        }
+    ok("hud: a roundabout, its ring grey, its exit where it leads (right of the ring at 90, left at -90)",
+       grey_px > 40 && hud_white(right, W, 50, 20, 68, 48) > hud_white(right, W, 4, 20, 22, 48) + 20 &&
+           hud_white(left, W, 4, 20, 22, 48) > hud_white(left, W, 50, 20, 68, 48) + 20);
+    Maneuver o;
+    o.kind = Maneuver::Other;
+    o.distance = "70 m";
+    std::vector<uint8_t> dot;
+    render_hud_card(o, &dot);
+    const unsigned dw = hud_white(dot, W, 4, 4, 68, 68);
+    ok("hud: an arrow not known: a dot in the middle of its square", dw > 100 && dw < 450 &&
+                                                                     hud_white(dot, W, 26, 26, 46, 46) == dw);
+    std::vector<uint8_t> none;
+    render_hud_card(Maneuver(), &none);
+    bool clear = none.size() == (size_t)W * H * 4;
+    for (uint8_t b : none)
+        clear = clear && b == 0;
+    ok("hud: no manoeuvre: nothing (all transparent)", clear);
+    std::vector<uint8_t> big;
+    m.distance = "200 m";
+    render_hud_card(m, &big, 4.0f / 3);
+    unsigned bw = 0, bh = 0;
+    hud_card_size(4.0f / 3, &bw, &bh);
+    ok("hud: at 4/3 (the 800x480 HUD's) 235x96", bw == 235 && bh == 96 && big.size() == (size_t)bw * bh * 4 &&
+                                                   hud_white(big, bw, 5, 5, 90, 90) > 700);
+
+    /* its place by the HUD's size */
+    HudCardPlace p;
+    ok("hud place: the F Series HUD (480x240): 258,62, 176x72, inside its free right part (228-440, 60-193)",
+       hud_card_place(480, 240, &p) && p.x == 258 && p.y == 62 && p.w == 176 && p.h == 72 && p.scale == 1 &&
+           p.x >= 228 && p.y >= 60 && p.x + (int)p.w <= 440 && p.y + (int)p.h <= 193);
+    ok("hud place: the 800x480 HUD: 235x96 at 496,108, inside what it shows (60-740, 90-390)",
+       hud_card_place(800, 480, &p) && p.x == 496 && p.y == 108 && p.w == 235 && p.h == 96 &&
+           p.x + (int)p.w <= 740 - 8 && p.y + (int)p.h <= 390);
+    ok("hud place: another size (1280x480): 8 % in from its top right corner, at scale 1",
+       hud_card_place(1280, 480, &p) && p.w == 176 && p.h == 72 && p.x == 1280 - 176 - 102 && p.y == 38);
+    ok("hud place: a HUD too small for it: none", !hud_card_place(160, 100, &p) && !hud_card_place(0, 0, &p));
+
+    /* the kinds' names */
+    bool names = true;
+    for (int k = Maneuver::None; k <= Maneuver::Other; k++) {
+        Maneuver::Kind back = Maneuver::None;
+        names = names && maneuver_kind(maneuver_kind_name((Maneuver::Kind)k), &back) && back == (Maneuver::Kind)k;
+    }
+    ok("kinds: each kind's name read back as the kind",
+       names && std::string(maneuver_kind_name(Maneuver::UTurnRight)) == "uturn_right" &&
+           std::string(maneuver_kind_name(Maneuver::Roundabout)) == "roundabout");
+
+    /* the status line's turn fields */
+    TurnStatus ts;
+    ok("turn fields: none", ts.fields(0, 5000, escape) ==
+                                ",\"turn\":\"none\",\"turn_exit_deg\":0,\"turn_dist\":\"\",\"turn_src\":\"\",\"turn_age_ms\":-1");
+    Maneuver g;
+    g.kind = Maneuver::Left;
+    g.distance = "200 m";
+    g.road = "Secret Street 1";
+    ts.set(g, 1000);
+    ok("turn fields: CarPlay's left in 200 m, set 250 ms ago, no road",
+       ts.fields(0, 1250, escape) ==
+           ",\"turn\":\"left\",\"turn_exit_deg\":0,\"turn_dist\":\"200 m\",\"turn_src\":\"carplay\",\"turn_age_ms\":250" &&
+           ts.fields(0, 1250, escape).find("Secret") == std::string::npos);
+    ts.confirm(2000);
+    const std::string aa = ts.fields(1, 2010, escape), tail = ",\"turn_src\":\"aa\",\"turn_age_ms\":10";
+    ok("turn fields: confirmed by the loop: its age from then; Android Auto's",
+       aa.size() > tail.size() && aa.compare(aa.size() - tail.size(), tail.size(), tail) == 0);
+    g.kind = Maneuver::Roundabout;
+    g.exit_deg = -90;
+    g.distance = "1,5 km";
+    ts.set(g, 3000);
+    ok("turn fields: the route box's roundabout, its exit",
+       ts.fields(-1, 3000, escape) == ",\"turn\":\"roundabout\",\"turn_exit_deg\":-90,\"turn_dist\":\"1,5 km\","
+                                      "\"turn_src\":\"bmw\",\"turn_age_ms\":0");
+    g.kind = Maneuver::Right;
+    g.distance = "3 \"mi\"";
+    ts.set(g, 3000);
+    ok("turn fields: an exit only for a roundabout; the distance escaped",
+       ts.fields(-1, 3000, escape).find("\"turn_exit_deg\":0,\"turn_dist\":\"3 \\\"mi\\\"\"") != std::string::npos);
+    ts.set(Maneuver(), 4000);
+    ts.confirm(9000);
+    ok("turn fields: none again: no age, no source", ts.fields(0, 9000, escape).find("\"turn_src\":\"\",\"turn_age_ms\":-1") !=
+                                                        std::string::npos);
+}
+
 int main()
 {
     Maneuver::Kind k = Maneuver::None;
@@ -605,6 +829,46 @@ int main()
     std::ofstream(path) << "garbage\n";
     ok("a state file without the setting: off", TurnCardSetting("top", path).mode() == TurnCardSetting::Off);
     unlink(path.c_str());
+
+    /* the HUD's turn arrow: the configuration's, then the app's beside the card's */
+    ok("hud arrow: on by default and as shipped (1)", TurnCardSetting("top", path).hud() &&
+                                                         TurnCardSetting("top", path, "1").hud());
+    ok("hud arrow: the configuration's 0: off", !TurnCardSetting("top", path, "0").hud());
+    ok("hud arrow: the configuration's other values: on", TurnCardSetting("top", path, "yes").hud());
+    {
+        TurnCardSetting s("top", path, "1");
+        ok("hud arrow: the app's 0", s.set_hud("0") && !s.hud() && s.mode() == TurnCardSetting::Top);
+        ok("hud arrow: another value refused, nothing changed", !s.set_hud("2") && !s.set_hud("") && !s.hud());
+    }
+    {
+        std::ifstream f(path);
+        std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        ok("hud arrow: saved alone, the card's not", all == "hud_turn_card = 0\n");
+    }
+    {
+        TurnCardSetting s("top", path, "1");
+        ok("hud arrow: after a restart still off; the card the configuration's top (nothing saved for it)",
+           !s.hud() && s.mode() == TurnCardSetting::Top && TurnCardSetting("bottom", path).mode() == TurnCardSetting::Bottom);
+        ok("hud arrow: the card still off over Android Auto's map without its own choice",
+           s.set_android_auto(true) && s.mode() == TurnCardSetting::Off && !s.hud());
+        ok("hud arrow: the app's card choice saved beside it", s.set("bottom") && s.mode() == TurnCardSetting::Bottom);
+    }
+    {
+        TurnCardSetting s("off", path, "1");
+        ok("hud arrow: after a restart both kept", !s.hud() && s.mode() == TurnCardSetting::Bottom);
+        ok("hud arrow: the app's 1 again", s.set_hud("1") && s.hud());
+    }
+    ok("hud arrow: after a restart on, over the configuration's 0, the card's kept",
+       TurnCardSetting("off", path, "0").hud() && TurnCardSetting("off", path, "0").mode() == TurnCardSetting::Bottom);
+    std::ofstream(path) << "turn_card = top\n";
+    ok("hud arrow: a state file of an older version (the card's only): the configuration's",
+       !TurnCardSetting("off", path, "0").hud() && TurnCardSetting("off", path, "1").hud() &&
+           TurnCardSetting("off", path, "1").mode() == TurnCardSetting::Top);
+    std::ofstream(path) << "hud_turn_card = maybe\n";
+    ok("hud arrow: a saved value that is neither: the configuration's", !TurnCardSetting("top", path, "0").hud() &&
+                                                                         TurnCardSetting("top", path, "1").hud());
+    unlink(path.c_str());
+    hud_card();
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

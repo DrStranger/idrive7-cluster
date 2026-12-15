@@ -4,7 +4,8 @@
 // map and the centre screen's copy (Source, set_cluster_source), each one's newest picture kept aside for a
 // switch; the HUD always the phone's. 2026-12-14, DrStranger: nothing of a source left kept on the cluster's
 // feed (no copy to the HUD or into the phone's standby); the phone's VPP-made part as its standby; the copy
-// kept through its host's short gap (kHostGraceMs).
+// kept through its host's short gap (kHostGraceMs). 2026-12-15, DrStranger: the HUD's turn arrow over the
+// HUD map (set_hud_card, card_has_hud_map), whatever the cluster shows, its setting and state in the status.
 /* MapFeeds: the decoded map on the cluster, on the HUD, on both or on
  * neither, as the two settings say.
  *
@@ -154,6 +155,20 @@ public:
     void set_turn_card(bool on, bool top);
     void set_maneuver(const Maneuver &m);
     const Maneuver &maneuver() const { return maneuver_; }
+    /* The HUD's turn arrow (turn_card.h render_hud_card) over the HUD map,
+     * or none while !on (on from the start): the manoeuvre the cluster's
+     * card shows, at hud_card_place by the HUD's size in the renderer's
+     * hello, whatever size and place the map has there (made again when
+     * the hello names another size), only while card_has_hud_map() and a
+     * manoeuvre is there, and on the HUD only while its map is shown and
+     * live there (MapFeed::set_card). The HUD shows the phone's map only,
+     * so the arrow stays while the cluster shows the copy. Kept for a HUD
+     * feed made later. The status says the setting (hud_turn_card) and
+     * where the arrow is (hud_card): on, off (the setting), no_route (the
+     * map shown, no manoeuvre) or no_map (no HUD map shown and live for
+     * it). */
+    void set_hud_card(bool on);
+    bool hud_card() const { return hud_card_on_; }
 
     /* For poll(): each feed's renderer socket and scale-worker wakeup fd, appended. */
     size_t poll_fds(std::vector<pollfd> *fds) const;
@@ -211,6 +226,14 @@ public:
     }
     /* The HUD's feed while there is one, else null. */
     MapFeed *hud_feed() { return hud_.get(); }
+    /* A map on the HUD for its turn arrow to go over: the HUD's feed, the
+     * phone's stream live, not frozen and its picture shown (the HUD shows
+     * the phone's only, whatever the cluster shows). */
+    bool card_has_hud_map() const
+    {
+        const Stream &p = stream_[0];
+        return hud_ && p.live && !p.frozen && p.picture == Picture::Shown;
+    }
 
 private:
     struct Stream {
@@ -223,8 +246,17 @@ private:
     void follow();
     /* The HUD's copy of the newest picture, when it is due. */
     void feed_hud(int64_t now_ms);
-    /* The card the settings and the manoeuvre make, to the cluster's feed. */
+    /* The card the settings and the manoeuvre make, to the cluster's feed,
+     * and the HUD's arrow to the HUD's (send_hud_card). */
     void send_card();
+    void send_cluster_card();
+    void send_hud_card();
+    /* Where the HUD's arrow goes now (w 0: none): on, a manoeuvre, a map
+     * for it and a place on the HUD's size. */
+    HudCardPlace hud_card_wanted() const;
+    /* Each poll: the HUD's arrow sent again when where it goes changed (a
+     * hello of another size, the HUD's renderer connected). */
+    void follow_hud_card();
     /* The cluster's source's stream to its feed: hidden while it waits for
      * that source's first frame (need_whole_). */
     void stream_to_cluster();
@@ -261,6 +293,9 @@ private:
     bool card_on_ = false, card_top_ = false;
     Maneuver maneuver_;
     std::vector<uint8_t> card_;
+    bool hud_card_on_ = true;
+    HudCardPlace hud_card_at_;      /* where the HUD's arrow was last sent (w 0: none) */
+    std::vector<uint8_t> hud_card_;
 };
 
 }  // namespace woc

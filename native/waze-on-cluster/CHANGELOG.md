@@ -20,14 +20,20 @@ the chosen view reads as up to date (PATCH.md "Views"). Once boot
 recovery turns a `wide` or `classic` plan off after failed head-unit
 starts, `map` is saved again, so Patch and the install do not plan the
 failing view again; a view change that fails before its plan is armed
-keeps the view before. Maps on cluster released with it offers them, also
-while the patch is off.
+keeps the view before. Maps on cluster released with it does not offer
+them (Google Maps' own 3D setting put the centre screen right); patchd
+keeps the views for a test by command.
 
 A snapshot of the centre screen, to fit a later copy of it to the HUD: on
 the app's `{"cmd":"snapshot"}` the render takes one JPEG with the head
 unit's screen grabber once CarPlay's main-screen connection has been up
 for 2 s (2 minutes at most; 10 s on a render without the copy of the
-centre screen), never while the copy's grabber runs, into
+centre screen), its grabber never at the same time as the copy's: during
+the copy, once it is due, the copy's grabber is stopped as for a planned
+restart (the copy keeps its last picture), the JPEG taken, and the copy's
+grabber started again (`busy` only if it has not gone in 4 s, or while
+another snapshot is held for or taken; `snapshot_detail` then ends with
+what the copy showed, such as `; copy route 822,284,968,412`), into
 `/run/waze-on-cluster/screen.jpg` (0640, the render's own, cut to its
 EOI, at most 2 MB), which Save logs takes, through patchd, as
 `run-waze-on-cluster-screen.jpg`. The status line's
@@ -40,6 +46,47 @@ screens CarPlay describes to the phone (`modesChanged`, `requestUI`,
 `displayPanels`, `showsInstruments`, with `ShowUI` and `StopUI`), and the
 DLT follow of CarPlay is opened before patchd restarts CarPlay itself, so
 the lines of its start and of the phone's connection are kept.
+
+The HUD's turn arrow: with the map on the HUD, the next manoeuvre (a white
+arrow, the distance in large digits) on a small black plate (clear glass
+on the HUD) at a fixed place of its own, on the F Series HUD at 258,62 in
+the free right part clear of BMW's speed and limit, whatever the HUD map's
+size and place, while the HUD shows the phone's map, also while the
+cluster shows the copy of the centre screen. Our HUD map makes the cluster
+turn BMW's own HUD arrow off, so this one stands in for it. On by default
+(`hud_turn_card`); `{"cmd":"turn_card","hud":"0"|"1"}` keeps the app's
+choice in the turn card's state file; the status line says
+`hud_turn_card` and `hud_card` (on, off, no_route, no_map).
+`tools/turn_card_preview --hud` draws them.
+
+The status line and status.json carry the navigation's next manoeuvre for
+a theme's own turn sign: `turn`, `turn_exit_deg`, `turn_dist`, `turn_src`
+(carplay, aa, bmw) and `turn_age_ms`, never a road name; the navigation is
+read once the turn card, the HUD's arrow, a theme's window hosting the map
+or the copy of the centre screen is first on, and status.json is written
+every second while a manoeuvre is there, so its reader keeps it fresh.
+
+The copy of the centre screen shows only the map by default: `mirror_crop`
+`map` (the new default) is `map_route` (822,284,968,412: Google Maps' 3D
+view with a route, the car at 1348,582) while CarPlay guides, else
+`map_free` (396,88,1280,544), both without the dock, Google's cards and
+the buttons and made for the shape of Track's window (678x288); to the
+route's crop at once, back 5 s after the guiding stops, at least 10 s
+between two changes (each restarts the grabber); `map_free` while the
+navigation cannot be read. `map_cards` (158,12,1638,696) keeps Google's
+cards. The fine-tune, `{"cmd":"mirror","zoom":"+1"|"-1"|"0"}` (-5..5, 0.9
+of the rect a step, around the car for the route's crop, else its centre)
+and `{"cmd":"mirror","shift":"up"|"down"|"left"|"right"|"reset"}` (-10..10
+steps of 32 and 24 px), applies to whichever rect it is, held inside the
+screen, its shape kept, even, kept in mirror.state.conf; a step that would
+not move the picture (the screen's edge) is not taken, so the numbers say
+what is seen and the first step back moves it. A state file of
+an earlier release with `dock_left` (the old default), `dock_right` or
+`full` moves to `map` once (`mirror_crop_rev = 2`); a crop chosen after
+that is kept. The status adds `mirror_crop_now` (route, free or ""),
+`mirror_rect` and `mirror_zoom`, `mirror_dx`, `mirror_dy`; the shape
+warning is measured against Track's window. The presets are from photos
+(within about 8 px) until a snapshot measures them.
 
 ## 0.16.8
 

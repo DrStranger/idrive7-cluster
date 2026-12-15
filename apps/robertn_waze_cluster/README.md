@@ -109,12 +109,27 @@ The app is in the head unit's display language.
 copy (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental))
 
 - **Screen copy:** what the copy is doing, and why not.
-- **Crop:** what of the centre screen the copy shows: **CarPlay, panel on
-  the left** (the default: CarPlay's dock on the left and Google Maps'
-  buttons on the right cut off), **CarPlay, panel on the right** (the dock on
-  the right) or **Whole screen**; **Custom** for a crop set another way (a
-  press takes it back to the first). Each press takes the next one; the
-  cluster shows the phone's map for a second or two meanwhile.
+- **Crop:** what of the centre screen the copy shows: **Map only (auto)**
+  (the default: the map alone, without CarPlay's dock or Google Maps' cards
+  and buttons; while CarPlay guides, the route ahead of the car, otherwise
+  the map around it, and the row says which: `with a route` or `without a
+  route`), **Map with Google's cards** (the map with the turn and arrival
+  cards, without the dock and buttons) or **Whole screen**; **Custom** for a
+  crop set another way (a press takes it back to the first). Each press
+  takes the next one; the copy's picture stands still for a second or two
+  meanwhile. A copy that showed the whole screen or cut CarPlay's dock off
+  before moves to **Map only (auto)** once. With a waze-on-cluster released
+  before this the choices are **CarPlay, panel on the left** (CarPlay's dock
+  on the left and Google Maps' buttons on the right cut off), **CarPlay,
+  panel on the right** and **Whole screen**.
+- **Scale: N, shift: …** and **Larger / Smaller / Higher / Lower / Reset**
+  (while the copy is chosen, with a waze-on-cluster that has them): fine-tune
+  what the crop shows, a step a press: **Larger** shows the map bigger (less
+  of it; around the car with a route), **Smaller** shows more of it,
+  **Higher** and **Lower** move it; a button greys at its end (5 steps of
+  scale, 10 of shift each way). **Reset** takes both back. The map service
+  keeps them for every crop; the copy's picture stands still for a second
+  or two at each press.
 - **Frame rate:** 5, 10 (the default) or 15 frames/s, each press the next.
   Lower it if iDrive's menus stutter while the copy runs.
 - **Test without CarPlay (15 min):** the copy whatever the centre screen
@@ -130,6 +145,13 @@ copy (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental))
   aside while BMW's pop-ups and lists show on the HUD (calls, Traffic
   Camera Information, the media source list). Ticked, it
   stays.
+- **Turn arrow on the HUD:** ticked (the default), the next turn (an arrow,
+  the roundabout exit, the distance) shows at the top right of the HUD map,
+  clear of BMW's speed and speed limit sign, while the HUD shows the phone's
+  map and the route has a turn ahead: BMW's own HUD arrow is off while the
+  map holds the HUD. The row under it says `HUD arrow: Shown`, `Turned
+  off`, `No route` or `No map on the HUD`. With a waze-on-cluster that has
+  it.
 - **Size:** how wide the map is on the HUD, 30 % to 100 % of its width on
   the F Series HUD (480x240; at 100 % the map's edges go past what the
   windshield shows, BMW's own gear, speed limit sign and speed sit over its
@@ -148,16 +170,6 @@ patch from before is left for **Remove patch**)
 - **Status:** whether the map is on for that phone type.
 - **Patch** and **Remove patch**, each shown only when it can act: see
   [above](#do-i-need-to-press-patch-or-remove-patch).
-- **Test variant** (CarPlay only, while its patch is on or **Patch** is
-  shown, with a waze-on-cluster that has it): how the patch asks the phone
-  for the cluster's map, for a test in the car: **1 — As now** (the
-  default), **2 — Wide map area** (a wider safe area) or **3 — As in older
-  versions** (the phone asked as before 0.9.11). A choice applies the patch
-  with it and restarts CarPlay (about 30 s; the line under it says so);
-  then open CarPlay and touch nothing. **Patch** keeps the variant chosen.
-  After **Remove patch** the list stays, so **1 — As now** brings the map
-  back as it was; when the head unit's safety net turns a variant off
-  after failed starts, the tool goes back to **1 — As now** by itself.
 - **CarPlay Wi-Fi** (CarPlay only): the Wi-Fi band your iPhone uses.
 - **Zoom out / Zoom in** (Android Auto only): out shows more map, in shows
   bigger text.
@@ -176,11 +188,11 @@ patch from before is left for **Remove patch**)
   taken once CarPlay has been on it for 2 seconds (open CarPlay there within
   2 minutes); **Save logs** takes it into the file. It holds everything on
   the screen. The line under it says how it went: `Snapshot: Ready, goes
-  into the logs`, `Not taken: …` with the map service's words, or `Turn off
-  the copy of the CarPlay screen first` while the copy of the centre screen
-  runs (it holds the screen grabber); choose the phone's map on the main
-  page, or stop its test, then take it again. With a waze-on-cluster that
-  has it.
+  into the logs`, `Not taken: …` with the map service's words, or `Busy, try
+  again later` while another one is taken. While the copy of the centre
+  screen runs it is taken too: the copy pauses for a moment, and the line
+  ends with what the copy shows (`route` or `free`). With a waze-on-cluster
+  that has it.
 - **Logs:** opens the Logs page (see below).
 
 **Restart head unit** shows, on the main page and under CarPlay in More,
@@ -210,7 +222,7 @@ Under **More**:
 | If you see | Do this |
 |---|---|
 | `Status: Not patched` | Press **Patch**. |
-| `Status: Update needed` | Press **Patch**. |
+| `Status: Update needed` | Press **Patch**. It also reads so after a test build's CarPlay view (wide, or as in older versions) was chosen: Patch puts the map's view back. |
 | `Status: Patched after restart` or `Removed after restart` | Restart the head unit. If **Restart head unit** shows on the app's page, press it. |
 | `Status: Removed — head unit kept restarting` | The patch was removed because the head unit kept restarting. Press **Patch** to try again. If it happens again, [report it](#logs-and-reporting-a-problem). |
 | `Status: Removed — Android Auto crashed` | The patch was removed because Android Auto crashed with it. Press **Patch** to try again. If it happens again, [report it](#logs-and-reporting-a-problem). |
@@ -246,8 +258,10 @@ map service keeps the choice.
   phone's map is back on the cluster at once; when it comes back, so does
   the copy, after about a second. BMW's menu may flash in the window for a
   moment after MENU.
-- The copy is everything on the centre screen while CarPlay is on it:
-  pop-ups, calls and CarPlay screens other than the map too.
+- The copy is what **Crop** takes of the centre screen while CarPlay is on
+  it: pop-ups, calls and CarPlay screens other than the map too. **Map only
+  (auto)**, the default, leaves out CarPlay's dock and Google Maps' cards
+  and buttons where they sit in Google Maps' 3D view.
 - Needs a waze-on-cluster that has the copy; with an older one none of its
   rows show.
 
@@ -405,4 +419,7 @@ page (the main page, the More page, Logs under More), as `package/CHANGELOG.md`
 lists them. 2026-12-14, DrStranger: the HUD map's Size up to 100 % on the F
 Series HUD. 2026-12-14, DrStranger: the copy of the centre screen (On the
 cluster, Screen copy (experimental), Copy). 2026-12-15, DrStranger: CarPlay's
-Test variant and the snapshot of the centre screen.
+Test variant and the snapshot of the centre screen. 2026-12-15, DrStranger:
+Test variant gone again (a test view chosen reads Update needed, Patch puts
+map back); the copy's crops (Map only (auto), Map with Google's cards) and
+fine-tune, the Turn arrow on the HUD, a snapshot during the copy.

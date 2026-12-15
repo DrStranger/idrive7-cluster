@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
+// 2026-12-15, DrStranger: taken during the copy of the centre screen (the copy's grabber held, waited for, given
+// back), the copy's crop in its words.
 /* Linux test (make test-x86) of the snapshot of the centre screen
  * (snapshot.h), with the stand-in test/data/fake_grabber.sh for
  * winston-grabber (FAKE_SNAPSHOT_*: --num-frames=1 among its arguments), in
@@ -25,8 +27,14 @@
  *   not before; connected long before the command: taken at once; a
  *   connection under 2 s that ends: waiting on; none in 120 s: failed, no
  *   grabber; asked again while waiting: the wait starts again;
- * - busy: the copy's grabber there when asked, or when it is due; asked
- *   while one is being taken: refused, taking on;
+ * - during the copy: asked while the copy's grabber runs, taken all the
+ *   same: due, the copy's grabber held (holds_copy) and none of its own
+ *   started until the copy's is gone, then taking (the copy's still held),
+ *   the hold over once done; asked meanwhile: refused, the state as it is;
+ *   what the copy showed after the picture's words ("; copy route ...");
+ *   the copy's grabber still there 4 s on: busy, the hold over; CarPlay
+ *   leaving while held: the hold over, waiting on, held again once due;
+ * - busy: asked while one is being taken: refused, taking on;
  * - not done in 5 s: SIGKILL to its group (its child too), failed
  *   (timeout); killed from outside: failed (signal 9);
  * - exit 1 or 3: failed with the code and its first stderr line (libdrm's
@@ -271,7 +279,7 @@ int main()
                                                 s.probe_line(0).find("the last good: none") != std::string::npos);
         write_file(file, "an earlier one", 0600);
         tick(s, 0, kBlind);
-        ok("asked, no reading of the connection: waiting 10 s", s.request(1000, false) &&
+        ok("asked, no reading of the connection: waiting 10 s", s.request(1000) &&
                                                                     s.state() == Snapshot::State::Waiting && s.busy() &&
                                                                     !s.taking());
         ok("... the detail: " + s.detail(1000),
@@ -323,7 +331,7 @@ int main()
         Snapshot s(cfg);
         const SnapshotScreen off = screen(true, false, 0);
         tick(s, 0, off);
-        s.request(0, false);
+        s.request(0);
         ok("CarPlay not on the screen: waiting: " + s.detail(0),
            s.state() == Snapshot::State::Waiting && s.detail(0) == "waiting for CarPlay on the centre screen (120 s left)");
         tick(s, 37000, off);
@@ -341,13 +349,13 @@ int main()
         /* connected long before it was asked */
         const SnapshotScreen long_on = screen(true, true, 1000);
         tick(s, 300000, long_on);
-        s.request(300000, false);
+        s.request(300000);
         tick(s, 300000, long_on);
         ok("connected long before: taken at the first tick", s.state() == Snapshot::State::Taking);
         ok("... ok", ended(s, 300000, long_on) && s.state() == Snapshot::State::Ok && s.taken() == 2);
 
         /* a connection under 2 s that ends, then one that lasts */
-        s.request(400000, false);
+        s.request(400000);
         tick(s, 400000, screen(true, true, 400000));
         tick(s, 401500, screen(true, true, 400000));
         tick(s, 401600, screen(true, false, 401600));
@@ -361,7 +369,7 @@ int main()
         ended(s, 412000, screen(true, true, 410000));
 
         /* none in 120 s */
-        s.request(500000, false);
+        s.request(500000);
         tick(s, 619999, off);
         ok("119999 ms without CarPlay: waiting", s.state() == Snapshot::State::Waiting);
         tick(s, 620000, off);
@@ -371,9 +379,9 @@ int main()
         ok("... the earlier screen.jpg kept", slurp(file) == good && mode_of(file) == 0640);
 
         /* asked again while waiting */
-        s.request(700000, false);
+        s.request(700000);
         tick(s, 790000, off);
-        ok("asked again 100 s into the wait", s.request(800000, false) && s.state() == Snapshot::State::Waiting);
+        ok("asked again 100 s into the wait", s.request(800000) && s.state() == Snapshot::State::Waiting);
         tick(s, 830000, off);
         ok("... the wait starts again: 90 s left at 30 s: " + s.detail(830000),
            s.detail(830000) == "waiting for CarPlay on the centre screen (90 s left)");
@@ -383,24 +391,77 @@ int main()
         ok("... failed at 120 s from the second", s.state() == Snapshot::State::Failed);
     }
 
-    /* ---- busy */
+    /* ---- during the copy: its grabber held */
     setenv("FAKE_SNAPSHOT_DELAY", "1", 1);
     {
         Snapshot s(cfg);
-        ok("the copy's grabber there when asked: refused, busy",
-           !s.request(0, true) && s.state() == Snapshot::State::Busy && !s.busy() && s.pid() < 0 &&
-               s.detail(0) == "the centre-screen copy's grabber is running" && fields(s, 0)["snapshot"] == "busy");
-        s.request(1000, false);
-        tick(s, 11000, kBlind, true);
-        ok("the copy's grabber there when it is due: busy, none started",
-           s.state() == Snapshot::State::Busy && s.pid() < 0 && s.refused() == 2);
-        s.request(20000, false);
-        tick(s, 30000, kBlind);
+        SnapshotScreen copy = kBlind;
+        copy.copy = "route 822,284,968,412";
+        tick(s, 0, copy, true);
+        ok("the copy's grabber there when asked: taken all the same, waiting",
+           s.request(0) && s.state() == Snapshot::State::Waiting && !s.holds_copy() && s.refused() == 0);
+        tick(s, 9999, copy, true);
+        ok("... the copy's grabber not held before it is due", !s.holds_copy() && s.pid() < 0);
+        tick(s, 10000, copy, true);
+        ok("due with the copy's grabber there: it is held, none of its own started: " + s.detail(10500),
+           s.state() == Snapshot::State::Waiting && s.holds_copy() && !s.taking() && s.pid() < 0 && s.busy() &&
+               s.detail(10500) == "the centre-screen copy's grabber stops for it (0.5 s)" &&
+               fields(s, 10500)["snapshot"] == "waiting");
+        tick(s, 10800, copy, true);
+        ok("... still there 0.8 s on: held, waiting", s.holds_copy() && s.pid() < 0 && s.state() == Snapshot::State::Waiting);
+        ok("asked again meanwhile: refused, the state as it is",
+           !s.request(10900) && s.state() == Snapshot::State::Waiting && s.holds_copy() && s.refused() == 1);
+        tick(s, 11200, copy, false);
         const pid_t pid = s.pid();
-        ok("(taking)", s.state() == Snapshot::State::Taking && pid > 0);
+        ok("the copy's grabber gone: its own started, the copy's still held",
+           s.state() == Snapshot::State::Taking && pid > 0 && s.taking() && s.holds_copy());
         ok("asked while one is being taken: refused, taking on",
-           !s.request(30100, false) && s.state() == Snapshot::State::Taking && s.pid() == pid && s.refused() == 3);
-        ok("... ok", ended(s, 30200) && s.state() == Snapshot::State::Ok);
+           !s.request(11300) && s.state() == Snapshot::State::Taking && s.pid() == pid && s.refused() == 2);
+        ok("... ok, the hold over", ended(s, 11400, copy) && s.state() == Snapshot::State::Ok && !s.holds_copy() &&
+                                         slurp(file) == good);
+        const std::string d = s.detail(20000);
+        const std::string tail = "; copy route 822,284,968,412";
+        ok("... the words: the picture's, then what the copy showed: " + d,
+           d.size() > tail.size() && d.compare(d.size() - tail.size(), tail.size(), tail) == 0 &&
+               ok_detail(d.substr(0, d.size() - tail.size()), "798 B") && fields(s, 20000)["snapshot_detail"] == d);
+
+        /* the copy's grabber does not go */
+        s.request(30000);
+        tick(s, 40000, copy, true);
+        ok("(held again)", s.holds_copy() && s.state() == Snapshot::State::Waiting);
+        tick(s, 43999, copy, true);
+        ok("the copy's grabber still there 3999 ms on: held, waiting", s.holds_copy() && s.state() == Snapshot::State::Waiting);
+        tick(s, 44000, copy, true);
+        ok("... 4 s on: busy, the hold over, none started: " + s.detail(44000),
+           s.state() == Snapshot::State::Busy && !s.holds_copy() && s.pid() < 0 &&
+               s.detail(44000) == "the centre-screen copy's grabber did not stop in 4 s" && fields(s, 44000)["snapshot"] == "busy");
+
+        /* CarPlay leaves while the copy's grabber is held */
+        SnapshotScreen on = screen(true, true, 50000), off = screen(true, false, 53000);
+        on.copy = off.copy = "free 396,88,1280,544";
+        tick(s, 50000, on, true);
+        s.request(50000);
+        tick(s, 52000, on, true);
+        ok("(due with CarPlay 2 s on the screen: held)", s.holds_copy());
+        tick(s, 53000, off, true);
+        ok("CarPlay leaves while held: the hold over, waiting on", !s.holds_copy() && s.state() == Snapshot::State::Waiting);
+        on.since_ms = 60000;
+        tick(s, 60000, on, true);
+        tick(s, 61999, on, true);
+        ok("... back: not held before 2 s of it", !s.holds_copy());
+        tick(s, 62000, on, true);
+        ok("... 2 s: held again", s.holds_copy() && s.pid() < 0);
+        tick(s, 62300, on, false);
+        ok("... the copy's grabber gone: taking", s.state() == Snapshot::State::Taking);
+        ok("... ok, the free map's crop in the words", ended(s, 62400, on) && s.state() == Snapshot::State::Ok &&
+                                                            s.detail(70000).find("; copy free 396,88,1280,544") != std::string::npos);
+    }
+    {
+        Snapshot s(cfg);
+        s.request(0);
+        tick(s, 10000, kBlind);
+        ok("without the copy (no grabber of its, nothing it shows): taking at once, nothing after the words",
+           s.state() == Snapshot::State::Taking && s.holds_copy() && ended(s, 10000) && ok_detail(s.detail(12000), "798 B"));
     }
     unsetenv("FAKE_SNAPSHOT_DELAY");
 
@@ -410,7 +471,7 @@ int main()
     setenv("FAKE_SNAPSHOT_PIDFILE", pidfile.c_str(), 1);
     {
         Snapshot s(cfg);
-        s.request(0, false);
+        s.request(0);
         tick(s, 10000, kBlind);
         const pid_t pid = s.pid();
         /* the script's own child, sleeping */
@@ -430,7 +491,7 @@ int main()
         ok("... its group gone, its own child too", gone && (kill(child, 0) != 0 || group_alive(pid) == 0));
         ok("... the earlier screen.jpg kept", slurp(file) == good);
 
-        s.request(20000, false);
+        s.request(20000);
         tick(s, 30000, kBlind);
         const pid_t again = s.pid();
         sleep_ms(200);
@@ -445,19 +506,19 @@ int main()
     setenv("FAKE_SNAPSHOT_MODE", "exit", 1);
     {
         Snapshot s(cfg);
-        s.request(0, false);
+        s.request(0);
         tick(s, 10000, kBlind);
         ok("exit 1: failed with its first line, libdrm's dropped: " + s.detail(10000),
            ended(s, 10000) && s.state() == Snapshot::State::Failed &&
                s.detail(10000) == "grabber exit 1: fake: cannot grab the screen");
         ok("... its half-written file removed, the earlier screen.jpg kept", !exists(tmp) && slurp(file) == good);
         setenv("FAKE_SNAPSHOT_CODE", "3", 1);
-        s.request(20000, false);
+        s.request(20000);
         tick(s, 30000, kBlind);
         ok("exit 3: " + s.detail(30000), ended(s, 30000) && s.detail(30000) == "grabber exit 3: fake: cannot grab the screen");
         unsetenv("FAKE_SNAPSHOT_CODE");
         setenv("FAKE_SNAPSHOT_MODE", "long", 1);
-        s.request(40000, false);
+        s.request(40000);
         tick(s, 50000, kBlind);
         ended(s, 50000);
         const std::string d = s.detail(50000);
@@ -465,7 +526,7 @@ int main()
            d.size() <= Snapshot::kDetailMax && d.compare(0, 26, "grabber exit 1: fake: 0000") == 0 &&
                fields(s, 50000)["snapshot_detail"] == d);
         setenv("FAKE_SNAPSHOT_MODE", "nonl", 1);
-        s.request(60000, false);
+        s.request(60000);
         tick(s, 70000, kBlind);
         ok("its only line without a newline at the end: still its words: " + s.detail(70000),
            ended(s, 70000) && s.state() == Snapshot::State::Failed &&
@@ -477,19 +538,19 @@ int main()
     {
         Snapshot s(cfg);
         setenv("FAKE_SNAPSHOT_DATA", cut.c_str(), 1);
-        s.request(0, false);
+        s.request(0);
         tick(s, 10000, kBlind);
         ok("a JPEG cut short in its image data: failed, not a JPEG: " + s.detail(10000),
            ended(s, 10000) && s.state() == Snapshot::State::Failed && s.detail(10000) == "not a JPEG (no EOI at the end)");
         ok("... the file removed, the earlier screen.jpg kept", !exists(tmp) && slurp(file) == good && mode_of(file) == 0640);
         setenv("FAKE_SNAPSHOT_DATA", png.c_str(), 1);
-        s.request(20000, false);
+        s.request(20000);
         tick(s, 30000, kBlind);
         ok("a PNG: not a JPEG: " + s.detail(30000), ended(s, 30000) && s.detail(30000) == "not a JPEG (no SOI at the start)");
         setenv("FAKE_SNAPSHOT_DATA", jpeg.c_str(), 1);
         setenv("FAKE_SNAPSHOT_MODE", "none", 1);
         write_file(tmp, good, 0644);   /* an old one of a grabber before */
-        s.request(40000, false);
+        s.request(40000);
         tick(s, 50000, kBlind);
         ok("nothing written (an old temporary JPEG there before): failed: " + s.detail(50000),
            ended(s, 50000) && s.state() == Snapshot::State::Failed && s.detail(50000) == "no picture written" &&
@@ -504,7 +565,7 @@ int main()
         write_file(padded, good + std::string(16, '\0'), 0644);
         setenv("FAKE_SNAPSHOT_DATA", padded.c_str(), 1);
         Snapshot s(cfg);
-        s.request(0, false);
+        s.request(0);
         tick(s, 10000, kBlind);
         ok("zero padding after its EOI: ok, the size without it: " + s.detail(10000),
            ended(s, 10000) && s.state() == Snapshot::State::Ok && ok_detail(s.detail(10000), "798 B"));
@@ -515,7 +576,7 @@ int main()
         SnapshotConfig c = cfg;
         c.max_bytes = 700;
         Snapshot b(c);
-        b.request(0, false);
+        b.request(0);
         tick(b, 10000, kBlind);
         ok("a JPEG over max_bytes: failed, too big for Save logs: " + b.detail(10000),
            ended(b, 10000) && b.state() == Snapshot::State::Failed &&
@@ -532,7 +593,7 @@ int main()
         SnapshotConfig c = cfg;
         c.grabber = dir + "/none";
         Snapshot s(c);
-        s.request(0, false);
+        s.request(0);
         tick(s, 10000, kBlind);
         ok("no grabber: failed, none started: " + s.detail(10000),
            s.state() == Snapshot::State::Failed && s.pid() < 0 &&
@@ -540,7 +601,7 @@ int main()
         write_file(dir + "/not-executable", slurp(script), 0644);
         c.grabber = dir + "/not-executable";
         Snapshot n(c);
-        n.request(0, false);
+        n.request(0);
         tick(n, 10000, kBlind);
         ok("not executable: no grabber", n.state() == Snapshot::State::Failed &&
                                              n.detail(10000).compare(0, 12, "no grabber (") == 0);
@@ -549,7 +610,7 @@ int main()
         chmod(wayland.c_str(), 0);
         if (access((wayland + "/wayland-0").c_str(), R_OK | W_OK) != 0 && errno == EACCES) {   /* not as root */
             Snapshot s(cfg);
-            s.request(0, false);
+            s.request(0);
             tick(s, 10000, kBlind);
             ok("no access to wayland-0: failed: " + s.detail(10000),
                s.state() == Snapshot::State::Failed && s.pid() < 0 &&
@@ -561,14 +622,14 @@ int main()
         SnapshotConfig c = cfg;
         c.wayland_dir = dir + "/no-wayland";
         Snapshot s(c);
-        s.request(0, false);
+        s.request(0);
         tick(s, 10000, kBlind);
         ok("no wayland-0: failed: " + s.detail(10000),
            s.state() == Snapshot::State::Failed && s.detail(10000).compare(0, 34, "no wayland-0: the screen is not up") == 0);
         c = cfg;
         c.dir.clear();
         Snapshot d(c);
-        ok("no folder: failed at once", d.request(0, false) && d.state() == Snapshot::State::Failed &&
+        ok("no folder: failed at once", d.request(0) && d.state() == Snapshot::State::Failed &&
                                             d.detail(0) == "no folder for screen.jpg (fifo_path has none)");
     }
 
@@ -576,7 +637,7 @@ int main()
     setenv("FAKE_SNAPSHOT_MODE", "silent", 1);
     {
         Snapshot *s = new Snapshot(cfg);
-        s->request(0, false);
+        s->request(0);
         tick(*s, 10000, kBlind);
         const pid_t pid = s->pid();
         sleep_ms(300);

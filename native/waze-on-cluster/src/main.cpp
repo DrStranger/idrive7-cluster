@@ -5,6 +5,11 @@
 // of the centre screen (mirror.h): its commands, status fields, probe section and minute line, the phone's
 // pictures for the source the cluster shows. 2026-12-15, DrStranger: the snapshot of the centre screen
 // (snapshot.h): its command, status fields and probe line, the copy's grabber held back while it runs.
+// 2026-12-15, DrStranger: the HUD's turn arrow (hud_turn_card: its command, setting and status fields), the
+// status line's turn fields (turn_status.h; status.json written each second while a manoeuvre is held), the
+// navigation read while the map is hosted too.
+// 2026-12-15, DrStranger: the copy's crop told whether CarPlay guides (Mirror::tick; the navigation read while
+// the copy is on too), the snapshot taken during the copy (its grabber held while the snapshot is due or taken).
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -51,6 +56,7 @@
 #include "cluster_nav_view.h"
 #include "guidance_link.h"
 #include "turn_card_setting.h"
+#include "turn_status.h"
 #include "head_unit.h"
 #include "keys.h"
 #include "log.h"
@@ -86,9 +92,10 @@ const char kUnreadLocalConf[] = "/var/opt/waze-on-cluster/waze-on-cluster.local.
 /* turn_card_blocked: why the turn card gets no manoeuvres
  * (cluster_nav_view.h), "" when nothing keeps them away; mirror: the copy
  * of the centre screen's fields (Mirror::status_fields), "" without it;
- * snapshot: the snapshot's (Snapshot::status_fields), always. */
+ * snapshot: the snapshot's (Snapshot::status_fields), always; turn: the
+ * navigation's manoeuvre's (TurnStatus::fields), always. */
 std::string status_line(const FeedStatus &s, const char *turn_card, const char *turn_card_blocked,
-                        const std::string &mirror, const std::string &snapshot)
+                        const std::string &mirror, const std::string &snapshot, const std::string &turn)
 {
     return "{\"ev\":\"status\",\"state\":" + json_escape(s.state) + ",\"target\":" + json_escape(s.target) +
            ",\"page\":" + json_escape(s.page) + ",\"reason\":" + json_escape(s.reason) +
@@ -109,6 +116,8 @@ std::string status_line(const FeedStatus &s, const char *turn_card, const char *
            ",\"turn_card\":" + json_escape(turn_card) +
            /* only while a cluster setting keeps the card's manoeuvres away */
            (*turn_card_blocked ? ",\"turn_card_blocked\":" + json_escape(turn_card_blocked) : std::string()) +
+           /* the HUD's turn arrow: its setting and where it is; the navigation's manoeuvre */
+           ",\"hud_turn_card\":" + (s.hud_turn_card ? "1" : "0") + ",\"hud_card\":" + json_escape(s.hud_card) + turn +
            /* only while hosted: otherwise the line is as it always was */
            (s.hosted ? ",\"hosted\":1" : "") +
            /* only with the copy of the centre screen (mirror_fifo set) */
@@ -129,8 +138,8 @@ public:
      * and places the HUD's; the map itself comes and goes with the stream.
      * guide is the app's switch for BMW's turn box (guide_setting.h);
      * mirror the copy of the centre screen's choices (mirror.h); snapshot
-     * one JPEG of the centre screen (snapshot.h), refused while the copy's
-     * grabber is there. */
+     * one JPEG of the centre screen (snapshot.h), the copy's grabber held
+     * meanwhile. */
     void on_command(const std::map<std::string, std::string> &msg) override
     {
         const std::string &cmd = msg.at("cmd");
@@ -141,10 +150,19 @@ public:
         if (cmd == "guide" && hide != msg.end() && guide_->set(hide->second)) {
             log_info("guide: BMW's turn box %s while the map shows", guide_->hide() ? "hidden" : "shown");
             feeds_->set_guide_hold(guide_->hide());
-        } else if (cmd == "turn_card" && msg.count("mode") && card_->set(msg.at("mode"))) {
-            /* the turn card over the map off, or where it goes (turn_card_setting.h) */
-            log_info("turn card: %s", card_->name());
-            feeds_->set_turn_card(card_->mode() != TurnCardSetting::Off, card_->mode() == TurnCardSetting::Top);
+        } else if (cmd == "turn_card" && (msg.count("mode") || msg.count("hud"))) {
+            /* the turn card over the map off, or where it goes; the HUD's
+             * turn arrow off or on (turn_card_setting.h) */
+            if (msg.count("mode") && card_->set(msg.at("mode"))) {
+                log_info("turn card: %s", card_->name());
+                feeds_->set_turn_card(card_->mode() != TurnCardSetting::Off, card_->mode() == TurnCardSetting::Top);
+            } else if (msg.count("mode")) {
+                log_warn("turn card: mode must be off, bottom or top, not %s", msg.at("mode").c_str());
+            }
+            if (msg.count("hud") && card_->set_hud(msg.at("hud")))
+                feeds_->set_hud_card(card_->hud());
+            else if (msg.count("hud"))
+                log_warn("turn card: hud must be 0 or 1, not %s", msg.at("hud").c_str());
         } else if (cmd == "maneuver" && msg.count("kind")) {
             /* a manoeuvre for the turn card, the app's example: shown over
              * the navigation's until kind none comes, or for
@@ -205,7 +223,7 @@ public:
             else
                 log_warn("mirror: no copy of the centre screen here (mirror_fifo is empty)");
         } else if (cmd == "snapshot") {
-            snapshot_->request(now_ms(), mirror_ && mirror_->grab().alive());
+            snapshot_->request(now_ms());
         } else {
             log_warn("control: unknown or malformed command %s", cmd.c_str());
         }
@@ -224,13 +242,21 @@ public:
     void set_guided(const Maneuver &m)
     {
         choice_.set_guided(m);
+        turn_.set(m, now_ms());
         show_maneuver();
     }
+    /* The status line's turn fields: the navigation's manoeuvre (not the
+     * app's example), source as GuidanceLink::source() says. */
+    std::string turn_fields(int source, int64_t now) const { return turn_.fields(source, now, json_escape); }
+    /* The navigation holds a manoeuvre: status.json is written each second
+     * then, changed or not (its reader adds the file's age to turn_age_ms). */
+    bool turn_held() const { return turn_.maneuver().kind != Maneuver::None; }
 
     /* Each pass of the main loop: the app's example ends once its time is
      * up, whether or not the app's own end came. */
     void tick(int64_t now)
     {
+        turn_.confirm(now);   /* the navigation's still, while it is not none */
         if (choice_.expire(now)) {
             log_info("turn card: the app's example ends");
             show_maneuver();
@@ -269,6 +295,7 @@ private:
     Mirror *mirror_;
     Snapshot *snapshot_;
     CardChoice choice_;
+    TurnStatus turn_;
     Control *control_ = nullptr;
     uint64_t log_seq_ = 0;
     std::string last_;
@@ -412,8 +439,9 @@ int serve(Config cfg)
         snc.dir = slash == std::string::npos ? std::string() : fifo.substr(0, slash);
     }
     Snapshot snapshot(snc);
-    TurnCardSetting card(cfg.str("turn_card"), cfg.str("turn_card_state_file"));
+    TurnCardSetting card(cfg.str("turn_card"), cfg.str("turn_card_state_file"), cfg.str("hud_turn_card"));
     feed.set_turn_card(card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
+    feed.set_hud_card(card.hud());
     Server server(&feed, &guide, &card, mirror.get(), &snapshot);
     Control control(&server);
     server.set_control(&control);
@@ -422,9 +450,12 @@ int serve(Config cfg)
         log_error("%s", err.c_str());
         return 1;
     }
-    /* The navigation's manoeuvres, read once the turn card is on (the
-     * loop starts it; after the signal mask: vsomeip's threads leave SIGINT
-     * and SIGTERM to sig_fd), and kept from then on. */
+    /* The navigation's manoeuvres, read once the turn card, the HUD's
+     * turn arrow, a theme's window hosting the map (whose turn sign reads
+     * the status line's turn fields) or the copy of the centre screen
+     * (whose map crop follows CarPlay's guiding) is first on (the loop
+     * starts it; after the signal mask: vsomeip's threads leave SIGINT and
+     * SIGTERM to sig_fd), and kept from then on. */
     GuidanceLink guidance;
     guidance.set_hook_socket(cfg.str("guidance_socket"));
     bool guided = false, guidance_tried = cfg.num("guidance") != 1;
@@ -455,7 +486,9 @@ int serve(Config cfg)
     std::vector<pollfd> p;
     p.reserve(8);
     for (;;) {
-        if (!guidance_tried && card.mode() != TurnCardSetting::Off) {
+        if (!guidance_tried && (card.mode() != TurnCardSetting::Off || card.hud() ||
+                                (feed.cluster() && feed.cluster()->hosted()) ||
+                                (mirror && mirror->setting().mode_now(now_ms()) != MirrorMode::Off))) {
             guidance_tried = true;
             guided = guidance.start(&err);
             if (!guided)
@@ -476,9 +509,10 @@ int serve(Config cfg)
         /* A decoded frame wakes it (the producer's ready fd), and so do the
          * renderer's socket and each scale worker's eventfd; otherwise poll
          * every 250 ms while active or disconnected, and every 1000 ms while
-         * idle and connected. */
+         * idle and connected (250 ms while a manoeuvre is held: status.json
+         * each second). */
         const int64_t wake = feed.wake_in_ms(now_ms());
-        const int base_poll = (!active && feed.connected()) ? 1000 : 250;
+        const int base_poll = (!active && feed.connected() && !server.turn_held()) ? 1000 : 250;
         int n = poll(p.data(), p.size(), wake >= 0 && wake < base_poll ? (int)wake : base_poll);
         if (n < 0 && errno != EINTR)
             break;
@@ -541,10 +575,12 @@ int serve(Config cfg)
         feed.set_stream(Source::Phone, live, st.frozen, st.picture);
         feed.set_picture_coming(Source::Phone, producer.picture_pending());
         /* the copy of the centre screen, and which of the two the cluster
-         * shows; its grabber not started while the snapshot's runs */
+         * shows; its crop by whether CarPlay guides (not known: as not);
+         * its grabber stopped and not started while the snapshot is due or
+         * its own grabber runs */
         if (mirror) {
-            mirror->hold_grabber(snapshot.taking());
-            mirror->tick(now, &feed);
+            mirror->hold_grabber(snapshot.holds_copy());
+            mirror->tick(now, &feed, provider == 1);
         }
         /* the snapshot: CarPlay's main-screen connection as the copy reads it
          * (none without the copy: it waits 10 s instead) */
@@ -588,7 +624,7 @@ int serve(Config cfg)
                                                        feed.card_has_map(),
                                                    guidance.guiding(), guidance.nav_view()),
                                  mirror ? mirror->status_fields(now, fs.source) : std::string(),
-                                 snapshot.status_fields(now));
+                                 snapshot.status_fields(now), server.turn_fields(guided ? guidance.source() : -1, now));
             /* The frame rate changes the status every second; the log keeps
              * to its state, reason and target, so the app's last lines are not
              * all status. */
@@ -636,7 +672,9 @@ int serve(Config cfg)
                 errs_logged_ms = now;
             }
             const bool status_changed = status != last_status_json;
-            if (status_changed) {
+            /* also each second while a manoeuvre is held, the same line: a
+             * theme takes the turn fields for fresh only while the file is */
+            if (status_changed || server.turn_held()) {
                 write_sibling_file(cfg.str("fifo_path"), "status.json", status);
                 last_status_json = status;
             }

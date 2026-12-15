@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: source(), whose the card's manoeuvre is
+// (for the status line's turn_src).
 /* The BMW navigation's route box on the cluster (route_box.h), read from
  * SOME/IP the way the HMI reads it: GuidanceEventList 0xFB1B major 5,
  * instance 0x0080, event 0x8002 in eventgroup 0x0002. The turn card shows
@@ -111,6 +113,10 @@ public:
     /* Whether the card's manoeuvre is the phone's own (a hook's), not the
      * route box's. Any thread. */
     bool on_hook() const { return on_hook_.load(); }
+    /* Whose the card's manoeuvre is, as take() last chose it: 0 CarPlay's
+     * hook, 1 Android Auto's (PhoneGuidance::Source), -1 the route box
+     * (the BMW navigation's). Any thread. */
+    int source() const { return source_.load(); }
     /* On the main loop, each pass: subscribes once due; true and the card's
      * manoeuvre when it changed since the last call. */
     bool take(Maneuver *m);
@@ -182,6 +188,7 @@ private:
     int64_t alive_checked_ = 0;
     int hook_source_ = -2;   /* the card's source last logged: -1 the route box */
     std::atomic<bool> on_hook_{false};
+    std::atomic<int> source_{-1};
 };
 
 }  // namespace woc

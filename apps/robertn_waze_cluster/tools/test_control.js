@@ -6,6 +6,9 @@
 // DrStranger: the copy of the centre screen (mirror): its choice, rows and summary lines.
 // 2026-12-15, DrStranger: CarPlay's views (a pick, as asked, refused, greyed, the hint, a
 // view's plan not outdated) and the snapshot of the centre screen, in English and Russian.
+// 2026-12-15, DrStranger: the views no longer offered (a test view saved or running reads Update needed,
+// Patch sends view map); the copy's crops and fine-tune with a render that has it, and before it; a snapshot during the
+// copy; the HUD's turn arrow.
 'use strict';
 /**
  * Drives src/waze_cluster_control.js against tools/fakes.js.
@@ -68,22 +71,27 @@
  * hidden window, as without the copy; the render's answers as it gives them
  * (a second test, a test ended, a mode during a test, failed left by a
  * choice, a test, a crop or a frame rate).
- * CarPlay's views: none from a patchd without them; offered while CarPlay's
- * patch is in effect, a pick CarPlay's Patch with that view (Patch itself
- * sends none), shown as asked until patchd says (5 s at most), greyed
- * meanwhile (as asked as long as patchd runs CarPlay's operation for it),
- * while patchd is busy or not reachable; a refused pick back to
- * the view saved with no hint; the hint until the page closes; the view
- * saved picked again only while another runs or the patch is not in
- * effect; a patch with a view's own safe area is not outdated, with
- * another view's it is; not offered while a change waits for the restart
- * or on a car that does not take the patch, offered while Patch can act
- * (not patched, removed, after a failed change) to go back to map. The
- * snapshot of the centre screen: none from a render without it; one
- * command to the render, none to patchd; its line for every state, the
- * render's words after them over up to three rows, busy for the copy's
- * grabber telling to switch the copy off; greyed while one is taken;
- * Russian as locales/ru.json has it.
+ * CarPlay's views no longer offered: the control has no pick; with map
+ * saved Patch sends no view (nor to a patchd before the views); a test
+ * view (wide, classic) saved or running, from a test build, reads Update
+ * needed, Patch offered on the main page too, and Patch sends view map:
+ * one press back, then Remove patch and Patch send no view; another plan's
+ * safe area or old URLs are outdated. The snapshot of the centre screen: none from a
+ * render without it; one command to the render, none to patchd; its line
+ * for every state, the render's words after them over up to three rows,
+ * busy with its words and with none (the copy no longer has a line of its
+ * own); greyed while one is taken; during the copy taken, the render
+ * pausing the copy, the app sending the copy nothing; Russian as
+ * locales/ru.json has it. The copy with a render that has its fine-tune:
+ * the crops Map only (auto: with a route or without, as the render picks),
+ * Map with Google's cards and Whole screen in turn, another crop Custom;
+ * the fine-tune offered only while the copy is chosen or tested, Larger,
+ * Smaller, Higher, Lower one command a press and greyed at the render's
+ * ends, Reset sending only what is not there yet, the scale and shift
+ * line, in Russian too; with a render before it: no fine-tune, the crops
+ * of before, nothing of it sent. The HUD's turn arrow: none from a render
+ * without it; the checkbox one command a press to the render alone, its
+ * line for each state the render says, in Russian too.
  * The Logs page's client (src/logs_control.js): the socket absent before the
  * logs service runs, Save logs sending one save and the list, the address
  * and the status following the service, its errors, and closing.
@@ -2181,229 +2189,91 @@ test('the copy as the render takes its commands: a second test starts again from
 });
 
 const applies = (patch) => patch.received.filter((m) => m.cmd === 'apply');
-const HINT = ['CarPlay restarts (about 30 s).', 'Then open CarPlay and touch nothing'];
 
-test('CarPlay\'s views and the snapshot from a patchd and a render without them: not known, nothing offered or sent, a dash', async (render, patch) => {
+test('the snapshot from a render without it: not known, nothing sent, a dash', async (render, patch) => {
     const c = control();
-    assert.deepStrictEqual([c.viewSupported(), c.viewOffered(), c.view(), c.canChooseView(), c.snapshotSupported(), c.canSnapshot()],
-        [null, null, null, false, null, false], 'closed: not known');
+    assert.deepStrictEqual([c.snapshotSupported(), c.canSnapshot()], [null, false], 'closed: not known');
     c.open();
     patch.res = SIZE;
     patch.announce('patched', 'high', null);
     render.stream(true);
     await until('patched, the map up', () => c.statusText() === 'Status: Patched' && c.renderStatus && c.renderStatus.state === 'showing');
-    assert.deepStrictEqual([c.viewSupported(), c.viewOffered(), c.view(), c.canChooseView()], [false, false, null, false], 'a patchd without the views');
     assert.deepStrictEqual([c.snapshotSupported(), c.canSnapshot(), c.snapshotText(), c.snapshotRows()],
         [false, false, 'Snapshot: —', ['Snapshot: —', '', '']], 'a render without the snapshot');
-    c.setView('wide');
     c.takeSnapshot();
     await sleep(100);
-    assert.deepStrictEqual([applies(patch).length, render.count('snapshot'), patch.count('snapshot')], [0, 0, 0], 'nothing sent');
-    assert.deepStrictEqual(c.viewHintRows(), ['', '']);
+    assert.deepStrictEqual([render.count('snapshot'), patch.count('snapshot')], [0, 0], 'nothing sent');
     c.close();
 });
 
-test('CarPlay\'s view: offered while CarPlay\'s patch is in effect or Patch can act; a pick is CarPlay\'s Patch with that view, as ' +
-    'asked until patchd says, greyed meanwhile; Patch sends none; a view\'s own safe area is not outdated, another view\'s is', async (render, patch) => {
-    patch.view = 'map';
+test('CarPlay\'s views no longer offered: no pick in the app; with map saved Patch sends no view; a test view (wide, classic) ' +
+    'saved or running reads Update needed and Patch sends view map, one press back; another plan\'s safe area is outdated',
+async (render, patch) => {
+    const MAP = { cmd: 'apply', panel: 'high', mode: 'avb' }, BACK = Object.assign({ view: 'map' }, MAP);
+    patch.viewSpacingMs = 0;   /* the test views were chosen long before */
+    /* a test build chose wide and patched with it: the patch in effect, patchd plans wide at every Patch without a view */
+    Object.assign(patch, { view: 'wide', viewApplied: 'wide', res: SIZE, safe: null, mapurl: 'map' });
+    patch.announce('patched', 'high', null);
     const c = control();
+    ['viewSupported', 'viewOffered', 'view', 'canChooseView', 'setView', 'viewHintRows'].forEach((m) =>
+        assert.strictEqual(c[m], undefined, `no ${m}()`));
     c.open();
-    await until('not patched', () => c.statusText() === 'Status: Not patched' && c.viewSupported() === true);
-    assert.deepStrictEqual([c.viewOffered(), c.view(), c.canChooseView()], [true, 'map', true], 'not patched: offered (Patch can act)');
+    await until('wide in effect: Update needed, Patch offered (the main page\'s too)', () => c.patchStatus &&
+        c.patchStatus.view_applied === 'wide' && c.statusText() === 'Status: Update needed' && c.canEnable() && c.canFix());
     c.enableMap();
-    await until('patched with the view saved', () => c.statusText() === 'Status: Patched' && c.patchStatus.view_applied === 'map');
-    assert.deepStrictEqual(applies(patch), [{ cmd: 'apply', panel: 'high', mode: 'avb' }], 'Patch: no view, patchd plans the one saved');
-    assert.deepStrictEqual([c.viewOffered(), c.view(), c.canChooseView(), c.viewHintRows()], [true, 'map', true, ['', '']]);
-    /* a pick: at once as asked, greyed until patchd says; the hint */
-    patch.mute = true;
-    c.setView('wide');
-    assert.deepStrictEqual([c.view(), c.canChooseView(), c.viewHintRows()], ['wide', false, HINT], 'as asked at once, greyed, the hint');
-    c.setView('classic');
-    c.setView('bogus');
-    await until('sent', () => applies(patch).length === 2);
-    await sleep(50);
-    assert.deepStrictEqual(applies(patch).slice(1), [{ cmd: 'apply', panel: 'high', mode: 'avb', view: 'wide' }],
-        'one apply with the view, the panel and sink as Patch sends them; one pick at a time');
-    patch.mute = false;
-    patch._broadcast(patch._status());
-    await sleep(50);
-    assert.deepStrictEqual([c.view(), c.patchStatus.view], ['wide', 'map'], 'a status before patchd has it: as asked');
-    /* patchd takes it: busy with the view saved, then patched with it */
-    patch.view = 'wide';
-    patch.busy = true;
-    patch._broadcast(patch._status());
-    await until('patchd has it', () => c.statusText() === 'Status: Patching…' && c.view() === 'wide' && c.patchStatus.view === 'wide');
-    assert.deepStrictEqual([c.viewOffered(), c.canChooseView(), c.viewHintRows()], [null, false, HINT], 'busy: kept as it was, greyed');
-    patch.busy = false;
-    patch.viewApplied = 'wide';
-    patch._broadcast(patch._status());
-    await until('patched with it', () => c.statusText() === 'Status: Patched' && c.patchStatus.view_applied === 'wide' && c.canChooseView());
-    assert.deepStrictEqual([c.view(), c.viewOffered(), c.canEnable(), c.viewHintRows()], ['wide', true, false, HINT]);
-    /* a patchd that names the safe area of the view's own plan: that plan, not outdated; another view's or none's is */
-    const safeIs = (view, safe, mapurl, text) => {
-        Object.assign(patch, { view, safe, mapurl });
+    await until('one press: patched with map', () => applies(patch).length === 1 && !c.busy() &&
+        c.patchStatus.view === 'map' && c.patchStatus.view_applied === 'map' && c.statusText() === 'Status: Patched');
+    assert.deepStrictEqual(applies(patch), [BACK], 'Patch: view map');
+    assert.deepStrictEqual([c.canEnable(), c.canFix()], [false, false], 'map in effect: no Patch to offer');
+    /* Remove patch, then Patch: map saved, no view sent */
+    c.disableMap();
+    await until('removed', () => !c.busy() && c.canEnable() && c.statusText() === 'Status: Not patched');
+    c.enableMap();
+    await until('patched again', () => applies(patch).length === 2 && !c.busy() && c.statusText() === 'Status: Patched');
+    assert.deepStrictEqual(applies(patch)[1], MAP, 'map saved: Patch sends no view');
+    /* how patchd's status reads: a test view saved or running, or another plan's safe area, is a patch to update */
+    const reads = (view, applied, safe, mapurl, text) => {
+        Object.assign(patch, { view, viewApplied: applied, safe, mapurl });
         patch._broadcast(patch._status());
-        return until(`${view} with ${safe}: ${text}`, () => c.patchStatus.view === view && c.patchStatus.safe === safe &&
+        return until(`${view} saved, ${applied} running, safe ${safe}, mapurl ${mapurl}: ${text}`, () =>
+            c.patchStatus.view === view && c.patchStatus.view_applied === applied && c.patchStatus.safe === safe &&
             c.patchStatus.mapurl === mapurl && c.statusText() === text && c.canEnable() === (text === 'Status: Update needed'));
     };
-    await safeIs('wide', '504x368+286+72', 'map', 'Status: Patched');
-    await safeIs('classic', '504x368+286+72', 'off', 'Status: Patched');
-    await safeIs('map', '504x368+286+72', 'map', 'Status: Update needed');
-    await safeIs('classic', '8x368+534+72', 'off', 'Status: Update needed');
-    await safeIs('wide', '476x306+306+72', 'map', 'Status: Update needed');
-    await safeIs('wide', '504x368+286+72', 'outdated', 'Status: Update needed');
-    /* the full page's safe area with the other view's URL edits: that view's plan, not the one chosen */
-    await safeIs('wide', '504x368+286+72', 'off', 'Status: Update needed');
-    await safeIs('classic', '504x368+286+72', 'map', 'Status: Update needed');
-    await safeIs('classic', '504x368+286+72', null, 'Status: Patched');
-    await safeIs('classic', null, 'off', 'Status: Patched');
-    await safeIs('map', null, 'map', 'Status: Patched');
-    c.close();
-    assert.deepStrictEqual([c.viewSupported(), c.view(), c.canChooseView(), c.viewHintRows()], [null, null, false, ['', '']],
-        'closed: not known, no hint');
-});
-
-test('a view picked: as asked for at most 5 s with no answer; refused, the view saved and no hint; the view saved picked again only ' +
-    'while another runs; the hint until the page closes', async (render, patch) => {
-    Object.assign(patch, { view: 'map', viewApplied: 'map', res: SIZE });
-    patch.announce('patched', 'high', null);
-    const c = control();
-    c.open();
-    await until('offered', () => c.canChooseView() && c.view() === 'map');
-    patch.mute = true;
-    c.setView('classic');
-    await sleep(4800);
-    assert.deepStrictEqual([c.view(), c.canChooseView()], ['classic', false], 'still as asked');
-    await until('no answer: the view saved', () => c.view() === 'map' && c.canChooseView());
-    patch.mute = false;
-    await sleep(100);
-    /* taken, then another within patchd's spacing: refused */
-    c.setView('wide');
-    await until('wide in effect', () => c.patchStatus.view_applied === 'wide' && c.canChooseView() && c.statusText() === 'Status: Patched');
-    c.setView('classic');
-    assert.strictEqual(c.view(), 'classic', 'as asked');
-    await until('refused: the view saved, no hint', () => c.view() === 'wide' && c.canChooseView() && c.viewHintRows()[0] === '');
-    assert.deepStrictEqual(applies(patch).map((m) => m.view), ['classic', 'wide', 'classic']);
-    assert.strictEqual(patch.view, 'wide', 'patchd kept it');
-    /* the view saved picked again: nothing, unless another runs */
-    c.setView('wide');
-    await sleep(100);
-    assert.strictEqual(applies(patch).length, 3, 'the view in effect: nothing sent');
-    patch.viewApplied = 'map';
-    patch._broadcast(patch._status());
-    await until('another runs', () => c.patchStatus.view_applied === 'map');
-    c.setView('wide');
-    await until('planned again', () => applies(patch).length === 4 && c.patchStatus.view_applied === 'wide' && c.canChooseView());
-    assert.deepStrictEqual(applies(patch)[3], { cmd: 'apply', panel: 'high', mode: 'avb', view: 'wide' });
-    assert.deepStrictEqual(c.viewHintRows(), HINT, 'the hint after a pick taken');
-    /* a reconnect drops a pick not answered; the hint stays while the page shows, goes when it closes */
-    patch.mute = true;
-    patch.viewSpacingMs = 0;
-    c.setView('map');
-    assert.strictEqual(c.view(), 'map');
-    patch.mute = false;
-    patch.dropClients();
-    await until('reconnected: patchd\'s own', () => c.connectedPatch() && c.patchStatus && c.view() === 'wide' && c.canChooseView());
-    assert.deepStrictEqual(c.viewHintRows(), HINT);
-    c.close();
-    assert.deepStrictEqual(c.viewHintRows(), ['', ''], 'closed: no hint');
-    c.open();
-    await until('open again', () => c.canChooseView());
-    assert.deepStrictEqual(c.viewHintRows(), ['', ''], 'opened again: no hint');
-    c.close();
-});
-
-test('a view picked: as asked while patchd runs CarPlay\'s operation, longer than 5 s, though its first busy status still has ' +
-    'the view it had (patchd saves it once the operation runs); its next status has it', async (render, patch) => {
-    Object.assign(patch, { view: 'map', viewApplied: 'map', res: SIZE, applyMs: 6000 });
-    patch.announce('patched', 'high', null);
-    const c = control();
-    c.open();
-    await until('offered', () => c.canChooseView() && c.view() === 'map');
-    c.setView('wide');
-    await until('busy with it', () => c.busy() && c.patchStatus.busy === 'carplay');
-    assert.strictEqual(c.patchStatus.view, 'map', 'the busy status that starts the apply: the view it had');
-    await sleep(5300);
-    assert.deepStrictEqual([c.view(), c.canChooseView(), c.patchStatus.view], ['wide', false, 'map'], 'still as asked while it runs');
-    await sleep(800);
-    await until('patched with it', () => c.patchStatus.view === 'wide' && c.patchStatus.view_applied === 'wide' && c.canChooseView());
-    assert.deepStrictEqual([c.view(), c.statusText(), c.viewHintRows()], ['wide', 'Status: Patched', HINT]);
-    c.close();
-});
-
-test('CarPlay\'s view: kept and greyed while patchd runs any operation or is not reachable; not offered while a change waits for the ' +
-    'restart; offered after a failed change and once removed, to go back: a pick then is Patch with it, the view saved too', async (render, patch) => {
-    Object.assign(patch, { view: 'wide', viewApplied: 'wide', res: SIZE });
-    patch.announce('patched', 'high', null);
-    const c = control();
-    c.open();
-    await until('offered', () => c.viewOffered() === true && c.canChooseView() && c.view() === 'wide');
-    const offered = () => [c.viewOffered(), c.canChooseView()];
-    patch.busy = true;
-    patch._broadcast(patch._status());
-    await until('CarPlay busy', () => c.busy());
-    assert.deepStrictEqual(offered(), [null, false], 'CarPlay\'s operation: kept, greyed');
-    patch.busy = false;
-    patch.aa = Object.assign({}, patch.aa, { state: 'busy', reason: 'applying' });
-    patch._broadcast(patch._status());
-    await until('Android Auto busy', () => c.busy());
-    assert.deepStrictEqual(offered(), [null, false], 'Android Auto\'s operation too');
-    patch.aa = Object.assign({}, patch.aa, { state: 'original', reason: null });
-    patch._broadcast(patch._status());
-    await until('free', () => !c.busy() && c.canChooseView());
-    patch.mute = true;
-    patch.dropClients();
-    await until('patchd gone', () => !c.connectedPatch());
-    assert.deepStrictEqual(offered(), [null, false], 'not reachable: kept, greyed');
-    patch.mute = false;
-    await until('back', () => c.canChooseView());
-    patch.pending = 'apply';
-    patch.announce('unknown', 'high', 'patch written; takes effect at the next head-unit start', 'deferred');
-    await until('waits for the restart', () => c.statusText() === 'Status: Patched after restart');
-    assert.deepStrictEqual(offered(), [false, false], 'a change waiting for the restart: not offered');
-    patch.pending = null;
-    patch.announce('patched', 'high', null);
-    await until('in effect again', () => c.canChooseView());
-    /* a change that fails: still offered, the view to go back to taken */
-    patch.applyFails = 'carplay did not start';
-    c.setView('classic');
-    await until('failed', () => c.patchStatus.state === 'error' && !c.busy() && c.view() === 'classic');
-    assert.deepStrictEqual(offered(), [true, true], 'after a failed change: offered');
-    patch.applyFails = null;
-    patch.viewSpacingMs = 0;
-    c.setView('map');
-    await until('back on the map view', () => c.statusText() === 'Status: Patched' && c.patchStatus.view_applied === 'map' && c.canChooseView());
-    assert.deepStrictEqual(c.viewHintRows(), HINT, 'the hint after the picks');
-    /* a change that waits for the next head-unit start: the restart's rows say so, not the hint */
-    patch.pending = 'apply';
-    patch.announce('unknown', 'high', 'patch written; takes effect at the next head-unit start', 'deferred');
-    await until('waits for the restart', () => c.statusText() === 'Status: Patched after restart');
-    assert.deepStrictEqual(c.viewHintRows(), ['', ''], 'no hint while the change waits for the restart');
-    patch.pending = null;
-    patch.announce('patched', 'high', null);
-    await until('in effect', () => c.canChooseView());
-    /* removed (or turned off by boot recovery): offered, so map, the way back, is one pick away; a pick of the view
-     * saved is Patch with it too */
-    patch.viewSpacingMs = 0;
-    c.setView('classic');
-    await until('classic in effect', () => c.patchStatus.view_applied === 'classic' && c.canChooseView() && c.statusText() === 'Status: Patched');
+    await reads('map', 'map', null, 'map', 'Status: Patched');
+    await reads('map', 'map', '504x368+286+72', 'map', 'Status: Update needed');
+    await reads('wide', 'wide', null, 'map', 'Status: Update needed');
+    await reads('wide', 'wide', '504x368+286+72', 'map', 'Status: Update needed');
+    await reads('classic', 'classic', null, 'off', 'Status: Update needed');
+    await reads('classic', 'classic', '504x368+286+72', 'off', 'Status: Update needed');
+    await reads('map', 'classic', null, 'off', 'Status: Update needed');
+    await reads('wide', 'map', null, 'map', 'Status: Update needed');
+    await reads('map', 'map', null, 'outdated', 'Status: Update needed');
+    await reads('map', null, null, 'map', 'Status: Patched');
+    /* the classic plan still running with map saved: Patch sends map all the same */
+    await reads('map', 'classic', null, 'off', 'Status: Update needed');
+    c.enableMap();
+    await until('patched with map', () => applies(patch).length === 3 && !c.busy() && c.patchStatus.view_applied === 'map' &&
+        c.statusText() === 'Status: Patched');
+    assert.deepStrictEqual(applies(patch)[2], BACK);
+    /* removed while classic is saved: Patch sends map */
+    patch.view = 'classic';
     c.disableMap();
-    await until('removed', () => !c.busy() && (c.statusText() === 'Status: Not patched' || c.statusText() === 'Status: Removed'));
-    assert.deepStrictEqual([c.viewOffered(), c.canChooseView(), c.view(), c.canEnable()], [true, true, 'classic', true], 'removed: offered');
-    c.setView('map');
-    await until('patched with map', () => c.statusText() === 'Status: Patched' && c.patchStatus.view === 'map' &&
-        c.patchStatus.view_applied === 'map' && c.canChooseView());
-    c.disableMap();
-    await until('removed again', () => !c.busy() && c.canEnable() && c.canChooseView());
-    c.setView('map');
-    await until('the view saved picked while removed: Patch with it', () => c.statusText() === 'Status: Patched' &&
-        c.patchStatus.view_applied === 'map' && c.canChooseView());
-    assert.deepStrictEqual(applies(patch).map((m) => m.view), ['classic', 'map', 'classic', 'map', 'map']);
-    /* a car that does not take the patch: not offered */
-    patch.conflict = 'not supported on this car (head unit: HIGH F)';
-    patch.announce('original', null, null);
-    await until('refused', () => c.patchStatus.conflict && !c.canEnable());
-    assert.deepStrictEqual(offered(), [false, false], 'not supported: not offered');
+    await until('removed, classic saved', () => !c.busy() && c.canEnable() && c.patchStatus.view === 'classic');
+    c.enableMap();
+    await until('patched with map', () => applies(patch).length === 4 && !c.busy() && c.patchStatus.view === 'map' &&
+        c.patchStatus.view_applied === 'map' && c.statusText() === 'Status: Patched');
+    assert.deepStrictEqual(applies(patch)[3], BACK);
+    assert(!render.received.some((m) => 'view' in m), 'the render never sent a view');
+    c.close();
+});
+
+test('a patchd before the views (no view fields): Patch sends no view, its patch not outdated for it', async (render, patch) => {
+    const c = control();
+    c.open();
+    await until('not patched', () => c.statusText() === 'Status: Not patched' && c.canEnable() && c.patchStatus.view === undefined);
+    c.enableMap();
+    await until('patched', () => applies(patch).length === 1 && !c.busy() && c.statusText() === 'Status: Patched' && !c.canEnable());
+    assert.deepStrictEqual(applies(patch), [{ cmd: 'apply', panel: 'high', mode: 'avb' }]);
     c.close();
 });
 
@@ -2445,14 +2315,15 @@ test('the snapshot of the centre screen: one command to the render, none to patc
         render.announce(render.state, render.reason);
         return until(`${state} "${detail}"`, () => c.snapshotRows().join('|') === rows.join('|'));
     };
-    /* busy: the copy's grabber (the render's words, or none while the copy is chosen or tested): switch it off; another
-     * cause: its words; none: try again later */
-    await says('busy', 'the centre-screen copy\'s grabber is running', ['Snapshot: Turn off the copy of the CarPlay screen first', '', '']);
+    /* busy: another snapshot's, its words; none: try again later; the copy no longer has a line of its own (the
+     * render pauses the copy for a snapshot) */
     await says('busy', 'an earlier snapshot\'s grabber (pid 12345) has not gone',
         ['Snapshot: Busy, try again later', '— an earlier snapshot\'s grabber (pid 12345) has not gone', '']);
     await says('busy', '', ['Snapshot: Busy, try again later', '', '']);
-    render.mirror = { mode: 'carplay', crop: 'dock_left', fps: 10, state: 'showing', source: 'mirror' };
-    await says('busy', '', ['Snapshot: Turn off the copy of the CarPlay screen first', '', '']);
+    render.mirror = { mode: 'carplay', crop: 'map', fps: 10, state: 'showing', source: 'mirror', tune: true };
+    render.announce(render.state, render.reason);
+    await until('the copy on', () => c.mirrorMode() === 'carplay' && c.renderStatus.snapshot === 'busy');
+    await says('busy', '', ['Snapshot: Busy, try again later', '', '']);
     render.mirror = null;
     await says('ok', '', ['Snapshot: Ready, goes into the logs', '', '']);
     await says('failed', '', ['Snapshot: Not taken: —', '', '']);
@@ -2475,7 +2346,6 @@ test('the snapshot of the centre screen: one command to the render, none to patc
         assert.strictEqual(c.snapshotText(), 'Снимок: готов, попадёт в журналы — 1920x720 JPEG, 183 KB, 0.6 s, 18:42:05');
         await says('failed', 'no grabber', ['Снимок: не вышел: no grabber', '', '']);
         await says('busy', '', ['Снимок: занято, попробуйте позже', '', '']);
-        await says('busy', 'the centre-screen copy\'s grabber is running', ['Снимок: сначала выключите копию экрана CarPlay', '', '']);
         await says('none', '', ['Снимок: —', '', '']);
     } finally {
         i18n.setHmiLanguage('ENGLISCH__UK');
@@ -2488,21 +2358,240 @@ test('the snapshot of the centre screen: one command to the render, none to patc
     assert.strictEqual(render.count('snapshot'), 4, 'nothing sent once closed');
 });
 
-test('CarPlay\'s view in Russian: the hint as locales/ru.json has it', async (render, patch) => {
-    Object.assign(patch, { view: 'map', viewApplied: 'map', res: SIZE });
-    patch.announce('patched', 'high', null);
+test('a snapshot during the copy: taken, the render pausing the copy for it, its words ending with what the copy shows; ' +
+    'the app sends the copy nothing for it', async (render, patch) => {
+    render.snapshot = { state: 'none' };
+    render.snapshotMs = { settle: 30, blind: 60, max: 150, take: 150 };
+    render.centre = true;
+    render.mirror = { mode: 'carplay', crop: 'map', fps: 10, state: 'showing', source: 'mirror', screen: 'carplay', tune: true };
+    render.guide(true);
     const c = control();
     c.open();
-    await until('offered', () => c.canChooseView());
+    await until('the copy with a route', () => c.canSnapshot() && c.mirrorCropText() === 'Crop: Map only (auto), with a route');
+    c.takeSnapshot();
+    await until('taking, the copy paused', () => c.snapshotText() === 'Snapshot: Taking…' && render.copyHeld && !c.canSnapshot());
+    await until('ready', () => c.snapshotText() === 'Snapshot: Ready, goes into the logs — 1920x720 JPEG, 183 KB, 0.6 s, 18:42:05, route' &&
+        !render.copyHeld && c.canSnapshot());
+    assert.deepStrictEqual(c.snapshotRows(), ['Snapshot: Ready, goes into the logs', '— 1920x720 JPEG, 183 KB, 0.6 s, 18:42:05, route', '']);
+    assert.strictEqual(render.copyHolds, 1, 'the copy paused once');
+    assert.deepStrictEqual(mirrorCmds(render), [], 'nothing sent to the copy');
+    assert.deepStrictEqual([render.count('snapshot'), patch.count('snapshot')], [1, 0]);
+    c.close();
+});
+
+test('the copy\'s crop with a render that has the fine-tune: the map alone (the render\'s pick with a route or without), the map with ' +
+    'Google\'s cards, the whole screen, in turn; another crop Custom, a press back to the first; Russian', async (render, patch) => {
+    render.mirror = { mode: 'carplay', crop: 'map', fps: 10, state: 'waiting', why: 'other', tune: true };
+    render.mirrorMs = { free: 150, remake: 250 };
+    const c = control();
+    c.open();
+    await until('the map alone, no route', () => c.mirrorTuneSupported() === true &&
+        c.mirrorCropText() === 'Crop: Map only (auto), without a route' && c.renderStatus.mirror_rect === '396,88,1280,544');
+    render.guide(true);
+    await until('with a route at once', () => c.mirrorCropText() === 'Crop: Map only (auto), with a route' &&
+        c.renderStatus.mirror_rect === '822,284,968,412' && c.renderStatus.mirror_crop_now === 'route');
+    for (const [crop, text] of [['map_cards', "Crop: Map with Google's cards"], ['full', 'Crop: Whole screen'],
+        ['map', 'Crop: Map only (auto), with a route']]) {
+        c.nextMirrorCrop();
+        await until(crop, () => render.mirror.crop === crop && c.mirrorCropText() === text);
+        assert.strictEqual(c.renderStatus.mirror_crop_now, crop === 'map' ? 'route' : '', 'the pick said only for map');
+    }
+    render.guide(false);
+    await sleep(80);
+    assert.strictEqual(c.mirrorCropText(), 'Crop: Map only (auto), with a route', 'the route\'s view a while after the guidance stops');
+    await until('then the map around the car', () => c.mirrorCropText() === 'Crop: Map only (auto), without a route');
+    for (const other of ['dock_left', 'dock_right', 'map_route', 'map_free', '128,0,1632,720']) {
+        render.mirror.crop = other;
+        render.announce(render.state, render.reason);
+        await until(`${other}: custom`, () => c.mirrorCropText() === 'Crop: Custom');
+    }
+    c.nextMirrorCrop();
+    await until('back to the first', () => render.mirror.crop === 'map' && c.mirrorCropText() === 'Crop: Map only (auto), without a route');
+    assert.deepStrictEqual(mirrorCmds(render), ['map_cards', 'full', 'map', 'map'].map((crop) => ({ cmd: 'mirror', crop })),
+        'one command a press, the three crops in turn');
+    assert.deepStrictEqual(mirrorCmds(patch), [], 'never to patchd');
     try {
         i18n.setHmiLanguage('RUSSISCH');
-        c.setView('wide');
-        assert.deepStrictEqual(c.viewHintRows(), ['CarPlay перезапустится (около 30 с).', 'Потом откройте CarPlay и ничего не трогайте']);
-        await until('wide in effect', () => c.patchStatus.view_applied === 'wide' && c.statusText() === 'Состояние: карта подключена');
+        assert.strictEqual(c.mirrorCropText(), 'Обрезка: только карта (авто), без маршрута');
+        render.guide(true);
+        await until('с маршрутом', () => c.mirrorCropText() === 'Обрезка: только карта (авто), с маршрутом');
+        for (const [crop, text] of [['map_cards', 'Обрезка: карта и подсказки Google'], ['full', 'Обрезка: весь экран'], ['dock_left', 'Обрезка: своя']]) {
+            render.mirror.crop = crop;
+            render.announce(render.state, render.reason);
+            await until(crop, () => c.mirrorCropText() === text);
+        }
     } finally {
         i18n.setHmiLanguage('ENGLISCH__UK');
     }
     c.close();
+    assert.strictEqual(c.mirrorCropText(), 'Crop: —', 'closed');
+});
+
+test('the copy\'s fine-tune: offered while the copy is chosen or tested with a render that has it; Larger, Smaller, Higher and ' +
+    'Lower one command a press, greyed at the render\'s ends; Reset sends what is not there yet; the line; Russian', async (render, patch) => {
+    render.mirror = { mode: 'off', crop: 'map', fps: 10, state: 'off', tune: true };
+    const c = control();
+    const can = () => [c.canZoomMirror(1), c.canZoomMirror(-1), c.canShiftMirror('up'), c.canShiftMirror('down'), c.canResetMirrorTune()];
+    assert.deepStrictEqual([c.mirrorTuneSupported(), c.mirrorTuneOffered(), c.mirrorTuneText()], [null, null, 'Scale: —, shift: —'], 'closed');
+    c.open();
+    await until('the render has it, the copy not chosen', () => c.mirrorTuneSupported() === true && c.mirrorTuneOffered() === false);
+    assert.deepStrictEqual(can(), [false, false, false, false, false], 'not offered: greyed');
+    assert.strictEqual(c.mirrorTuneText(), 'Scale: 0, shift: None');
+    c.zoomMirror(1);
+    c.shiftMirror('up');
+    c.resetMirrorTune();
+    await sleep(50);
+    assert.deepStrictEqual(mirrorCmds(render), [], 'not offered: nothing sent');
+    c.setMirror('carplay');
+    await until('the copy chosen: offered', () => c.mirrorTuneOffered() === true &&
+        JSON.stringify(can()) === JSON.stringify([true, true, true, true, false]));
+    const step = async (act, text) => {
+        act();
+        await until(text, () => c.mirrorTuneText() === text);
+    };
+    await step(() => c.zoomMirror(1), 'Scale: +1, shift: None');
+    assert.strictEqual(c.canResetMirrorTune(), true, 'Reset once something is to reset');
+    assert.strictEqual(c.renderStatus.mirror_rect, '460,116,1152,490', 'the render\'s rect: 0.9 of it around its centre');
+    await step(() => c.shiftMirror('up'), 'Scale: +1, shift: up 1');
+    await step(() => c.shiftMirror('up'), 'Scale: +1, shift: up 2');
+    await step(() => c.shiftMirror('left'), 'Scale: +1, shift: up 2, left 1');
+    await step(() => c.shiftMirror('right'), 'Scale: +1, shift: up 2');
+    for (const text of ['up 1', 'None', 'down 1']) {
+        await step(() => c.shiftMirror('down'), `Scale: +1, shift: ${text}`);
+    }
+    await step(() => c.zoomMirror(-1), 'Scale: 0, shift: down 1');
+    await step(() => c.zoomMirror(-1), 'Scale: -1, shift: down 1');
+    c.zoomMirror(0);
+    c.zoomMirror(2);
+    c.shiftMirror('north');
+    /* the render's ends: the scale -5..5, the shift 10 steps each way */
+    Object.assign(render.mirror, { zoom: 5, dx: 0, dy: -10 });
+    render.announce(render.state, render.reason);
+    await until('at the top ends', () => JSON.stringify(can()) === JSON.stringify([false, true, false, true, true]) &&
+        c.mirrorTuneText() === 'Scale: +5, shift: up 10');
+    Object.assign(render.mirror, { zoom: -5, dy: 10 });
+    render.announce(render.state, render.reason);
+    await until('at the bottom ends', () => JSON.stringify(can()) === JSON.stringify([true, false, true, false, true]) &&
+        c.mirrorTuneText() === 'Scale: -5, shift: down 10');
+    const n = mirrorCmds(render).length;
+    c.zoomMirror(-1);
+    c.shiftMirror('down');
+    await sleep(50);
+    assert.strictEqual(mirrorCmds(render).length, n, 'past an end: nothing sent');
+    /* Reset: the scale and the shift, each only when it is not there yet */
+    c.resetMirrorTune();
+    await until('reset', () => c.mirrorTuneText() === 'Scale: 0, shift: None' && !c.canResetMirrorTune());
+    assert.deepStrictEqual(mirrorCmds(render).slice(n), [{ cmd: 'mirror', zoom: '0' }, { cmd: 'mirror', shift: 'reset' }]);
+    c.resetMirrorTune();
+    Object.assign(render.mirror, { dx: 3 });
+    render.announce(render.state, render.reason);
+    await until('right 3', () => c.mirrorTuneText() === 'Scale: 0, shift: right 3');
+    c.resetMirrorTune();
+    await until('the shift reset', () => c.mirrorTuneText() === 'Scale: 0, shift: None');
+    Object.assign(render.mirror, { zoom: 2 });
+    render.announce(render.state, render.reason);
+    await until('+2', () => c.mirrorTuneText() === 'Scale: +2, shift: None');
+    c.resetMirrorTune();
+    await until('the scale reset', () => c.mirrorTuneText() === 'Scale: 0, shift: None');
+    assert.deepStrictEqual(mirrorCmds(render).slice(n + 2), [{ cmd: 'mirror', shift: 'reset' }, { cmd: 'mirror', zoom: '0' }],
+        'Reset: only what is not there yet');
+    assert.deepStrictEqual(mirrorCmds(render).slice(0, n).filter((m) => !m.mode), ['+1', 'up', 'up', 'left', 'right', 'down', 'down', 'down',
+        '-1', '-1'].map((v) => (/^[+-]/.test(v) ? { cmd: 'mirror', zoom: v } : { cmd: 'mirror', shift: v })),
+    'one command a press, none for a step the render does not take');
+    /* the phone's map: not offered; a test: offered */
+    c.setMirror('off');
+    await until('the phone\'s map: not offered', () => c.mirrorTuneOffered() === false && !can().some((v) => v));
+    c.testMirror();
+    await until('a test: offered', () => c.mirrorTesting() && c.mirrorTuneOffered() === true && c.canZoomMirror(1));
+    c.testMirror();
+    await until('the test stopped', () => !c.mirrorTesting() && c.mirrorTuneOffered() === false);
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        for (const [zoom, dx, dy, text] of [[0, 0, 0, 'Масштаб: 0, сдвиг: нет'], [2, -3, -1, 'Масштаб: +2, сдвиг: выше на 1, левее на 3'],
+            [-1, 4, 2, 'Масштаб: -1, сдвиг: ниже на 2, правее на 4']]) {
+            Object.assign(render.mirror, { zoom, dx, dy });
+            render.announce(render.state, render.reason);
+            await until(text, () => c.mirrorTuneText() === text);
+        }
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    assert.deepStrictEqual(mirrorCmds(patch), [], 'never to patchd');
+    c.close();
+    assert.deepStrictEqual([c.mirrorTuneSupported(), c.mirrorTuneOffered(), c.mirrorTuneText()].concat(can()),
+        [null, null, 'Scale: —, shift: —', false, false, false, false, false], 'closed: not known, greyed');
+});
+
+test('a render with the copy before its fine-tune: no fine-tune, the crops of before in turn, nothing of the fine-tune sent', async (render) => {
+    render.mirror = { mode: 'carplay', crop: 'dock_left', fps: 10, state: 'waiting', why: 'other' };
+    const c = control();
+    c.open();
+    await until('the copy', () => c.mirrorSupported() === true && c.mirrorCropText() === 'Crop: CarPlay, panel on the left');
+    assert.deepStrictEqual([c.mirrorTuneSupported(), c.mirrorTuneOffered(), c.mirrorTuneText(), c.canZoomMirror(1), c.canShiftMirror('up'),
+        c.canResetMirrorTune()], [false, false, 'Scale: —, shift: —', false, false, false]);
+    c.zoomMirror(1);
+    c.shiftMirror('down');
+    c.resetMirrorTune();
+    c.nextMirrorCrop();
+    await until('the next crop of before', () => render.mirror.crop === 'dock_right' && c.mirrorCropText() === 'Crop: CarPlay, panel on the right');
+    render.mirror.crop = 'map';
+    render.announce(render.state, render.reason);
+    await until('a crop it does not have: a dash', () => c.mirrorCropText() === 'Crop: —');
+    c.nextMirrorCrop();
+    await until('the first of before', () => render.mirror.crop === 'dock_left');
+    assert.deepStrictEqual(mirrorCmds(render), [{ cmd: 'mirror', crop: 'dock_right' }, { cmd: 'mirror', crop: 'dock_left' }],
+        'crops only, those it takes');
+    c.close();
+});
+
+test('the HUD\'s turn arrow: a checkbox through the render alone, which saves it; its line for each state the render says; none ' +
+    'from a render without it; Russian', async (render, patch) => {
+    const c = control();
+    assert.deepStrictEqual([c.hudTurnCardSupported(), c.hudTurnCard(), c.canSetHudTurnCard(), c.hudTurnCardText()],
+        [null, null, false, 'HUD arrow: —'], 'closed: not known');
+    c.open();
+    await until('a render without it', () => c.hudTurnCardSupported() === false);
+    assert.deepStrictEqual([c.hudTurnCard(), c.canSetHudTurnCard(), c.hudTurnCardText()], [null, false, 'HUD arrow: —']);
+    c.toggleHudTurnCard();
+    await sleep(50);
+    assert.strictEqual(render.count('turn_card'), 0, 'nothing to a render without it');
+    render.hudTurn = 1;
+    render.announce(render.state, render.reason);
+    await until('on, no live map on the HUD', () => c.hudTurnCard() === true && c.canSetHudTurnCard() &&
+        c.hudTurnCardText() === 'HUD arrow: No map on the HUD');
+    assert.deepStrictEqual(['turn', 'turn_exit_deg', 'turn_dist', 'turn_src', 'turn_age_ms'].map((k) => c.renderStatus[k]), ['none', 0, '', '', -1],
+        'the status\'s turn fields, as the render says them without a manoeuvre');
+    render.hud = 1;
+    render.stream(true);
+    await until('the HUD map live, no manoeuvre', () => c.hudTurnCardText() === 'HUD arrow: No route');
+    render._onCommand({ cmd: 'maneuver', kind: 'left', distance: '200 m' });
+    await until('a manoeuvre: shown', () => c.hudTurnCardText() === 'HUD arrow: Shown');
+    c.toggleHudTurnCard();
+    await until('off', () => render.hudTurn === 0 && c.hudTurnCard() === false && c.hudTurnCardText() === 'HUD arrow: Turned off');
+    c.toggleHudTurnCard();
+    await until('on again', () => render.hudTurn === 1 && c.hudTurnCard() === true && c.hudTurnCardText() === 'HUD arrow: Shown');
+    assert.deepStrictEqual(render.received.filter((m) => m.cmd === 'turn_card'), [{ cmd: 'turn_card', hud: '0' }, { cmd: 'turn_card', hud: '1' }],
+        'one command a press, to the render');
+    assert.strictEqual(patch.count('turn_card'), 0, 'none to patchd');
+    /* a state the app does not know: a dash; off without the state: turned off */
+    render._broadcast(Object.assign(render._status(), { hud_card: 'later' }));
+    await until('unknown', () => c.hudTurnCardText() === 'HUD arrow: —');
+    render._broadcast(Object.assign(render._status(), { hud_turn_card: 0, hud_card: undefined }));
+    await until('off, nothing said', () => c.hudTurnCardText() === 'HUD arrow: Turned off');
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        for (const [card, text] of [['on', 'показана'], ['off', 'выключена'], ['no_route', 'нет маршрута'], ['no_map', 'нет карты на HUD']]) {
+            render._broadcast(Object.assign(render._status(), { hud_card: card }));
+            await until(card, () => c.hudTurnCardText() === `Стрелка на HUD: ${text}`);
+        }
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    render.hudTurn = null;
+    render.announce(render.state, render.reason);
+    await until('a render without it again', () => c.hudTurnCardSupported() === false && c.hudTurnCard() === null && !c.canSetHudTurnCard());
+    c.close();
+    assert.deepStrictEqual([c.hudTurnCardSupported(), c.hudTurnCard(), c.canSetHudTurnCard()], [null, null, false], 'closed');
 });
 
 test('logs: before the logs service runs, unavailable and nothing to save', async () => {
