@@ -3,14 +3,17 @@
 # Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen (mirror.cpp,
 # its grabber and settings: screen_grab.cpp, mirror_setting.cpp) and its tests (mirror_gate_test,
 # mirror_setting_test, screen_grab_test, mirror_test); the decoder and NAL reader tests read its fixture
-# (test/data/mirror_1280x480.h264), the fake MSDK reads a real SPS.
+# (test/data/mirror_1280x480.h264), the fake MSDK reads a real SPS. 2026-12-15, DrStranger: the snapshot of the
+# centre screen (snapshot.cpp, the grabber's child helpers in grabber_child.cpp) and its tests (jpeg_check_test,
+# snapshot_test; mirror_test with it); CarPlay's views through patchd (patchd_view_test.js).
 # waze-on-cluster. See README.md.
 #
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
 #                             against a fake MSDK, receive queue and catch-up, stream health,
 #                             keyframe wait, the turn-box setting, the centre-screen copy's gate
 #                             and settings (its grabber as a child, and the whole copy as the
-#                             render runs it: Linux only), the turn card and the
+#                             render runs it: Linux only), the centre-screen snapshot's JPEG
+#                             check (its grabber as a child: Linux only), the turn card and the
 #                             navigation's route box and arrival time it shows, the cluster's navigation
 #                             view that keeps the box empty, the map's saved settings,
 #                             the opt-in settings, aapd's input relay payloads, the map feed
@@ -71,7 +74,7 @@ WOC_SRC = src/main.cpp src/refused.cpp src/video_producer.cpp src/freeze_watch.c
           src/udp_source.cpp src/avb_source.cpp src/framing_probe.cpp src/rtp_h264.cpp src/sps_info.cpp \
           src/decoder_msdk.cpp src/nal_reader.cpp src/stream_health.cpp $(KIT)/map_geometry.cpp $(KIT)/yuv_atlas.cpp \
           $(KIT)/block_pack.cpp \
-          src/screen_grab.cpp src/mirror_setting.cpp src/mirror.cpp
+          src/screen_grab.cpp src/mirror_setting.cpp src/mirror.cpp src/grabber_child.cpp src/snapshot.cpp
 CR_SRC  = $(CR)/client/client.cpp $(CR)/client/protocol.cpp
 SRC     = $(WOC_SRC) $(CR_SRC) $(CR)/src/config.cpp $(CR)/src/log.cpp $(CR)/src/head_unit.cpp
 
@@ -87,11 +90,12 @@ CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/h
 		$(BUILD)/host/decoder_test \
 		$(BUILD)/host/map_state_test $(BUILD)/host/opt_in_test $(BUILD)/host/atlas_scale_test $(BUILD)/host/sps_info_test \
 		$(BUILD)/host/picture_pace_test $(BUILD)/host/aa_relays_test $(BUILD)/host/keys_test \
-		$(BUILD)/host/mirror_gate_test $(BUILD)/host/mirror_setting_test
+		$(BUILD)/host/mirror_gate_test $(BUILD)/host/mirror_setting_test $(BUILD)/host/jpeg_check_test
 # The control socket (accept4), the producer (pipe2) and the grabber's child (pipe2, /proc) are Linux's:
-# built and run on Linux only (make test-x86); so is the copy of the centre screen as main runs it.
+# built and run on Linux only (make test-x86); so are the copy of the centre screen as main runs it and the
+# snapshot's grabber.
 LINUX_TESTS = $(if $(filter Linux,$(shell uname -s)),$(BUILD)/host/refused_test $(BUILD)/host/video_producer_test \
-		$(BUILD)/host/screen_grab_test $(BUILD)/host/mirror_test)
+		$(BUILD)/host/screen_grab_test $(BUILD)/host/mirror_test $(BUILD)/host/snapshot_test)
 CPP_TESTS += $(LINUX_TESTS)
 
 all: test
@@ -113,7 +117,7 @@ test-bin: $(CPP_TESTS)
 # The patchers, patchd and boot recovery under the umask an installer may
 # set (077): every file they replace keeps the mode its service needs.
 NODE_TESTS = locate permissions file_mode mutation undo rollback_conf patch patchd_patch patchd_activate \
-	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band projection dlt_capture capture_host recovery recovery_watcher recovery_boot \
+	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_view patchd_reboot patchd_wifi wifi_band projection dlt_capture capture_host recovery recovery_watcher recovery_boot \
 	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding patch_report
 NODE_RUNS = $(addprefix node-,$(NODE_TESTS)) $(addprefix node-rollback.,$(ROLLBACK_PART_IDS))
 
@@ -166,7 +170,7 @@ run-%: $(BUILD)/host/%_test
 	$(BUILD)/host/$*_test
 
 run-linux: $(LINUX_TESTS)
-	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test, screen_grab_test, mirror_test: Linux only (make test-x86)')
+	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test, screen_grab_test, mirror_test, snapshot_test: Linux only (make test-x86)')
 
 run-kit:
 	$(MAKE) -C $(CR) test-kit BUILD=$(abspath $(BUILD))/kit
@@ -258,7 +262,8 @@ $(BUILD)/host/map_feed_test: $(call objs,$(MF_SRC),$(MF))
 # stand-in grabber, in real time.
 MI       = $(BUILD)/host/mirror
 MI_FLAGS = $(MF_FLAGS) -Iabi/include -Itest
-MI_SRC   = test/mirror_test.cpp src/mirror.cpp src/screen_grab.cpp src/mirror_setting.cpp src/alt_screen.cpp \
+MI_SRC   = test/mirror_test.cpp src/mirror.cpp src/screen_grab.cpp src/grabber_child.cpp src/snapshot.cpp \
+           src/mirror_setting.cpp src/alt_screen.cpp \
            src/control.cpp test/fake_msdk.cpp src/video_producer.cpp src/decoder_msdk.cpp src/nal_reader.cpp \
            src/rtp_h264.cpp src/framing_probe.cpp src/sps_info.cpp src/stream_health.cpp src/h264_source.cpp \
            src/udp_source.cpp src/avb_source.cpp $(filter-out test/map_feed_test.cpp,$(MF_SRC)) $(CR)/src/config.cpp
@@ -273,7 +278,8 @@ $(MI)/%.o: %.cpp
 
 -include $(wildcard $(MI)/*/*.d $(MI)/cr/*/*.d)
 
-$(BUILD)/host/mirror_test: $(call objs,$(MI_SRC),$(MI)) test/data/fake_grabber.sh test/data/mirror_1280x480.h264
+$(BUILD)/host/mirror_test: $(call objs,$(MI_SRC),$(MI)) test/data/fake_grabber.sh test/data/mirror_1280x480.h264 \
+		test/data/snapshot_64x32.jpg
 	$(CXX) $(CXXFLAGS) -o $@ $(call objs,$(MI_SRC),$(MI)) -lpthread
 
 $(BUILD)/host/sps_info_test: test/sps_info_test.cpp src/sps_info.cpp src/sps_info.h src/bit_reader.h
@@ -307,10 +313,24 @@ $(BUILD)/host/mirror_setting_test: test/mirror_setting_test.cpp src/mirror_setti
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/mirror_setting_test.cpp src/mirror_setting.cpp $(CR)/src/log.cpp -lpthread
 
-$(BUILD)/host/screen_grab_test: test/screen_grab_test.cpp src/screen_grab.cpp src/screen_grab.h src/mirror_gate.h \
-		test/data/fake_grabber.sh $(CR)/src/log.cpp
+$(BUILD)/host/screen_grab_test: test/screen_grab_test.cpp src/screen_grab.cpp src/screen_grab.h src/grabber_child.cpp \
+		src/grabber_child.h src/mirror_gate.h test/data/fake_grabber.sh $(CR)/src/log.cpp
 	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/screen_grab_test.cpp src/screen_grab.cpp $(CR)/src/log.cpp -lpthread
+	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/screen_grab_test.cpp src/screen_grab.cpp src/grabber_child.cpp \
+		$(CR)/src/log.cpp -lpthread
+
+# The snapshot of the centre screen: its JPEG check (the host's), and its grabber as a child process (the
+# stand-in test/data/fake_grabber.sh; Linux only).
+$(BUILD)/host/jpeg_check_test: test/jpeg_check_test.cpp src/jpeg_check.h test/data/snapshot_64x32.jpg \
+		test/data/snapshot_64x32_progressive.jpg
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/jpeg_check_test.cpp
+
+$(BUILD)/host/snapshot_test: test/snapshot_test.cpp src/snapshot.cpp src/snapshot.h src/grabber_child.cpp src/grabber_child.h \
+		src/jpeg_check.h src/control.cpp src/control.h test/data/fake_grabber.sh test/data/snapshot_64x32.jpg $(CR)/src/log.cpp
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/snapshot_test.cpp src/snapshot.cpp src/grabber_child.cpp src/control.cpp \
+		$(CR)/src/log.cpp -lpthread
 
 $(BUILD)/host/packet_queue_test: test/packet_queue_test.cpp src/packet_queue.h
 	mkdir -p $(@D)

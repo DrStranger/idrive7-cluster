@@ -4,7 +4,8 @@
 // screen_grab.{h,cpp}, GPL-3.0-or-later, Copyright (C) 2026 JustAnotherPU), which runs the same grabber from
 // the same render on the car: posix_spawn with an empty signal mask, a FIFO, SIGTERM then SIGKILL a second
 // later. Written anew for the copy of the centre screen: no thread of its own, H.264, the health and retry
-// rules below (2026-12-14, DrStranger).
+// rules below (2026-12-14, DrStranger). 2026-12-15, DrStranger: its start, stderr and stop helpers in
+// grabber_child.h, shared with the snapshot of the centre screen (snapshot.h), unchanged.
 /* ScreenGrab: the unit's own screen grabber (/usr/bin/winston-grabber,
  * Wayland screencopy, as the screencast tool uses), run by the render as
  * its child, writing the centre screen as H.264 (Annex B) to the copy's
@@ -87,6 +88,7 @@
 #include <string>
 #include <vector>
 
+#include "grabber_child.h"
 #include "mirror_gate.h"
 
 namespace woc {
@@ -186,9 +188,9 @@ public:
 
     /* Reads what stderr holds (non-blocking): libdrm lines dropped, the last
      * other one kept. tick() calls it. */
-    void drain_stderr();
+    void drain_stderr() { err_.drain(); }
     /* The last stderr line that was not libdrm's ("" for none yet). */
-    const std::string &last_line() const { return last_line_; }
+    const std::string &last_line() const { return err_.last_line(); }
     /* Why it last failed, in words ("" for none yet). */
     const std::string &last_failure() const { return failure_; }
 
@@ -215,17 +217,14 @@ private:
     void begin_stop(int64_t now_ms, int sig, After after);
     void failure(MirrorWhy why, const std::string &what, int64_t now_ms);
     void fail_now(MirrorWhy why, const std::string &what, int64_t now_ms);
-    void signal_group(int sig);
-    void close_stderr();
+    void signal_group(int sig) { signal_grabber_group(pid_, sig); }
 
     ScreenGrabConfig cfg_;
     GrabState phase_ = GrabState::Idle;
     MirrorWhy why_ = MirrorWhy::None;
     pid_t pid_ = -1;
-    int err_fd_ = -1;                   /* the read end of its stderr */
-    std::string partial_;               /* a stderr line not ended yet, at most kLineMax */
-    std::string last_line_, failure_;
-    uint64_t libdrm_lines_ = 0;
+    GrabberStderr err_;                 /* its stderr */
+    std::string failure_;
 
     bool planned_ = false;              /* a planned restart is under way: Running */
     bool stopping_ = false;             /* a stop signal sent, not reaped yet */

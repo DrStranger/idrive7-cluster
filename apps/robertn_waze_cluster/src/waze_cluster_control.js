@@ -8,6 +8,11 @@
 // 2026-12-14, DrStranger: the copy of the centre screen (the render's mirror): its choice
 // (mirrorMode, setMirror), the More page's mirror*() rows (mirrorDetailRows: the render's words
 // in rows) and summary()'s lines for it while the phone's map shows; sent to the render only.
+// 2026-12-15, DrStranger: CarPlay's view, the variant of the patch to test in the car (view(),
+// setView(): patchd's apply with "view", shown as asked until its status has it, the hint after a
+// change); a view's plan is not outdated; the snapshot of the centre screen (takeSnapshot(),
+// snapshotRows()). The views offered also while CarPlay's Patch can act (map one pick away after
+// a removal or boot recovery); a snapshot refused for the copy says to switch the copy off.
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
  * sockets. No OAP runtime: the app opens both while one of its pages is
@@ -25,6 +30,7 @@
  *                   {"cmd":"mirror","mode":"off"|"carplay"} | {"cmd":"mirror","test":"15"|"0"} |
  *                    {"cmd":"mirror","crop":"dock_left"|"dock_right"|"full"} | {"cmd":"mirror","fps":"5"|"10"|"15"}
  *                    the copy of the centre screen (the render saves them; a test is never saved)
+ *                   {"cmd":"snapshot"}  one picture of the centre screen, once CarPlay is on it, for the logs
  *     tool -> app   {"ev":"status","state":"idle"|"starting"|"showing"|"frozen"|"error"|"unsupported",
  *                    "target","page","reason","hide_bmw_guidance","guide_disabled","cluster","hud",
  *                    "hud_state","hud_width_pct","hud_x","hud_y","hud_keep_shown"; a newer one also
@@ -44,11 +50,15 @@
  *                    code or ''), "mirror_screen", "mirror_crop", "mirror_fps", "mirror_rate" (pictures a
  *                    second), "mirror_test_min" (minutes the test has left), "mirror_retry_s", "mirror_detail"
  *                    (the render's own words); none of them from a render without it)
+ *                   (the snapshot, only from a render that has it: "snapshot" "none"|"waiting"|"taking"|"ok"|
+ *                    "failed"|"busy" and "snapshot_detail", the render's short words about it)
  *                   {"ev":"log"}, {"ev":"slots"}   ignored here
  *
  *   Patch daemon socket (PATCH_PATH; root helper, group tm_oap_app)
  *     app    -> daemon  {"cmd":"status"}
- *                       {"cmd":"apply","panel":"high","mode":"avb"}
+ *                       {"cmd":"apply","panel":"high","mode":"avb"}  (CarPlay's Patch: the view patchd saved)
+ *                       {"cmd":"apply","panel":"high","mode":"avb","view":"map"|"wide"|"classic"}
+ *                        the same with a view to test; patchd saves it and plans again
  *                       {"cmd":"revert"}
  *                       {"cmd":"aa-apply"} | {"cmd":"aa-revert"}
  *                       {"cmd":"aa-density","value":n} | {"cmd":"aa-card","value":"shown"|"hidden"}
@@ -83,8 +93,12 @@
  *                       wifi: {"band":"5"|"2.4","iface","freq"} while CarPlay runs
  *                        over Wi-Fi and its band is known, else null (absent from
  *                        a daemon before it)
+ *                       view: "map"|"wide"|"classic", the view saved, and view_applied:
+ *                        the one the running patched carplay was planned with, or null
+ *                        (both absent from a daemon before the views)
  *                       {"ev":"reboot-reply","ok":true|false,"reason"}
- *                       {"ev":"refused","cmd","reason"}  a command not taken
+ *                       {"ev":"refused","cmd","reason"}  a command not taken (an apply's
+ *                        view: not one of the three, or changed moments ago)
  *                       {"ev":"capture","capture":{"state","error"}}
  *                       {"ev":"log"}  ignored here
  *
@@ -165,6 +179,24 @@ const MIRROR_ASKED_MS = 3000;
  * screen grabber's last failure at their end): one row of the HMI shows about 70 characters and does not scroll. */
 const MIRROR_DETAIL_ROWS = 3;
 const MIRROR_DETAIL_CHARS = 70;
+/* CarPlay's Patch: the high panel and the stock media-bus sink, the capture path the render joins. */
+const APPLY = Object.freeze({ cmd: 'apply', panel: 'high', mode: 'avb' });
+/* CarPlay's view (patchd's "view"), the variants of the patch to test in the car, in their order in the More
+ * page's drop-down: "map" the plan as it is, "wide" with a wider safe area, "classic" with the URLs left as
+ * releases before 0.9.11 left them; a pick shows until patchd's status has it, or VIEW_ASKED_MS after patchd's
+ * CarPlay operation (or the pick) without it. */
+const VIEWS = ['map', 'wide', 'classic'];
+/* The render's words for a snapshot refused while the copy of the centre screen's grabber runs (snapshot.cpp). */
+const COPY_GRABBER = /copy's grabber/;
+const VIEW_ASKED_MS = 5000;
+/* The safe area of the wide and classic views' plans at SIZE, and their URL edits as patchd says them (mapurl;
+ * null on a build without them). patchd reports the safe area of the chosen view's plan as its default (none);
+ * one that names it, with that view's URL edits, is that plan all the same, not outdated. */
+const VIEW_SAFE = { wide: '504x368+286+72', classic: '504x368+286+72' };
+const VIEW_MAPURL = { wide: 'map', classic: 'off' };
+/* The snapshot's line under For checks: the render's words (up to 160 characters) in SNAPSHOT_ROWS rows of
+ * about MIRROR_DETAIL_CHARS. */
+const SNAPSHOT_ROWS = 3;
 
 /* text in rows of at most width characters, broken between words (a word longer than a row inside it), n rows,
  * '' for those not needed; the last holds the rest. */
@@ -182,6 +214,18 @@ function wrapRows(text, width, n) {
         rows.push('');
     }
     return rows;
+}
+
+/* A text's width in a row's characters: a CJK character or a Hangul syllable counts twice (the HMI draws it twice
+ * as wide). */
+function rowWidth(text) {
+    let n = 0;
+    for (const ch of text) {
+        const c = ch.codePointAt(0);
+        n += (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) ||
+            (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) ? 2 : 1;
+    }
+    return n;
 }
 
 /* One newline-delimited-JSON stream socket, reconnecting while open.
@@ -501,6 +545,9 @@ class WazeClusterControl extends EventEmitter {
         this.writes = 0;            /* map settings written to patchd */
         this._askedMirror = null;   /* the copy's choice just sent to the render, until its status has it */
         this._askedMirrorTimer = null;
+        this._askedView = null;     /* CarPlay's view just sent to patchd, until its status has it */
+        this._askedViewTimer = null;
+        this._viewHint = false;     /* a view was sent: CarPlay restarts, the hint shows until the page closes */
 
         this.render = new LineSocket({
             path: o.renderPath || RENDER_PATH,
@@ -525,8 +572,8 @@ class WazeClusterControl extends EventEmitter {
         };
         this.render.on('connect', reset);
         this.render.on('close', reset);
-        this.patch.on('connect', () => { this._forget(); this.emit('change'); });
-        this.patch.on('close', () => { this._forget(); this._restartRequested = false; this.emit('change'); });
+        this.patch.on('connect', () => { this._forget(); this._clearAskedView(); this.emit('change'); });
+        this.patch.on('close', () => { this._forget(); this._clearAskedView(); this._restartRequested = false; this.emit('change'); });
     }
 
     /* target() -> {profile, own} for the driver profile's settings a map
@@ -642,6 +689,8 @@ class WazeClusterControl extends EventEmitter {
         this._storedShown(null, true);
         this._clearAskedHud();
         this._clearAskedMirror();
+        this._clearAskedView();
+        this._viewHint = false;
         this.render.close();
         this.patch.close();
         this.renderStatus = null;
@@ -667,11 +716,11 @@ class WazeClusterControl extends EventEmitter {
     }
 
     /* ---- CarPlay ---- */
+    /* No view: patchd plans the one it saved. */
     enableMap() {
         if (this.canEnable()) {
             this._lastPatchCmd = 'apply';
-            /* The stock media-bus sink: the capture path the render joins. */
-            this.patch.send({ cmd: 'apply', panel: 'high', mode: 'avb' });
+            this.patch.send(APPLY);
         }
     }
 
@@ -1180,10 +1229,100 @@ class WazeClusterControl extends EventEmitter {
 
     /* A patch other than the one CarPlay's Patch button writes: another capture sink,
      * panel or size, a safe area other than the daemon's default (which it reports as
-     * none), or the URLs the phone is asked for in a form an earlier release wrote. */
+     * none) or than the plan of the view patchd saved, or the URLs the phone is asked
+     * for in a form an earlier release wrote. The classic view's stock URLs read 'off'. */
     _outdated(ps) {
+        const viewSafe = VIEWS.indexOf(ps.view) >= 0 && ps.safe === VIEW_SAFE[ps.view] &&
+            (ps.mapurl === null || ps.mapurl === VIEW_MAPURL[ps.view]);
         return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') ||
-            (ps.res && ps.res !== SIZE) || ps.safe || ps.mapurl === 'outdated');
+            (ps.res && ps.res !== SIZE) || (ps.safe && !viewSafe) || ps.mapurl === 'outdated');
+    }
+
+    /* ---- CarPlay's view: the variant of the patch to test in the car ---- */
+    /* Whether patchd has the views: true while its status says one, false for
+     * one without (a patchd before them), null while it has not said. */
+    viewSupported() {
+        const ps = this.patchStatus;
+        return this.connectedPatch() && ps ? typeof ps.view === 'string' : null;
+    }
+
+    /* 'map', 'wide' or 'classic': as just asked until patchd's status has it,
+     * else the one patchd saved; null while not known. */
+    view() {
+        if (!this.viewSupported()) {
+            return null;
+        }
+        if (this._askedView) {
+            return this._askedView;
+        }
+        return VIEWS.indexOf(this.patchStatus.view) >= 0 ? this.patchStatus.view : null;
+    }
+
+    /* Whether the More page offers the views: patchd has them and CarPlay's
+     * patch is in effect (as the last status outside a change said) or
+     * CarPlay's Patch can act (not patched, removed, turned off by boot
+     * recovery, failed, outdated: a pick applies the patch with that view, so
+     * map, the way back, is always one pick away); null while patchd is not
+     * reachable or runs an operation (the row stays as it was, greyed). */
+    viewOffered() {
+        const has = this.viewSupported();
+        if (has === null) {
+            return null;
+        }
+        if (!has) {
+            return false;
+        }
+        return this.busy() ? null : this._inEffect.carplay || this.canEnable();
+    }
+
+    /* A view is chosen while offered, nothing runs and no pick waits for patchd. */
+    canChooseView() {
+        return this.viewOffered() === true && !this._askedView;
+    }
+
+    /* The view: CarPlay's Patch with it, which patchd saves, plans and restarts
+     * CarPlay for; the one saved again only while another runs, or while the
+     * patch is not in effect (Patch with it). */
+    setView(view) {
+        if (VIEWS.indexOf(view) < 0 || !this.canChooseView()) {
+            return;
+        }
+        const applied = this.patchStatus.view_applied;
+        if (view === this.view() && this._inEffect.carplay && (VIEWS.indexOf(applied) < 0 || applied === view)) {
+            return;
+        }
+        this._askedView = view;
+        this._viewHint = true;
+        clearTimeout(this._askedViewTimer);
+        /* patchd saves the view once the apply's operation runs, after the busy status that starts it: as asked
+         * while it runs CarPlay's operation (its next status has the view), else for VIEW_ASKED_MS */
+        const expire = () => {
+            const ps = this.patchStatus;
+            if (this.connectedPatch() && ps && ps.busy === 'carplay') {
+                this._askedViewTimer = setTimeout(expire, VIEW_ASKED_MS);
+                return;
+            }
+            this._askedViewTimer = null;
+            this._askedView = null;
+            this.emit('change');
+        };
+        this._askedViewTimer = setTimeout(expire, VIEW_ASKED_MS);
+        this._lastPatchCmd = 'apply';
+        this.patch.send(Object.assign({}, APPLY, { view }));
+        this.emit('change');
+    }
+
+    _clearAskedView() {
+        clearTimeout(this._askedViewTimer);
+        this._askedViewTimer = null;
+        this._askedView = null;
+    }
+
+    /* The two rows under the views after a pick: what happens and what to do
+     * then; '' while none was sent since the page opened, patchd refused it, or
+     * the change waits for the next head-unit start (the restart's rows say so). */
+    viewHintRows() {
+        return this._viewHint && !this.pending() ? [t('CarPlay restarts (about 30 s).'), t('Then open CarPlay and touch nothing')] : ['', ''];
     }
 
     /* ---- the turn card over the map ---- */
@@ -1457,6 +1596,71 @@ class WazeClusterControl extends EventEmitter {
      * rest), '' for those not needed: the whole of it in a photo. */
     mirrorDetailRows() {
         return wrapRows(this.mirrorDetailText(), MIRROR_DETAIL_CHARS, MIRROR_DETAIL_ROWS);
+    }
+
+    /* ---- the snapshot of the centre screen (the render's snapshot) ---- */
+    /* Whether the render takes it: true while its status has the snapshot
+     * field, false for one without, null while it has not said. */
+    snapshotSupported() {
+        const rs = this.renderStatus;
+        return this.render.link === 'up' && rs ? typeof rs.snapshot === 'string' : null;
+    }
+
+    /* Taken while the render has it and is not taking one (a press while it
+     * waits for CarPlay starts the wait again). */
+    canSnapshot() {
+        return !!this.snapshotSupported() && this.renderStatus.snapshot !== 'taking';
+    }
+
+    takeSnapshot() {
+        if (this.canSnapshot()) {
+            this.render.send({ cmd: 'snapshot' });
+        }
+    }
+
+    /* For checks' line: the snapshot's state in words, the render's own after them. */
+    snapshotText() {
+        return t('Snapshot: {0}', this._snapshotState());
+    }
+
+    _snapshotState() {
+        if (!this.snapshotSupported()) {
+            return '—';
+        }
+        const rs = this.renderStatus;
+        const d = typeof rs.snapshot_detail === 'string' ? rs.snapshot_detail.replace(/\s+/g, ' ').trim() : '';
+        switch (rs.snapshot) {
+        case 'waiting':
+            return t('Open CarPlay on the centre screen — snapshot in 2 s');
+        case 'taking':
+            return t('Taking…');
+        case 'ok':
+            return d ? t('Ready, goes into the logs — {0}', d) : t('Ready, goes into the logs');
+        case 'failed':
+            return t('Not taken: {0}', d || '—');
+        case 'busy':
+            /* the copy's grabber (the render's words say so, or, without words, the copy is chosen or tested): it
+             * runs as long as CarPlay is on the centre screen, so trying again does not help, switching it off does */
+            if (COPY_GRABBER.test(d) || (!d && (this.mirrorMode() === 'carplay' || this.mirrorTesting()))) {
+                return t('Turn off the copy of the CarPlay screen first');
+            }
+            return d ? t('Busy, try again later — {0}', d) : t('Busy, try again later');
+        case 'none':
+            return '—';
+        default:
+            return rs.snapshot || '—';
+        }
+    }
+
+    /* snapshotText() in SNAPSHOT_ROWS rows of at most MIRROR_DETAIL_CHARS characters (the last holds the rest), ''
+     * for those not needed; a line wider than a row breaks first at its dash, the render's words after it. */
+    snapshotRows() {
+        const text = this.snapshotText();
+        const dash = text.indexOf(' — ');
+        if (rowWidth(text) > MIRROR_DETAIL_CHARS && dash > 0 && rowWidth(text.slice(0, dash)) <= MIRROR_DETAIL_CHARS) {
+            return [text.slice(0, dash)].concat(wrapRows(text.slice(dash + 1), MIRROR_DETAIL_CHARS, SNAPSHOT_ROWS - 1));
+        }
+        return wrapRows(text, MIRROR_DETAIL_CHARS, SNAPSHOT_ROWS);
     }
 
     /* ---- BMW's turn box ---- */
@@ -1870,6 +2074,10 @@ class WazeClusterControl extends EventEmitter {
             const prev = this.patchStatus;
             const status = this._fromOlder(msg, prev);
             this.patchStatus = !status.aa && prev && prev.aa ? Object.assign({}, status, { aa: prev.aa }) : status;
+            /* the view picked: shown as asked until patchd has it, or says it has no views */
+            if (this._askedView && (this.patchStatus.view === this._askedView || typeof this.patchStatus.view !== 'string')) {
+                this._clearAskedView();
+            }
             this._noteInEffect();
             this._noteCardAsked(msg);
             this._wake();
@@ -1904,6 +2112,12 @@ class WazeClusterControl extends EventEmitter {
                 this._cardAsked = null;
                 this.emit('change');
             }
+            /* an apply not taken (a view changed moments ago, say): the view patchd saved, no restart to wait for */
+            if (msg.cmd === 'apply' && (this._askedView || this._viewHint)) {
+                this._clearAskedView();
+                this._viewHint = false;
+                this.emit('change');
+            }
         }
     }
 }
@@ -1912,5 +2126,6 @@ module.exports = {
     WazeClusterControl, LineSocket,
     RENDER_PATH, PATCH_PATH, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
     SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, BOOT_WAIT_S, renderCommands,
-    MIRROR_MODES, MIRROR_CROPS, MIRROR_FPS, MIRROR_TEST_MIN, MIRROR_DETAIL_ROWS, MIRROR_DETAIL_CHARS
+    MIRROR_MODES, MIRROR_CROPS, MIRROR_FPS, MIRROR_TEST_MIN, MIRROR_DETAIL_ROWS, MIRROR_DETAIL_CHARS,
+    APPLY, VIEWS, VIEW_ASKED_MS, VIEW_SAFE, SNAPSHOT_ROWS
 };

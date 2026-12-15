@@ -413,9 +413,10 @@ shows the next manoeuvre and the arrival time (README, "Turn card"). y
 starts below the native model badge, which covers the top of the area to
 y ≈ 64. The physical size does not change where the arrow goes.
 
-**On a build without Edit 6** the phone is asked for its full cluster page
-(ShowUI sends `maps:/car/instrumentcluster`), and the default safe area is
-**504x368 at (286, 72)** (x 286–790, y 72–440), the part of the map the
+**On a build without Edit 6**, or with Edit 6 left stock (`--showui
+stock`, the classic view: "Views" below), the phone is asked for its full
+cluster page (ShowUI sends `maps:/car/instrumentcluster`), and the default
+safe area is **504x368 at (286, 72)** (x 286–790, y 72–440), the part of the map the
 gauges and native readouts leave visible:
 
 - x: BMW's own IC_MID safe area (504x456 at (708, 153) on the panel) lies
@@ -426,16 +427,18 @@ gauges and native readouts leave visible:
 
 With the full cluster page, a smaller safe area, such as 476x306 at (306,
 72), makes Apple Maps show a black cluster map or its turn card alone. The
-plan chooses the default once it has located Edit 6 in the build.
+plan chooses the default once it has located Edit 6 in the build and
+writes it.
 
 `--safe WxH+X+Y` writes another (at least 8x16, inside the frame) on any
 build, `--safe full` the whole frame; `--res` scales the default, at least
 2 px wide. `patchd` reports `res`, and `safe` as `null` while it is the
-default for that size on that build, the area itself otherwise (patchd.js,
-the protocol): the app offers CarPlay's Patch button when `res` is not
-1088x480 or `safe` is not `null`, and apps up to 0.6.21, which compare
-`safe` with 504x368+286+72, find nothing to update either. A high-panel
-binary with stock geometry reads as partially patched.
+default for that size on that build, or the safe area of the chosen view's
+plan ("Views"), the area itself otherwise (patchd.js, the protocol): the
+app offers CarPlay's Patch button when `res` is not 1088x480 or `safe` is
+not `null`, and apps up to 0.6.21, which compare `safe` with
+504x368+286+72, find nothing to update either. A high-panel binary with
+stock geometry reads as partially patched.
 
 ## Edit 5 — map URL
 
@@ -500,6 +503,10 @@ does not fall into it. Edit 1 turns variant 7 into IC_HIGH or IC_MID, so the
 gate says yes and the block, the string's only reader, never runs.
 
 A dynamic relocation over either site refuses the edit.
+
+`plan --mapurl stock` leaves both sites as the build ships them (the
+classic view, "Views"): the plan lists them with the same stock and
+patched bytes, and the overlay reads `mapurl: ORIGINAL`.
 
 **A build where it is not found.** Edits 5, 6 and 7 are the edits a build
 may lack. When a check fails, `status` and `probe` show `mapurl: NOT APPLIED
@@ -601,7 +608,10 @@ carplay.conf's options to the ShowUI URL itself, and `status` shows
 
 A dynamic relocation over either site refuses the edit. Like Edit 5, a
 build where it is not found gets the other edits without it, and `status`
-and `probe` show `showui: NOT APPLIED (ShowUI URL: <reason>)`.
+and `probe` show `showui: NOT APPLIED (ShowUI URL: <reason>)`. `plan
+--showui stock` leaves both sites as the build ships them (the classic
+view, "Views"), and the plan's default safe area is then the full page's,
+as on a build without the edit.
 
 One site patched and the other not, or a site holding the patched bytes up
 to some byte and the stock bytes after it, or the reverse (a write cut
@@ -736,6 +746,82 @@ getter returning an immediate (`mov eax,60` before its `ret`), and reads each di
 rest of the patch does not apply to it, the locator does not take that
 form.
 
+## Views
+
+CarPlay's views are the variants of the patch the app offers for a test in
+the car. With the patch, Google Maps puts the centre screen into a 2D route
+overview while the cluster gets the 3D follow view; on an Audi it kept both
+screens in step, and what our cluster description does differently is
+first the safe area, then the URL the phone is asked for. Each view is one
+plan, made by `carplay_patch.js plan` from the arguments `patchd` gives it
+(`safe_area.js` `viewArgs`); every other edit is the same in all three:
+
+| view | ShowUI URL (Edit 6) | initial URL (Edit 5) | safe area at 1088x480 | `plan` arguments |
+|---|---|---|---|---|
+| `map` | `maps:/car/instrumentcluster/map` | `maps:/car/instrumentcluster/map` | 8x368 at (534, 72) | none (the plan as before the views) |
+| `wide` | `maps:/car/instrumentcluster/map` | `maps:/car/instrumentcluster/map` | 504x368 at (286, 72) | `--safe 504x368+286+72` |
+| `classic` | `maps:/car/instrumentcluster` (stock) | `""` (stock) | 504x368 at (286, 72) | `--showui stock --mapurl stock` |
+
+`map` is the default and the way back. `classic` holds the bytes cars ran
+before 0.9.11, with the full page's safe area, the plan's default for a
+ShowUI URL left stock. The safe areas are `safe_area.js`'s `MAP_ALONE` and
+`FULL_PAGE`. On a build without Edit 6, `map` and `wide` are one plan (the
+full page's safe area); on one without either URL edit, all three are. On
+the mid panel, which keeps the stock geometry, `wide` plans as `map`.
+
+**patchd.** `{"cmd":"apply",…,"view":"map"|"wide"|"classic"}` saves the
+view in `/var/opt/waze-on-cluster/carplay-view` (logged `CarPlay view:
+<view> chosen`) and plans it; an apply without `view` plans the saved one,
+`map` when none was ever chosen (or, without the file, the one the plan
+record's arguments plan). Every apply logs its view (`CarPlay apply: panel
+…, mode …, view …`). A view that is none of the three is refused with a
+reason, and so is one other than the saved one within 10 s of the last
+change; either changes nothing. A view change plans and restarts carplay as
+any apply does, also over a patch of another view: the plan is made from
+the pristine file, on trial under boot recovery's guard, and starts that
+fail are reverted as ever. The plan record keeps the arguments (`args`),
+so boot recovery's re-plan and an install (`activate`, which puts the saved
+view's arguments in place of the record's: `safe_area.js` `withView`)
+plan the same view. The view is saved once the apply's operation runs
+(after the lock), so the busy status that starts it still carries the view
+before; the app shows the view asked for while that operation runs.
+
+`map` stays the way back when a view fails. Once boot recovery has turned
+off the plan of `wide` or `classic` (the record `enabled: false`, `by:
+"recovery"`) and that view is still the saved one (or none is), patchd
+saves `map` (logged `CarPlay view: map chosen (boot recovery turned the
+<view> plan off after <n> failed head-unit starts)`), not while its own
+CarPlay operation runs: Patch, an install and the app's next apply then
+plan `map`, not the view that failed again. A view change whose apply
+fails keeps the view asked for only while the record holds its plan made
+and enabled (the next start arms it, on trial as any plan); otherwise
+(refused, a conflict, no plan made) the view before is saved again
+(`CarPlay view: back to <view> (the apply of <view> failed: …)`). Remove
+patch keeps the view saved; the app offers the views whenever its Patch
+can act, so `map` is one pick away.
+
+Every status carries `view` (the saved one) and `view_applied` (the view of
+the plan the running carplay runs, read from the record's arguments; `null`
+when it runs none, or one that waits for the next start). The status is
+read against the saved view: where the URL edits' states and the safe area
+are some view's plan (`safe_area.js` `viewsOf`), `safe` is `null` while
+that view is the saved one, so a correct `wide` or `classic` plan is up to
+date (`classic`'s stock URLs read `mapurl: "off"`, not `"outdated"`), and a
+plan of another view than the saved one carries its safe area, for which
+the app offers its Patch button. A patch no view plans (an earlier
+release's, `--safe full`) reads as it did before the views.
+
+**DLT.** The session's commands and the screens CarPlay describes
+(`modesChanged`, `requestUI`, `suggestUI`, `changeModes`, `updateViewArea`,
+`altScreen`, `uiContext`, `displayPanels`, `showsInstruments`, `ShowUI`,
+`StopUI`) are marker lines in `patchd`'s rings. Before `patchd` restarts
+carplay itself (Activation), it asks the capture service for the follow of
+carplay's app and waits for it at most 2 s (and the service's 3 s answer
+time), then asks again under a new key 2 s after carplay is up, so the new
+carplay's Cinemo contexts are at INFO when the phone connects; with no
+session that follow is kept for 90 s, then ends as a session's does. A
+change that waits for the next head-unit start asks for none.
+
 ## Activation
 
 The running CarPlay keeps its old binary until it next starts. A `systemctl
@@ -770,7 +856,8 @@ records the running CarPlay's `InvocationID` in
 end of that run as a crash), SIGKILLs its main PID, waits for systemd to
 reap it, runs `systemctl start carplay.service` and waits for `is-active`. No main PID, a
 failed start or a unit that stays inactive is an error, never a fallback to
-stop or restart.
+stop or restart. Just before the kill it asks for CarPlay's DLT follow
+("Views", DLT), so the new carplay's first lines are kept.
 
 Otherwise a change is deferred:
 
@@ -815,7 +902,8 @@ no patch state.
 **Busy and refusals.** Every status carries `busy` (`carplay`, `aa`,
 `restart` or null) while an operation runs. A command `patchd` does not
 take (another operation runs, the 10 s spacing between density and card
-changes, a value off the steps) gets `{"ev":"refused","cmd","reason"}`, to
+changes or between CarPlay view changes, a value off the steps, a view
+that is none) gets `{"ev":"refused","cmd","reason"}`, to
 its asker only, and changes no state; while the spacing holds, `aa.changeAt`
 says when a change is taken again. `aa.error` holds why the last Android
 Auto change failed, until one succeeds.
@@ -2362,3 +2450,9 @@ carplay builds, separated by `:`), `AAPD_BIN` (aapd 22.39.3),
 a process run the native one, built for the host (`WOC_WATCHER`);
 `recovery_watcher_test.js` runs each of its cases on both watchers and
 requires the same files, starts and log from each.
+
+Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: CarPlay's
+views ("Views"), `plan --showui` and `--mapurl`, the session's commands
+among `patchd`'s DLT markers and its follow ahead of its own carplay
+restart; `map` saved again after boot recovery turned a view's plan off or
+a view change failed.

@@ -173,6 +173,23 @@
     "{0} fps": "{0} פריימים/ש׳",
     "Test without CarPlay ({0} min)": "בדיקה ללא CarPlay ({0} דק׳)",
     "Stop the test ({0} min left)": "עצירת הבדיקה (נותרו {0} דק׳)",
-    "Copy: {0}": "עותק: {0}"
+    "Copy: {0}": "עותק: {0}",
+    "Test variant": "גרסה לבדיקה",
+    "1 — As now": "1 — כמו עכשיו",
+    "2 — Wide map area": "2 — אזור מפה רחב",
+    "3 — As in older versions": "3 — כמו בגרסאות ישנות",
+    "CarPlay restarts (about 30 s).": "CarPlay יופעל מחדש (כ-30 ש׳).",
+    "Then open CarPlay and touch nothing": "אחר כך פתח את CarPlay ואל תיגע בכלום",
+    "Snapshot of the centre screen": "צילום של המסך המרכזי",
+    "Everything on the screen goes into the snapshot": "הצילום כולל את כל מה שעל המסך",
+    "Snapshot: {0}": "צילום: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "פתח את CarPlay במסך המרכזי — צילום בעוד 2 ש׳",
+    "Taking…": "מצלם…",
+    "Ready, goes into the logs": "מוכן, ייכנס ליומנים",
+    "Ready, goes into the logs — {0}": "מוכן, ייכנס ליומנים — {0}",
+    "Not taken: {0}": "לא צולם: {0}",
+    "Busy, try again later": "תפוס, נסה שוב מאוחר יותר",
+    "Busy, try again later — {0}": "תפוס, נסה שוב מאוחר יותר — {0}",
+    "Turn off the copy of the CarPlay screen first": "כבה קודם את העותק של מסך CarPlay"
   }
 }

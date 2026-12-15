@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen's
 // lines no wider than a row (71 characters, or the main page's widest line before the copy).
+// 2026-12-15, DrStranger: the rows of CarPlay's Test variant hint and of the snapshot of the centre
+// screen no wider than a row either.
 'use strict';
 /**
  * Offline check of the app's languages (src/i18n.js, locales/*.json and
@@ -17,7 +19,9 @@
  * the copy of the centre screen (the main page's and the More page's, as
  * the app writes them) fits one row in every language: at most 71
  * characters (CJK twice as wide), or the main page's widest line before
- * the copy in that language.
+ * the copy in that language; so does every row of the hint under CarPlay's
+ * Test variant and of the snapshot of the centre screen (its button, note
+ * and line, with the render's short words), as the app writes them.
  *
  *   node tools/test_i18n.js
  */
@@ -204,6 +208,38 @@ const tooWide = [];
 i18n.setHmiLanguage('ENGLISCH__UK');
 copy.close();
 eq(tooWide, [], 'every line of the copy fits a row');
+
+/* ---- the Test variant's hint and the snapshot's rows fit a row ---- */
+// as the app writes them, for every state the render says (src/snapshot.h) with its short words, and the hint after a pick
+const SNAPSHOT_SAYS = { none: [''], waiting: ['waiting for CarPlay on the centre screen (37 s left)'], taking: [''], busy: ['', 'the centre-screen copy\'s grabber is running',
+        'an earlier snapshot\'s grabber (pid 12345) has not gone'],
+    ok: ['', '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05'], failed: ['', 'timeout', 'no grabber', 'no access to wayland-0', 'not a JPEG',
+        'no CarPlay on the centre screen in 120 s'] };
+const tests = new WazeClusterControl({ renderPath: '/nonexistent/r', patchPath: '/nonexistent/p', pendingPath: '/nonexistent/x', uptime: () => 600 });
+tests.render.link = 'up';
+tests.patch.link = 'up';
+tests._onPatch({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', view: 'map', view_applied: 'map' });
+tests.patch.send = () => {};
+tests.setView('wide');
+const testRows = () => {
+    const rows = new Set(tests.viewHintRows().concat([i18n.t('Snapshot of the centre screen'), i18n.t('Everything on the screen goes into the snapshot')]));
+    Object.keys(SNAPSHOT_SAYS).forEach((state) => SNAPSHOT_SAYS[state].forEach((detail) => {
+        tests._onRender({ ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 0, snapshot: state,
+            snapshot_detail: detail });
+        tests.snapshotRows().forEach((r) => rows.add(r));
+    }));
+    return Array.from(rows).filter((r) => r !== '');
+};
+const tooWideRows = [];
+[{ code: 'en', hmiLanguages: ['ENGLISCH__UK'] }].concat(all).forEach((l) => {
+    i18n.setHmiLanguage(l.hmiLanguages[0]);
+    const rows = testRows();
+    ok(rows.length >= 12, `${l.code}: the hint's and the snapshot's rows (${rows.length})`);
+    rows.filter((r) => width(r) > ROW_WIDTH).forEach((r) => tooWideRows.push(`${l.code}: ${width(r)} "${r}"`));
+});
+i18n.setHmiLanguage('ENGLISCH__UK');
+tests.close();
+eq(tooWideRows, [], 'every row of the hint and of the snapshot fits a row');
 
 console.log(`i18n: ${all.length} locales, ${used.size} words, ${checks} checks pass`);
 assert(!untranslated.length, `every locale needs a translation of every word:\n  ${untranslated.join('\n  ')}`);

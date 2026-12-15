@@ -173,6 +173,23 @@
     "{0} fps": "{0} fps",
     "Test without CarPlay ({0} min)": "CarPlay なしでテスト（{0}分）",
     "Stop the test ({0} min left)": "テストを停止（残り{0}分）",
-    "Copy: {0}": "コピー：{0}"
+    "Copy: {0}": "コピー：{0}",
+    "Test variant": "テスト用の方式",
+    "1 — As now": "1 — 現在のまま",
+    "2 — Wide map area": "2 — 地図領域を広く",
+    "3 — As in older versions": "3 — 旧バージョンと同じ",
+    "CarPlay restarts (about 30 s).": "CarPlay が再起動します（約30秒）。",
+    "Then open CarPlay and touch nothing": "その後 CarPlay を開き、何も触らないでください",
+    "Snapshot of the centre screen": "センター画面のスナップショット",
+    "Everything on the screen goes into the snapshot": "画面に映っているものはすべて写ります",
+    "Snapshot: {0}": "スナップショット：{0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "センター画面で CarPlay を開いてください — 2秒後に撮影",
+    "Taking…": "撮影中…",
+    "Ready, goes into the logs": "完了、ログに含まれます",
+    "Ready, goes into the logs — {0}": "完了、ログに含まれます — {0}",
+    "Not taken: {0}": "失敗：{0}",
+    "Busy, try again later": "使用中です。後でもう一度お試しください",
+    "Busy, try again later — {0}": "使用中です。後でもう一度お試しください — {0}",
+    "Turn off the copy of the CarPlay screen first": "先に CarPlay 画面のコピーをオフにしてください"
   }
 }

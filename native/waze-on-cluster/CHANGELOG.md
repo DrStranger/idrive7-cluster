@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+CarPlay's patch in three views, for a test in the car: with the patch,
+Google Maps puts the centre screen into its 2D route overview while the
+cluster gets the map (without it the centre screen is normal and the
+cluster has none), and what our cluster description does differently from
+an Audi where both screens stayed in step is most likely the safe area,
+then the URL the phone is asked for. `map` is the patch as before and the
+default; `wide` the same with the full page's safe area (504x368 at
+286,72) in place of the narrow strip; `classic` the two URL edits left
+stock (the phone asked for its full cluster page, as cars ran before
+0.9.11) with that safe area. patchd's apply takes `"view"`, saves it
+(Patch, an install and boot recovery's re-plan keep it), plans it and
+restarts CarPlay as any apply does, on trial under boot recovery, and
+refuses a view that is none of the three or a change within 10 s of the
+last; its status says `view` and `view_applied`, and a correct plan of
+the chosen view reads as up to date (PATCH.md "Views"). Once boot
+recovery turns a `wide` or `classic` plan off after failed head-unit
+starts, `map` is saved again, so Patch and the install do not plan the
+failing view again; a view change that fails before its plan is armed
+keeps the view before. Maps on cluster released with it offers them, also
+while the patch is off.
+
+A snapshot of the centre screen, to fit a later copy of it to the HUD: on
+the app's `{"cmd":"snapshot"}` the render takes one JPEG with the head
+unit's screen grabber once CarPlay's main-screen connection has been up
+for 2 s (2 minutes at most; 10 s on a render without the copy of the
+centre screen), never while the copy's grabber runs, into
+`/run/waze-on-cluster/screen.jpg` (0640, the render's own, cut to its
+EOI, at most 2 MB), which Save logs takes, through patchd, as
+`run-waze-on-cluster-screen.jpg`. The status line's
+`snapshot` and `snapshot_detail` and probe.txt's `snapshot:` line say how
+it went.
+
+patchd's DLT marker lines include the CarPlay session's commands and the
+screens CarPlay describes to the phone (`modesChanged`, `requestUI`,
+`suggestUI`, `changeModes`, `updateViewArea`, `altScreen`, `uiContext`,
+`displayPanels`, `showsInstruments`, with `ShowUI` and `StopUI`), and the
+DLT follow of CarPlay is opened before patchd restarts CarPlay itself, so
+the lines of its start and of the phone's connection are kept.
+
 ## 0.16.8
 
 A copy of the centre screen on the cluster (experimental, off until Maps on

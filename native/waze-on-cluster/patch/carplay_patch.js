@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: plan's --showui map|stock and --mapurl
+// map|stock (stock: the URL edit's sites left as the build ships them), the default safe area following
+// --showui.
 /* carplay_patch.js — seven reversible edits to the CarPlay binary that,
  * together, put the CarPlay instrument-cluster ("alternate screen") H.264 where
  * this tool can read it, at the size and frame rate this tool displays
@@ -36,8 +39,9 @@
  *            car arrow, is a narrow strip down the middle of the map's
  *            visible part (8x368 at 534,72), so every navigation app puts
  *            its arrow in the middle; on a build without the ShowUI URL edit,
- *            where the phone draws its full cluster page, the part of the
- *            map the gauges leave visible (504x368 at 286,72). `--res WxH`
+ *            or with it left stock (--showui stock), where the phone draws
+ *            its full cluster page, the part of the map the gauges leave
+ *            visible (504x368 at 286,72). `--res WxH`
  *            picks another pixel size at the same physical size, `--safe`
  *            another safe area; `--res stock`, and `--panel mid`, keep the
  *            build's stock geometry.
@@ -50,8 +54,10 @@
  *            path the variant edit disables reads, rewritten to a shorter log
  *            text followed by the URL, and the `lea rsi` that builds the
  *            initial URL, repointed from "" to it. Applied in every mode on a
- *            build where it is found; a build where it is not gets the other
- *            edits without it. Both sites holding the URL with `?showETA=yes`
+ *            build where it is found, unless the plan is asked for
+ *            `--mapurl stock` (both sites left as the build ships them); a
+ *            build where it is not gets the other edits without it. Both
+ *            sites holding the URL with `?showETA=yes`
  *            that releases 0.10.2-0.10.3 wrote read as `eta`, which the patch
  *            replaces and a revert restores.
  *   showui   the URL the ShowUI command sends the phone when CarPlay starts
@@ -63,9 +69,11 @@
  *            `mCinemoCarPlay->ShowUI(` followed by the URL, and
  *            requestStream's 11 bytes reading the cluster display's URL for
  *            ShowUI, rewritten to load the URL. Applied in every mode on a
- *            build where it is found; a build where it is not, or one that
- *            adds carplay.conf's SHOW_UI_OPTIONS to the URL itself, gets the
- *            other edits without it. Both sites holding the URL with
+ *            build where it is found, unless the plan is asked for
+ *            `--showui stock` (both sites left as the build ships them, and
+ *            the default safe area the full page's); a build where it is
+ *            not, or one that adds carplay.conf's SHOW_UI_OPTIONS to the URL
+ *            itself, gets the other edits without it. Both sites holding the URL with
  *            `?showETA=yes` that releases 0.10.4 to 0.14.31 patched with
  *            read as `eta`, which the patch replaces and a revert restores.
  *   fps      the most frames a second CarPlay lets the phone send the
@@ -99,7 +107,7 @@
  *
  *   carplay_patch.js status  [--target <file>] [--kombi <dir>]   (its report: line, patch_report.js)
  *   carplay_patch.js probe   [<file>]
- *   carplay_patch.js plan    --panel high|mid [--sink <url> | --capture <fifo>] [--res WxH|stock] [--safe WxH+X+Y|full] --out <file> [--target <file>] [--kombi <dir>] [--unproven]
+ *   carplay_patch.js plan    --panel high|mid [--sink <url> | --capture <fifo>] [--res WxH|stock] [--safe WxH+X+Y|full] [--showui map|stock] [--mapurl map|stock] --out <file> [--target <file>] [--kombi <dir>] [--unproven]
  *   carplay_patch.js overlay --plan <file> [--target <file>]
  *   carplay_patch.js revert  [--target <file>] [--yes] [--drop-backup]
  *   carplay_patch.js verify  [--target <file>]
@@ -625,12 +633,16 @@ function restorePlan(target, cur, c) {
 
 /* The edited image of `buf` (classified as `c`; `orig`, the pristine
  * original of its build, whose stock geometry `--res stock` and the mid
- * panel write back): { out, changed (what each changed region is for),
- * writes ({ mapurl, showui, fps, res }: what the edit leaves written), wrong (why
- * the edited image does not read as exactly the requested state, at the
- * same sites, changed only in the edit regions; null when it does) }. The
- * in-memory plan (plan) comes from here. */
-function edited(buf, c, orig, panel, sinkUrl, wantRes) {
+ * panel write back, and whose URL edit sites `urls` 'stock' writes back):
+ * { out, changed (what each changed region is for), writes ({ mapurl,
+ * showui, fps, res }: what the edit leaves written), wrong (why the edited
+ * image does not read as exactly the requested state, at the same sites,
+ * changed only in the edit regions; null when it does) }. urls: { mapurl,
+ * showui }, each 'map' (the default: the edit written where the build has
+ * it) or 'stock' (its sites as the build ships them). The in-memory plan
+ * (plan) comes from here. */
+function edited(buf, c, orig, panel, sinkUrl, wantRes, urls) {
+    urls = urls || {};
     var slotLen = locator.SINK_STOCK.length;
     var loc = c.loc, out = Buffer.from(buf), changed = [];
     function put(what, off, bytes) {
@@ -665,10 +677,18 @@ function edited(buf, c, orig, panel, sinkUrl, wantRes) {
         put(resText, o, wantRes ? resBuf.slice(i * 8, i * 8 + 8) : orig.slice(o, o + 8));
     });
 
-    /* The URL and max FPS edits, in every mode, where the build has them. */
-    var writes = { mapurl: c.mapurl.state !== 'absent', showui: c.showui.state !== 'absent', fps: c.fps.state !== 'absent', res: wantRes };
-    if (writes.mapurl) c.mapurl.sites.forEach(function (s) { put('map URL -> ' + MAP_URL, s[0], Buffer.from(s[1], 'hex')); });
-    if (writes.showui) c.showui.sites.forEach(function (s) { put('ShowUI URL -> ' + SHOWUI_URL, s[0], Buffer.from(s[1], 'hex')); });
+    /* The URL and max FPS edits, in every mode, where the build has them;
+     * a URL edit asked for stock has its sites as the original holds them. */
+    var hasUrl = { mapurl: c.mapurl.state !== 'absent', showui: c.showui.state !== 'absent' };
+    var writes = { mapurl: hasUrl.mapurl && urls.mapurl !== 'stock', showui: hasUrl.showui && urls.showui !== 'stock', fps: c.fps.state !== 'absent', res: wantRes };
+    [['mapurl', 'map URL -> ' + MAP_URL], ['showui', 'ShowUI URL -> ' + SHOWUI_URL]].forEach(function (u) {
+        if (!hasUrl[u[0]]) return;
+        c[u[0]].sites.forEach(function (s) {
+            var len = s[1].length / 2;
+            if (writes[u[0]]) put(u[1], s[0], Buffer.from(s[1], 'hex'));
+            else put(u[1].replace(/ -> .*$/, ' -> stock'), s[0], orig.slice(s[0], s[0] + len));
+        });
+    });
     if (writes.fps) c.fps.sites.forEach(function (s) { put('max FPS -> ' + locator.CLUSTER_FPS, s[0], Buffer.from(s[1], 'hex')); });
 
 
@@ -679,8 +699,8 @@ function edited(buf, c, orig, panel, sinkUrl, wantRes) {
         : cc.sink.state !== (sinkUrl !== undefined ? 'redirected' : 'original') ? 'sink'
         : cc.selfstart.state !== 'patched' ? 'self-start'
         : cc.res.state !== (wantRes ? 'patched' : 'original') ? 'resolution'
-        : cc.mapurl.state !== (writes.mapurl ? 'patched' : 'absent') ? 'map URL'
-        : cc.showui.state !== (writes.showui ? 'patched' : 'absent') ? 'ShowUI URL'
+        : cc.mapurl.state !== (writes.mapurl ? 'patched' : hasUrl.mapurl ? 'original' : 'absent') ? 'map URL'
+        : cc.showui.state !== (writes.showui ? 'patched' : hasUrl.showui ? 'original' : 'absent') ? 'ShowUI URL'
         : cc.fps.state !== (writes.fps ? 'patched' : 'absent') ? 'max FPS'
         : !onlyRegionsDiffer(buf, out, regions(c)) ? 'bytes outside the edit regions' : null;
     return { out: out, changed: changed, writes: writes, wrong: wrong };
@@ -889,11 +909,15 @@ function overlay(buf, text) {
  * 'unreadable'), variant (the coding's KI_KOMBI_VARIANT, coding.js NUMBER;
  * null when unreadable), writes,
  * planSha256. */
-function cmdPlan(target, panel, capture, sink, res, safe, kombiDir, outFile) {
+function cmdPlan(target, panel, capture, sink, res, safe, kombiDir, outFile, urls) {
     var hu = headUnit.refused();
     if (hu) die('refusing: ' + hu);
     if (!outFile) die('plan needs --out <file>');
     if (panel !== 'high' && panel !== 'mid') die('--panel must be high or mid');
+    urls = urls || {};
+    ['showui', 'mapurl'].forEach(function (k) {
+        if (urls[k] !== undefined && urls[k] !== 'map' && urls[k] !== 'stock') die('--' + k + ' needs map or stock');
+    });
     var cd = coding.readSettled(kombiDir), codingBad = codingRefusal(cd);
     if (codingBad) die('refusing: ' + codingBad);
     var sinkUrl = sinkUrlFor(capture, sink);
@@ -902,9 +926,10 @@ function cmdPlan(target, panel, capture, sink, res, safe, kombiDir, outFile) {
     if (bad.length) die('refusing: ' + bad.join('; '));
     var why = notPristine(c);
     if (why) die('in memory needs the pristine build on disk: ' + why);
-    /* the default safe area for what the plan asks the phone for */
-    var wantRes = resFor(panel, res, safe, c.showui.state !== 'absent');
-    var e = edited(buf, c, buf, panel, sinkUrl, wantRes);
+    /* the default safe area for what the plan asks the phone for: the map
+     * alone where it writes the ShowUI URL edit */
+    var wantRes = resFor(panel, res, safe, c.showui.state !== 'absent' && urls.showui !== 'stock');
+    var e = edited(buf, c, buf, panel, sinkUrl, wantRes, urls);
     if (e.wrong) die('refusing: the edited image does not verify (' + e.wrong + ')');
     var p = planText(buf, e.out, c);
     if (p.err) die('refusing: ' + p.err);
@@ -976,6 +1001,8 @@ function parseArgs(argv) {
             a.res = (i + 1 < argv.length && argv[i + 1].indexOf('--') !== 0) ? argv[++i] : null;
         } else if (t === '--safe') {
             a.safe = (i + 1 < argv.length && argv[i + 1].indexOf('--') !== 0) ? argv[++i] : null;
+        } else if (t === '--showui' || t === '--mapurl') {
+            a[t.slice(2)] = (i + 1 < argv.length && argv[i + 1].indexOf('--') !== 0) ? argv[++i] : null;
         } else a._.push(t);
     }
     return a;
@@ -989,9 +1016,9 @@ function main() {
     else if (cmd === 'probe') cmdProbe(a.target || a._[1] || '/usr/bin/carplay');
     else if (cmd === 'revert') cmdRevert(target, a.yes, a.force, a.dropBackup);
     else if (cmd === 'verify') cmdVerify(target);
-    else if (cmd === 'plan') cmdPlan(target, a.panel, a.capture, a.sink, a.res, a.safe, a.kombi, a.out);
+    else if (cmd === 'plan') cmdPlan(target, a.panel, a.capture, a.sink, a.res, a.safe, a.kombi, a.out, { showui: a.showui, mapurl: a.mapurl });
     else if (cmd === 'overlay') { cmdOverlay(target, a.plan); line('end', 'complete'); }
-    else { process.stderr.write('usage: carplay_patch.js status|probe|revert|verify|plan|overlay [--target <file>] [--kombi <dir>] [--panel high|mid] [--capture <fifo> | --sink <url>] [--res WxH|stock] [--safe WxH+X+Y|full] [--unproven] [--yes] [--force] [--drop-backup]\n'); process.exit(2); }
+    else { process.stderr.write('usage: carplay_patch.js status|probe|revert|verify|plan|overlay [--target <file>] [--kombi <dir>] [--panel high|mid] [--capture <fifo> | --sink <url>] [--res WxH|stock] [--safe WxH+X+Y|full] [--showui map|stock] [--mapurl map|stock] [--unproven] [--yes] [--force] [--drop-backup]\n'); process.exit(2); }
 }
 
 /* Whether target holds a change besides our edits, against its original

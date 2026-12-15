@@ -120,6 +120,29 @@ off its Wi-Fi and Bluetooth), then over SSH run
 start runs stock) or `... woc-patch.sh aa-revert` (Android Auto), and restart
 the head unit.
 
+**CarPlay's views (a test in the car).** With the patch, Google Maps puts
+the centre screen into its 2D route overview while the cluster gets the
+3D map; without it the centre screen is normal and the cluster has no map.
+What our cluster description does differently from an Audi where Google
+Maps kept both screens in step is most likely the safe area, then the URL
+the phone is asked for. Maps on cluster's **Test variant** (More) applies
+the patch as one of three views, each one plan (PATCH.md "Views"):
+
+| View | App | The phone is asked for | Safe area at 1088x480 |
+|---|---|---|---|
+| `map` | 1 — As now | the map alone (Edits 5 and 6: `maps:/car/instrumentcluster/map`) | 8x368 at (534, 72) |
+| `wide` | 2 — Wide map area | the map alone, as `map` | 504x368 at (286, 72) |
+| `classic` | 3 — As in older versions | its full cluster page (both URL edits stock, as cars ran before 0.9.11) | 504x368 at (286, 72) |
+
+`map` is the default and the way back. patchd's apply with `"view"` saves
+it (`/var/opt/waze-on-cluster/carplay-view`), plans it and restarts
+CarPlay as any apply does (on trial, under boot recovery); Patch without a
+view, an install and boot recovery's re-plan keep the view saved. A view
+that is none of the three, or a change within 10 s of the last, is
+refused. The status says `view` (the one saved) and `view_applied` (the
+one the running CarPlay was planned with), and a correct plan of the
+chosen view reads as up to date.
+
 **Android Auto.** **Zoom out** and **Zoom in** change the density the phone
 is told (150-400 dpi, 180 by default; lower shows more map with smaller
 text), and **Hide phone's turn card** crops Google Maps' turn card off the
@@ -155,7 +178,8 @@ card** sets where, kept in `turn_card_state_file`. Where the carplay
 build allows it, CarPlay's patch asks the phone for the map alone, so the phone draws no turn card or arrival
 time of its own there, and centres its car arrow in a narrow safe area
 down the middle of the map, where every navigation app then puts it
-(PATCH.md, Edit 4 "Safe area" and Edit 6). The arrows follow BMW's own: a
+(PATCH.md, Edit 4 "Safe area" and Edit 6; the default view, `map`: the
+test views `wide` and `classic` advertise a wider one, "Using it"). The arrows follow BMW's own: a
 heavy white way to go, the roads not taken (a fork's other branch, the
 motorway left, a roundabout's ring) grey. The text is antialiased Roboto drawn ahead of time
 (`src/card_font.h`, `tools/card_font.py`; Apache License 2.0,
@@ -562,6 +586,33 @@ sources are left out.
   while there is something to say (pictures decoded, a grabber up, the copy
   on the cluster, a start or a failure; with the grabber's share of a core
   over the minute).
+- **Snapshot of the centre screen.** On the app's `{"cmd":"snapshot"}`
+  (Maps on cluster's **Snapshot of the centre screen**, under More) the
+  render takes one JPEG of the centre screen with the head unit's screen
+  grabber (`winston-grabber --screen=center --num-frames=1
+  --pipeline=jpeg_msdk(num_frames=1),file …`), once CarPlay's main-screen
+  connection (6030, as the copy of the centre screen reads it) has been up
+  for 2 s, waiting 120 s at most; a render without the copy, which reads
+  that connection, waits 10 s instead. A second command while it waits
+  starts the wait again. The grabber runs as the copy's does (its own
+  process group, `oom_score_adj` 1000, never waited for in the main loop)
+  and is killed after 5 s; it never runs at the same time as the copy's,
+  and a snapshot asked while the copy's grabber runs is `busy`. A whole
+  JPEG (SOI, a frame header with its size, EOI; zero padding after the EOI
+  cut) of at most 2 MB (a bigger one fails, `too big for Save logs`) goes
+  to `/run/waze-on-cluster/screen.jpg`, 0640: the render's own, no other
+  user reads it. Save logs, which runs as its own user in no group of the
+  render's, has patchd (root) read it on its logs socket with the same
+  checks, and puts it in the archive as it is, as
+  `run-waze-on-cluster-screen.jpg` (a file that is not a JPEG of at most
+  2 MB is left out with why in `run-waze-on-cluster-screen.txt`). It holds everything on the
+  screen; it is in RAM and gone at the next head-unit start, and the next
+  snapshot replaces it. The status line's `snapshot` (`none`, `waiting`,
+  `taking`, `ok`, `failed` or `busy`) and `snapshot_detail` (at most 160
+  bytes: the picture's size, bytes, time taken and time of day, or why it
+  failed) and probe.txt's `snapshot:` line, with the counts and the last
+  good one, say how it went. It is there to fit a later copy of the centre
+  screen to the HUD.
 - The journal service keeps in RAM, in `/run/waze-on-cluster-journal/`
   (10 files of 384 KiB), the tools' journal, the lines of carplay, aapd,
   recmgr and the crash handler, systemd's lines about any unit that starts,
@@ -624,7 +675,15 @@ sources are left out.
   shares, are kept in RAM (the newest 600) and go to Save logs as `audio`
   in `patchd-logs.json`, with the daemon's time and the message's
   timestamp. Tracing on writes nothing to the eMMC: the head unit's
-  `dlt.conf` sets no offline trace or log storage.
+  `dlt.conf` sets no offline trace or log storage. patchd's CarPlay lines
+  in `patchd-logs.json` mark, besides the sink and stream lines, the
+  session's commands and the screens CarPlay describes to the phone
+  (`modesChanged`, `requestUI`, `suggestUI`, `changeModes`,
+  `updateViewArea`, `altScreen`, `uiContext`, `displayPanels`,
+  `showsInstruments`, `ShowUI`, `StopUI`). Before patchd restarts CarPlay
+  itself it asks for CarPlay's follow first (2 s at most), and again once
+  the new CarPlay is up, keeping it 90 s without a session, so the lines
+  of its start and of the phone's connection are kept (PATCH.md "Views").
 - **Save logs** keeps at most 5 archives in `/var/opt/waze-on-cluster/saved`.
   The Logs page serves them to a phone on the car's Wi-Fi hotspot, at the
   address it shows, while the page is open and for 15 minutes after a save.
@@ -724,4 +783,6 @@ Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the HUD
 map up to 100 % of the F Series HUD's width (Size, above), as `CHANGELOG.md`
 lists it. 2026-12-14, DrStranger: the copy of the centre screen ("Copy of
 the centre screen", above); its grabber's code follows JustAnotherPU's
-screen_grab (`SOURCE.md`).
+screen_grab (`SOURCE.md`). 2026-12-15, DrStranger: CarPlay's views ("Using
+it") and the snapshot of the centre screen and patchd's DLT markers
+("Logs").

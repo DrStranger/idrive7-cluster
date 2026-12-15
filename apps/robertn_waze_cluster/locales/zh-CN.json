@@ -175,6 +175,23 @@
     "{0} fps": "{0} 帧/秒",
     "Test without CarPlay ({0} min)": "不用 CarPlay 测试（{0} 分钟）",
     "Stop the test ({0} min left)": "停止测试（剩余 {0} 分钟）",
-    "Copy: {0}": "副本：{0}"
+    "Copy: {0}": "副本：{0}",
+    "Test variant": "测试方案",
+    "1 — As now": "1 — 当前方式",
+    "2 — Wide map area": "2 — 宽地图区域",
+    "3 — As in older versions": "3 — 旧版本方式",
+    "CarPlay restarts (about 30 s).": "CarPlay 将重启（约 30 秒）。",
+    "Then open CarPlay and touch nothing": "然后打开 CarPlay，什么都不要碰",
+    "Snapshot of the centre screen": "中央屏幕快照",
+    "Everything on the screen goes into the snapshot": "屏幕上的所有内容都会进入快照",
+    "Snapshot: {0}": "快照：{0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "请在中央屏幕打开 CarPlay — 2 秒后拍摄",
+    "Taking…": "正在拍摄…",
+    "Ready, goes into the logs": "已完成，将包含在日志中",
+    "Ready, goes into the logs — {0}": "已完成，将包含在日志中 — {0}",
+    "Not taken: {0}": "未成功：{0}",
+    "Busy, try again later": "忙碌中，请稍后再试",
+    "Busy, try again later — {0}": "忙碌中，请稍后再试 — {0}",
+    "Turn off the copy of the CarPlay screen first": "请先关闭 CarPlay 屏幕副本"
   }
 }

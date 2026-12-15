@@ -173,6 +173,23 @@
     "{0} fps": "{0} fps",
     "Test without CarPlay ({0} min)": "CarPlay 없이 테스트 ({0}분)",
     "Stop the test ({0} min left)": "테스트 중지 ({0}분 남음)",
-    "Copy: {0}": "복사본: {0}"
+    "Copy: {0}": "복사본: {0}",
+    "Test variant": "테스트할 방식",
+    "1 — As now": "1 — 현재대로",
+    "2 — Wide map area": "2 — 넓은 지도 영역",
+    "3 — As in older versions": "3 — 이전 버전처럼",
+    "CarPlay restarts (about 30 s).": "CarPlay가 다시 시작됩니다(약 30초).",
+    "Then open CarPlay and touch nothing": "그런 다음 CarPlay를 열고 아무것도 만지지 마세요",
+    "Snapshot of the centre screen": "중앙 화면 스냅샷",
+    "Everything on the screen goes into the snapshot": "화면에 있는 모든 것이 스냅샷에 담깁니다",
+    "Snapshot: {0}": "스냅샷: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "중앙 화면에서 CarPlay를 여세요 — 2초 후 촬영",
+    "Taking…": "촬영 중…",
+    "Ready, goes into the logs": "완료, 로그에 포함됩니다",
+    "Ready, goes into the logs — {0}": "완료, 로그에 포함됩니다 — {0}",
+    "Not taken: {0}": "실패: {0}",
+    "Busy, try again later": "사용 중, 나중에 다시 시도하세요",
+    "Busy, try again later — {0}": "사용 중, 나중에 다시 시도하세요 — {0}",
+    "Turn off the copy of the CarPlay screen first": "먼저 CarPlay 화면 복사본을 끄세요"
   }
 }

@@ -173,6 +173,23 @@
     "{0} fps": "{0} kare/sn",
     "Test without CarPlay ({0} min)": "CarPlay olmadan dene ({0} dk)",
     "Stop the test ({0} min left)": "Testi durdur ({0} dk kaldı)",
-    "Copy: {0}": "Kopya: {0}"
+    "Copy: {0}": "Kopya: {0}",
+    "Test variant": "Denenecek varyant",
+    "1 — As now": "1 — Şimdiki gibi",
+    "2 — Wide map area": "2 — Geniş harita alanı",
+    "3 — As in older versions": "3 — Eski sürümlerdeki gibi",
+    "CarPlay restarts (about 30 s).": "CarPlay yeniden başlar (yaklaşık 30 sn).",
+    "Then open CarPlay and touch nothing": "Sonra CarPlay'i açın ve hiçbir şeye dokunmayın",
+    "Snapshot of the centre screen": "Orta ekranın görüntüsü",
+    "Everything on the screen goes into the snapshot": "Ekrandaki her şey görüntüye girer",
+    "Snapshot: {0}": "Görüntü: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "CarPlay'i orta ekranda açın — görüntü 2 sn sonra",
+    "Taking…": "Alınıyor…",
+    "Ready, goes into the logs": "Hazır, günlüklere eklenecek",
+    "Ready, goes into the logs — {0}": "Hazır, günlüklere eklenecek — {0}",
+    "Not taken: {0}": "Alınamadı: {0}",
+    "Busy, try again later": "Meşgul, daha sonra deneyin",
+    "Busy, try again later — {0}": "Meşgul, daha sonra deneyin — {0}",
+    "Turn off the copy of the CarPlay screen first": "Önce CarPlay ekranının kopyasını kapatın"
   }
 }

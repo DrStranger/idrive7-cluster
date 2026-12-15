@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: CarPlay's views: each view's plan against
+// map's, --showui and --mapurl, builds without a URL edit, safe_area.js's view helpers.
 /* Proves carplay_locate.js and carplay_patch.js on synthetic builds
  * (synthetic_carplay.js): every site found where the build put it, also with
  * other offsets, addresses and code order, and in its patched state; a
@@ -17,7 +19,11 @@
  * edits patched, a build that adds carplay.conf's options itself left alone;
  * a plan's ShowUI URL the map alone, its default safe area 8x368 at 534,72
  * there and 504x368 at 286,72 on a build without the ShowUI URL edit, an
- * explicit --safe either way; carplay 22.28.3's stock bytes of both edits
+ * explicit --safe either way; CarPlay's views planned with patchd's
+ * arguments (map that plan, wide its safe area the full page's, classic
+ * that with both URL edits' sites stock, nothing else different; on builds
+ * without a URL edit too), --showui and --mapurl, and safe_area.js's view
+ * helpers (viewArgs, viewOf, withView, viewsOf); carplay 22.28.3's stock bytes of both edits
  * checked against the code they encode; the max FPS site found by
  * structure, stock and patched, each of its checks broken with the other
  * edits found. With CARPLAY_BIN, the reference
@@ -537,6 +543,112 @@ try {
     ok('defaultSafeKey: 8x368+534+72 for the map alone, 504x368+286+72 for the full cluster page, scaled for another size, none for no size',
         dsk('1088x480', true) === '8x368+534+72' && dsk('1088x480', false) === '504x368+286+72' && dsk('800x360', true) === '6x276+393+54' &&
         dsk('800x360', false) === '371x276+210+54' && dsk('16x16', true) === '2x13+8+2' && dsk(null, true) === null);
+
+    /* CarPlay's views (safe_area.js, PATCH.md "Views"), planned with the
+     * arguments patchd gives each: map the plan above, wide that plan with
+     * the full page's safe area, classic that with the URL edits' sites
+     * left as the build ships them; nothing else differs. The bytes of the
+     * safe area come from safe_area.js. */
+    var sa = require('../safe_area.js');
+    function planOf(args, name) {
+        var f = path.join(dir, name + '.plan'), pr = run(['plan', '--target', tgt, '--panel', 'high', '--out', f].concat(args));
+        var text = pr.code === 0 ? fs.readFileSync(f, 'utf8') : '', edits = {};
+        text.split('\n').forEach(function (l) { var w = l.split(' '); if (w[0] === 'edit') edits[w[1]] = { stock: w[3], patched: w[4] }; });
+        var sum = null;
+        try { sum = JSON.parse(pr.out.trim().split('\n').pop()); } catch (e) {}
+        return { code: pr.code, out: pr.out, text: text, edits: edits, sum: sum, ov: pr.code === 0 ? run(['overlay', '--target', tgt, '--plan', f]).out : pr.out };
+    }
+    /* The plan lines (by edit name) where a and b differ. */
+    function differ(a, b) {
+        return Object.keys(a.edits).concat(Object.keys(b.edits)).filter(function (k, i, all) { return all.indexOf(k) === i; })
+            .filter(function (k) { return JSON.stringify(a.edits[k]) !== JSON.stringify(b.edits[k]); }).sort();
+    }
+    /* The geometry's two safe-area immediates for a safe area of the frame
+     * (carplay_patch.js writeRes: view x,y 0 then the width; the height then
+     * x,y). */
+    function safeBytes(g) {
+        var s1 = Buffer.alloc(8), s2 = Buffer.alloc(8);
+        s1.writeUInt32LE(g.safew, 4); s2.writeUInt32LE(g.safeh, 0); s2.writeUInt16LE(g.safex, 4); s2.writeUInt16LE(g.safey, 6);
+        return [s1.toString('hex'), s2.toString('hex')];
+    }
+    var V = {};
+    sa.VIEWS.forEach(function (v) { V[v] = planOf(sa.viewArgs('high', v), 'view-' + v); });
+    var full = safeBytes(sa.defaultSafe(1088, 480, false)), alone = safeBytes(sa.defaultSafe(1088, 480, true));
+    ok('views: each planned, the file untouched', sa.VIEWS.every(function (v) { return V[v].code === 0; }) && fs.readFileSync(tgt).equals(orig),
+        sa.VIEWS.map(function (v) { return V[v].out; }).join('\n'));
+    ok('view map: the plan made without a view, byte for byte, the map alone\'s safe area', V.map.text === planned && sa.viewArgs('high', 'map').length === 0 &&
+        V.map.edits['res-safe1'].patched === alone[0] && V.map.edits['res-safe2'].patched === alone[1], V.map.text);
+    ok('view wide: map\'s plan but the safe area, the full page\'s', JSON.stringify(differ(V.map, V.wide)) === '["res-safe1","res-safe2"]' &&
+        V.wide.edits['res-safe1'].patched === full[0] && V.wide.edits['res-safe2'].patched === full[1], JSON.stringify(differ(V.map, V.wide)) + '\n' + V.wide.text);
+    ok('view classic: wide\'s plan but both URL edits\' sites as the build ships them, listed unchanged',
+        JSON.stringify(differ(V.wide, V.classic)) === '["mapurl-1","mapurl-2","showui-1","showui-2"]' &&
+        ['mapurl-1', 'mapurl-2', 'showui-1', 'showui-2'].every(function (k) { return V.classic.edits[k].patched === V.classic.edits[k].stock && V.classic.edits[k].stock === V.map.edits[k].stock; }),
+        V.classic.text);
+    ok('views: the plans\' summaries say which URL edits they write', !!V.map.sum && V.map.sum.writes.mapurl === true && V.map.sum.writes.showui === true &&
+        V.wide.sum.writes.res === '1088x480/138x61/' + sa.defaultSafeKey('1088x480', false) && V.classic.sum.writes.mapurl === false && V.classic.sum.writes.showui === false &&
+        V.classic.sum.edits.indexOf('mapurl-1') < 0 && V.classic.sum.edits.indexOf('showui-2') < 0 && V.map.sum.edits.indexOf('showui-2') >= 0, JSON.stringify(V.classic.sum));
+    ok('views: their overlays read map PATCHED, PATCHED, 8x368; wide PATCHED, PATCHED, 504x368; classic ORIGINAL, ORIGINAL, 504x368',
+        [['map', 'PATCHED', '8x368 at 534,72'], ['wide', 'PATCHED', '504x368 at 286,72'], ['classic', 'ORIGINAL', '504x368 at 286,72']].every(function (t) {
+            var o = V[t[0]].ov;
+            return /^overlay:\s+ok$/m.test(o) && new RegExp('^mapurl:\\s+' + t[1] + ' \\(').test(o.split('\n').filter(function (l) { return /^mapurl:/.test(l); })[0] || '') &&
+                new RegExp('^showui:\\s+' + t[1] + ' \\(').test(o.split('\n').filter(function (l) { return /^showui:/.test(l); })[0] || '') &&
+                o.indexOf('safe ' + t[2] + ')') >= 0 && /^fps:\s+PATCHED/m.test(o) && /^selfstart:\s+SELF-START/m.test(o);
+        }), sa.VIEWS.map(function (v) { return V[v].ov; }).join('\n'));
+    /* edited() over an image that holds both URL edits (as the tests'
+     * fixtures of earlier releases' patches do): asked for stock, it writes
+     * the original's bytes back at their sites and verifies. */
+    var cpm = require('../carplay_patch.js'), held = Buffer.from(orig);
+    writeMapUrl(held, at); writeShowUi(held, at);
+    var ed = cpm.edited(held, cpm.classify(held), orig, 'high', undefined, cpm.resFor('high', undefined, undefined, false), { mapurl: 'stock', showui: 'stock' });
+    ok('edited: URL edits asked for stock over an image holding them: the original\'s bytes at their sites, verified', ed.wrong === null &&
+        ed.writes.mapurl === false && ed.writes.showui === false && [[at.spare, 55], [at.urlLea, 7], [at.showStr, 64], [at.showCall, 11]].every(function (x) {
+            return ed.out.slice(x[0], x[0] + x[1]).equals(orig.slice(x[0], x[0] + x[1])) && !held.slice(x[0], x[0] + x[1]).equals(orig.slice(x[0], x[0] + x[1]));
+        }), JSON.stringify([ed.wrong, ed.changed]));
+    var mixed = planOf(['--showui', 'stock'], 'mixed');
+    ok('--showui stock alone: the map URL written, the ShowUI URL stock, the full page\'s safe area', mixed.code === 0 &&
+        /^mapurl:\s+PATCHED \(/m.test(mixed.ov) && /^showui:\s+ORIGINAL \(/m.test(mixed.ov) && mixed.ov.indexOf('safe 504x368 at 286,72)') >= 0, mixed.ov);
+    var refused = [['--showui', 'none'], ['--mapurl'], ['--mapurl', '--showui', 'map']].map(function (a, i) { return planOf(a, 'bad-' + i); });
+    ok('--showui and --mapurl take map or stock, else the plan is refused', refused.every(function (x) { return x.code !== 0 && /--(showui|mapurl) needs map or stock/.test(x.out); }),
+        refused.map(function (x) { return x.out; }).join('\n'));
+    [['without the ShowUI URL edit', { setShowUi: true }, 'showui'], ['without the map URL edit', { noUrlGlobal: true }, 'mapurl']].forEach(function (t) {
+        var other = synthetic.build(t[1]).buf;
+        fs.writeFileSync(tgt, other);
+        var P = {};
+        sa.VIEWS.forEach(function (v) { P[v] = planOf(sa.viewArgs('high', v), 'other-' + v); });
+        fs.writeFileSync(tgt, orig);
+        ok('a build ' + t[0] + ': every view planned, the edit NOT APPLIED in each, classic the other URL edit stock' +
+            (t[2] === 'showui' ? ', map and wide the same plan' : ''), sa.VIEWS.every(function (v) {
+                return P[v].code === 0 && new RegExp('^' + t[2] + ':\\s+NOT APPLIED', 'm').test(P[v].ov) && P[v].ov.indexOf('safe ' + (t[2] === 'showui' || v !== 'map' ? '504x368 at 286,72' : '8x368 at 534,72') + ')') >= 0;
+            }) && new RegExp('^' + (t[2] === 'showui' ? 'mapurl' : 'showui') + ':\\s+ORIGINAL', 'm').test(P.classic.ov) &&
+            (t[2] !== 'showui' || P.map.text === P.wide.text), sa.VIEWS.map(function (v) { return P[v].out + P[v].ov; }).join('\n'));
+    });
+
+    /* safe_area.js's views, as patchd uses them */
+    ok('viewArgs: map none, wide --safe of the full page on the high panel, none on the mid, classic both URLs stock, none for another view',
+        JSON.stringify(sa.viewArgs('high', 'map')) === '[]' && JSON.stringify(sa.viewArgs('high', 'wide')) === JSON.stringify(['--safe', sa.defaultSafeKey('1088x480', false)]) &&
+        JSON.stringify(sa.viewArgs('mid', 'wide')) === '[]' && JSON.stringify(sa.viewArgs('mid', 'classic')) === '["--showui","stock","--mapurl","stock"]' &&
+        sa.viewArgs('high', 'page') === null && sa.viewArgs('high', undefined) === null && sa.DEFAULT_VIEW === 'map' && sa.VIEWS.join() === 'map,wide,classic');
+    var cap = ['--capture', '/run/waze-on-cluster/alt.h264'];
+    ok('viewOf: each view\'s arguments read back, the sink\'s and others aside; the mid panel\'s wide as map; others none',
+        sa.VIEWS.every(function (v) { return sa.viewOf(['--panel', 'high'].concat(cap, sa.viewArgs('high', v))) === v && sa.viewOf(['--panel', 'high', '--coding', 'x'].concat(sa.viewArgs('high', v))) === v; }) &&
+        sa.viewOf(['--panel', 'high']) === 'map' && sa.viewOf(['--panel', 'high', '--showui', 'map', '--mapurl', 'map']) === 'map' &&
+        sa.viewOf(['--panel', 'mid'].concat(sa.viewArgs('mid', 'wide'))) === 'map' && sa.viewOf(['--panel', 'mid'].concat(sa.viewArgs('mid', 'classic'))) === 'classic' &&
+        sa.viewOf(['--panel', 'high', '--safe', 'full']) === null && sa.viewOf(['--panel', 'high', '--res', '800x360']) === null &&
+        sa.viewOf(['--panel', 'high', '--showui', 'stock']) === null && sa.viewOf(['--panel', 'high', '--showui', 'stock', '--mapurl', 'stock', '--safe', sa.defaultSafeKey('1088x480', true)]) === null &&
+        sa.viewOf(null) === null && sa.viewOf(['--panel', 'high', '--safe']) === null);
+    ok('withView: the view flags replaced, every other argument kept in its order; none for another view',
+        JSON.stringify(sa.withView(['--panel', 'high', '--capture', 'f', '--safe', 'x', '--showui', 'stock', '--mapurl', 'stock'], 'wide')) ===
+            JSON.stringify(['--panel', 'high', '--capture', 'f', '--safe', sa.defaultSafeKey('1088x480', false)]) &&
+        JSON.stringify(sa.withView(['--panel', 'high', '--coding', 'c'], 'classic')) === JSON.stringify(['--panel', 'high', '--coding', 'c', '--showui', 'stock', '--mapurl', 'stock']) &&
+        JSON.stringify(sa.withView(['--panel', 'high', '--safe', 'y'], 'map')) === '["--panel","high"]' && sa.withView(['--panel', 'high'], 'nope') === null);
+    var W = sa.defaultSafeKey('1088x480', false), M = sa.defaultSafeKey('1088x480', true);
+    ok('viewsOf: the views whose plan the URL edits\' states and the safe area are',
+        sa.viewsOf('patched', 'patched', '1088x480', M, true).join() === 'map' && sa.viewsOf('patched', 'patched', '1088x480', W, true).join() === 'wide' &&
+        sa.viewsOf('original', 'original', '1088x480', W, true).join() === 'classic' && sa.viewsOf('original', null, '1088x480', W, false).join() === 'classic' &&
+        sa.viewsOf('patched', null, '1088x480', W, false).join() === 'map,wide' && sa.viewsOf(null, null, '1088x480', W, false).join() === 'map,wide,classic' &&
+        sa.viewsOf('original', 'original', '1088x480', M, true).join() === '' && sa.viewsOf('patched', 'eta', '1088x480', W, true).join() === '' &&
+        sa.viewsOf('patched', 'original', '1088x480', W, true).join() === '' && sa.viewsOf('patched', 'patched', '1088x480', '1088x480+0+0', true).join() === '' &&
+        sa.viewsOf('patched', 'patched', null, M, true).join() === '' && sa.viewsOf('patched', 'patched', '800x360', sa.defaultSafeKey('800x360', true), true).join() === 'map');
 
     /* The patch 0.10.2-0.10.3 wrote (the initial URL with ETA, no ShowUI
      * URL edit), and the one 0.9.11-0.10.1 wrote (this initial URL, no

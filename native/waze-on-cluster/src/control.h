@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: hud_max_pct and the size and place as
 // asked (hud_*_asked) in the status. 2026-12-14, DrStranger: the copy of the centre screen's command
-// (mirror) and status fields (source, mirror*).
+// (mirror) and status fields (source, mirror*). 2026-12-15, DrStranger: the snapshot of the centre screen's
+// command (snapshot) and status fields (snapshot, snapshot_detail).
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -24,6 +25,11 @@
  *                  {"cmd":"mirror","fps":"5"|"10"|"15"}  the grabber's frames a second
  *                  (any of mode, test, crop and fps in one command; each lets a failed grabber
  *                  start again, and mode or test ends a hold after a crash or a lack of resources)
+ *                  {"cmd":"snapshot"}  one JPEG of the centre screen into screen.jpg beside
+ *                  fifo_path, once CarPlay's main-screen connection has been up for 2 s (120 s
+ *                  at most; 10 s without the copy, which reads it), for Save logs (snapshot.h);
+ *                  refused (busy) while the copy's grabber is there; again while it waits:
+ *                  the wait starts again
  *   tool -> owner  {"ev":"status",...,"hide_bmw_guidance":0|1,"guide_disabled":0|1,
  *                   "cluster":0|1,"hud":0|1,"hud_state":"off"|"disabled"|"idle"|"starting"|"showing"|...,
  *                   "hud_width_pct":...,["hud_max_pct":...,]"hud_x":...,"hud_y":...,
@@ -35,7 +41,8 @@
  *                   "no_access"|"no_wayland"|"exited"|"no_frames"|"decoder"|"blank"|"crash"|
  *                   "too_many"|"resources","mirror_screen":"carplay"|"other"|"unknown",
  *                   "mirror_crop":...,"mirror_fps":5|10|15,"mirror_rate":...,
- *                   "mirror_test_min":...,"mirror_retry_s":...,"mirror_detail":...]}
+ *                   "mirror_test_min":...,"mirror_retry_s":...,"mirror_detail":...],
+ *                   "snapshot":"none"|"waiting"|"taking"|"ok"|"failed"|"busy","snapshot_detail":...}
  *                  (hud_width_pct: the size in effect, held to hud_max_pct, the widest the
  *                  renderer's HUD shows: 100 on the F Series HUD, 85 on the others; there
  *                  only once the HUD map's feed knows the HUD's size; hud_x/hud_y: where the
@@ -50,7 +57,9 @@
  *                  mirror_test_min, a test's minutes left (0: none); mirror_retry_s, seconds
  *                  to the grabber's next start (0: none); mirror_detail, at most 200
  *                  characters in English for a photo: the connection, carplay's ports, the
- *                  stream's size and crop, the grabber's pid, time up, CPU and last words)
+ *                  stream's size and crop, the grabber's pid, time up, CPU and last words;
+ *                  snapshot and snapshot_detail, in every line: the last snapshot's state and at
+ *                  most 160 bytes of English about it, "" before any, Snapshot::detail)
  *                  {"ev":"log","line":...}
  *
  * One connection is the owner; a second one is told "busy" and closed. */

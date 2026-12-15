@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 DrStranger
+# 2026-12-15, DrStranger: the snapshot's one JPEG (--num-frames=1, FAKE_SNAPSHOT_*), a last stderr line with no newline.
 # A stand-in for /usr/bin/winston-grabber in screen_grab_test (test/screen_grab_test.cpp, Linux only).
-# Its last argument is the FIFO it writes to, as the real one's.
+# Its last argument is the FIFO it writes to, as the real one's (the snapshot's: its file).
 #
 #   FAKE_GRABBER_RECORD  a file it writes first: each argument ("ARG <arg>"), its environment ("ENV <k=v>"),
 #                        its signal mask and ignored signals (SigBlk, SigIgn), then END
@@ -16,6 +17,16 @@
 #                  characters), then some bytes to the FIFO
 #     ignore_term  SIGTERM ignored, some bytes to the FIFO, then nothing
 #   FAKE_GRABBER_DATA    an H.264 file written as "some bytes" (a few bytes of an SPS and an IDR if unset)
+#   FAKE_SNAPSHOT_MODE   with --num-frames=1 among its arguments (the snapshot, snapshot_test), what it does
+#                        instead of FAKE_GRABBER_MODE (the copy's), after FAKE_SNAPSHOT_DELAY seconds (0 if unset)
+#                        and two libdrm lines on stderr:
+#     jpeg         FAKE_SNAPSHOT_DATA copied to its file, "fake: saved" on stderr, exit 0
+#     none         exit 0, no file written
+#     exit         "fake: cannot grab the screen" and "fake: giving up" on stderr, exit FAKE_SNAPSHOT_CODE (1 if
+#                  unset), with half a picture written
+#     long         a line of 300 characters on stderr, then as exit
+#     nonl         "fake: cannot open the screen" on stderr without a newline, exit 1
+#     silent       nothing until killed (a child of its own sleeping too, its pid in FAKE_SNAPSHOT_PIDFILE if set)
 
 fifo=
 for a in "$@"; do fifo=$a; done
@@ -42,6 +53,9 @@ slices() {
     printf '\000\000\000\001\101\232\000\020\000\000\000\001\101\232\000\040'
 }
 
+snapshot=
+for a in "$@"; do [ "$a" = --num-frames=1 ] && snapshot=1; done
+
 libdrm() {
     i=0
     while [ $i -lt "$1" ]; do
@@ -49,6 +63,38 @@ libdrm() {
         i=$((i + 1))
     done
 }
+
+if [ -n "$snapshot" ]; then
+    [ -n "${FAKE_SNAPSHOT_DELAY:-}" ] && sleep "$FAKE_SNAPSHOT_DELAY"
+    libdrm 2
+    case "${FAKE_SNAPSHOT_MODE:-jpeg}" in
+    jpeg)
+        cat "$FAKE_SNAPSHOT_DATA" > "$fifo"
+        echo "fake: saved" >&2
+        exit 0
+        ;;
+    none)
+        exit 0
+        ;;
+    exit|long)
+        [ "$FAKE_SNAPSHOT_MODE" = long ] && printf 'fake: %s\n' "$(printf '%0294d' 0)" >&2
+        echo "fake: cannot grab the screen" >&2
+        echo "fake: giving up" >&2
+        head -c 100 "$FAKE_SNAPSHOT_DATA" > "$fifo"
+        exit "${FAKE_SNAPSHOT_CODE:-1}"
+        ;;
+    nonl)
+        printf 'fake: cannot open the screen' >&2
+        exit 1
+        ;;
+    silent)
+        sleep 1000 &
+        [ -n "${FAKE_SNAPSHOT_PIDFILE:-}" ] && echo $! > "$FAKE_SNAPSHOT_PIDFILE"
+        wait
+        ;;
+    esac
+    exit 9
+fi
 
 case "$FAKE_GRABBER_MODE" in
 exit)

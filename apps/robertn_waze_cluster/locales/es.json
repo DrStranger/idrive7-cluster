@@ -173,6 +173,23 @@
     "{0} fps": "{0} fps",
     "Test without CarPlay ({0} min)": "Probar sin CarPlay ({0} min)",
     "Stop the test ({0} min left)": "Detener la prueba (quedan {0} min)",
-    "Copy: {0}": "Copia: {0}"
+    "Copy: {0}": "Copia: {0}",
+    "Test variant": "Variante de prueba",
+    "1 — As now": "1 — Como ahora",
+    "2 — Wide map area": "2 — Zona de mapa amplia",
+    "3 — As in older versions": "3 — Como en versiones anteriores",
+    "CarPlay restarts (about 30 s).": "CarPlay se reinicia (unos 30 s).",
+    "Then open CarPlay and touch nothing": "Luego abre CarPlay y no toques nada",
+    "Snapshot of the centre screen": "Captura de la pantalla central",
+    "Everything on the screen goes into the snapshot": "La captura incluye todo lo que hay en la pantalla",
+    "Snapshot: {0}": "Captura: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Abre CarPlay en la pantalla central — captura en 2 s",
+    "Taking…": "Capturando…",
+    "Ready, goes into the logs": "Lista, irá a los registros",
+    "Ready, goes into the logs — {0}": "Lista, irá a los registros — {0}",
+    "Not taken: {0}": "Falló: {0}",
+    "Busy, try again later": "Ocupado, inténtalo más tarde",
+    "Busy, try again later — {0}": "Ocupado, inténtalo más tarde — {0}",
+    "Turn off the copy of the CarPlay screen first": "Primero desactiva la copia de la pantalla de CarPlay"
   }
 }

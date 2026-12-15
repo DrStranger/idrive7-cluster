@@ -3,6 +3,7 @@
 <!-- Copyright (C) 2026 Robert Nisipeanu -->
 <!-- Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler main page, the More page (container 3), Logs a child of More -->
 <!-- 2026-12-14, DrStranger: the copy of the centre screen: On the cluster (72) on the main page, Screen copy (96, 73, 74, 75, 77) and Copy (76, 78, 79) on More, all hidden until a render has the copy -->
+<!-- 2026-12-15, DrStranger: on More, CarPlay's Test variant (42) and its hint (43, 44), hidden until a patchd with the views has CarPlay patched or its Patch can act; For checks' Snapshot of the centre screen (45), its note (46) and its line (47, 48, 49), hidden until a render takes the snapshot -->
 <application>
     <container id="1" type="state" widget="LT_State_Wide">
         <layoutGroup id="100" name="Titlebar">
@@ -109,6 +110,18 @@
             </component>
             <component id="20" type="label" widget="LT_Label_1Row">
                 <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="42" type="dropDownMenu" widget="LT_DropDownMenu_1Row_2Col3070">
+                <property id="2" value="0"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="43" type="label" widget="LT_Label_1Row">
+                <property id="2" value="0"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="44" type="label" widget="LT_Label_1Row">
+                <property id="2" value="0"/>
                 <property id="3" value="0"/>
             </component>
             <component id="32" type="button" widget="LT_Button_1Row">
@@ -224,6 +237,26 @@
                 <property id="3" value="0"/>
             </component>
             <component id="79" type="label" widget="LT_Label_1Row">
+                <property id="2" value="0"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="45" type="button" widget="LT_Button_1Row">
+                <property id="2" value="0"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="46" type="label" widget="LT_Label_1Row">
+                <property id="2" value="0"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="47" type="label" widget="LT_Label_1Row">
+                <property id="2" value="0"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="48" type="label" widget="LT_Label_1Row">
+                <property id="2" value="0"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="49" type="label" widget="LT_Label_1Row">
                 <property id="2" value="0"/>
                 <property id="3" value="0"/>
             </component>

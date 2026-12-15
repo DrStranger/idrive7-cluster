@@ -5,6 +5,8 @@
 // press, the More page's visibility, Russian. 2026-12-14, DrStranger: the HUD size slider's
 // end on the 800x480 and the F Series HUD. 2026-12-14, DrStranger: the copy of the centre screen's
 // rows (On the cluster, Screen copy, Copy in three rows), shown only with a render that has the copy.
+// 2026-12-15, DrStranger: CarPlay's Test variant and its hint, For checks' snapshot of the centre
+// screen: their rows, focus and visibility, each pick and press, Russian.
 'use strict';
 /**
  * Runs the app's source modules (mgu-app.json, the entry first) against
@@ -65,6 +67,16 @@
  * words in three rows of about 70, all of them); a pick and
  * each press one command to the render and none to patchd; the main page's
  * line with the copy on the cluster and during a test, the choice greyed then.
+ * CarPlay's Test variant: none with a patchd without the views; with them,
+ * while CarPlay's patch is in effect or its Patch can act (removed: map one
+ * pick away), a drop-down of the three under Status, each pick CarPlay's
+ * Patch with that view (the panel and sink of Patch) and the two rows of
+ * the hint under it, greyed and kept while patchd is busy, a pick patchd
+ * refuses back to the view it saved with no hint. The
+ * snapshot of the centre screen under For checks: none with a render
+ * without it; with one, the button, its note and its line (a second row
+ * only while needed), each press one snapshot command to the render alone,
+ * the line through waiting, ok, failed and busy.
  */
 const assert = require('assert');
 const EventEmitter = require('events');
@@ -137,6 +149,14 @@ const MIRROR_ROWS = ['wocHeadMirror', 'wocMirrorStatus', 'wocMirrorCrop', 'wocMi
 /* and Copy under For checks, the render's words about the copy in three rows */
 const MIRROR_DETAIL = ['wocMirrorDetail', 'wocMirrorDetail2', 'wocMirrorDetail3'];
 MIRROR_ROWS.concat(MIRROR_DETAIL).forEach((n) => { CONDITIONAL[n] = 'the render has the copy of the centre screen'; });
+/* CarPlay's Test variant and the two rows of the hint after a pick; the snapshot's rows under For checks */
+const VIEW_HINT = ['wocViewHint', 'wocViewHint2'];
+const SNAPSHOT_ROWS = ['wocSnapshot', 'wocSnapshotNote', 'wocSnapshotStatus'];
+const SNAPSHOT_MORE = ['wocSnapshotStatus2', 'wocSnapshotStatus3'];
+CONDITIONAL.wocView = 'a patchd with CarPlay\'s views has CarPlay\'s patch in effect or its Patch can act';
+VIEW_HINT.forEach((n) => { CONDITIONAL[n] = 'a view was picked while the page shows, and patchd did not refuse it'; });
+SNAPSHOT_ROWS.forEach((n) => { CONDITIONAL[n] = 'the render takes the snapshot of the centre screen'; });
+SNAPSHOT_MORE.forEach((n) => { CONDITIONAL[n] = 'the render takes the snapshot and its line needs the row'; });
 HUD_ROWS.forEach((n) => { CONDITIONAL[n] = 'Show on includes the HUD'; });
 AA_ROWS.forEach((n) => { CONDITIONAL[n] = 'Android Auto unfolded (and offered)'; });
 
@@ -351,13 +371,16 @@ function checkShipped() {
         'wocProfile Own settings for this driver', 'wocProfileStatus ',
         'wocHeadMirror Screen copy (experimental)', 'wocMirrorStatus Screen copy: —', 'wocMirrorCrop Crop: —', 'wocMirrorFps Frame rate: —',
         'wocMirrorTest Test without CarPlay (15 min)',
-        'wocHeadCarPlay CarPlay', 'wocStatus Status: Connecting…', 'wocEnable Patch', 'wocDisable Remove patch', 'wocWifi ',
+        'wocHeadCarPlay CarPlay', 'wocStatus Status: Connecting…', 'wocView Test variant: 1 — As now', 'wocViewHint ', 'wocViewHint2 ',
+        'wocEnable Patch', 'wocDisable Remove patch', 'wocWifi ',
         'wocRestart2 Restart head unit', 'wocRestartStatus2 ',
         'wocHeadHud HUD (experimental)', 'wocHud HUD map: —', "wocHudKeep Keep HUD map over BMW's pop-ups", 'wocHudSize Size: —',
         'wocHudPos Position: —', 'wocHudLeft Move left', 'wocHudRight Move right', 'wocHudUp Move up', 'wocHudDown Move down', 'wocHudCentre Centre',
         'wocAaMore Android Auto: show', 'wocHeadAa Android Auto', 'wocAaStatus Status: Connecting…', 'wocAaEnable Patch', 'wocAaDisable Remove patch',
         'wocAaZoom Zoom: —', 'wocAaZoomOut Zoom out', 'wocAaZoomIn Zoom in', "wocAaCard Hide phone's turn card",
-        'wocHeadChecks For checks', 'wocMapDetail Details: —', 'wocMirrorDetail Copy: —', 'wocMirrorDetail2 ', 'wocMirrorDetail3 ', 'wocLogs Logs'],
+        'wocHeadChecks For checks', 'wocMapDetail Details: —', 'wocMirrorDetail Copy: —', 'wocMirrorDetail2 ', 'wocMirrorDetail3 ',
+        'wocSnapshot Snapshot of the centre screen', 'wocSnapshotNote ', 'wocSnapshotStatus Snapshot: —', 'wocSnapshotStatus2 ', 'wocSnapshotStatus3 ',
+        'wocLogs Logs'],
     'the More page: General, Screen copy, CarPlay, HUD, Android Auto, For checks');
     assert.deepStrictEqual(pageNames(LOGS), ['wocLogsTitle', 'wocCapture', 'wocCaptureStatus',
         'wocLogsSave', 'wocLogsStatus', 'wocLogsQr', 'wocLogsUrl', 'wocLogsRow1', 'wocLogsRow2', 'wocLogsRow3', 'wocLogsRow4', 'wocLogsRow5']);
@@ -402,11 +425,16 @@ function checkShipped() {
         'no log rows, setup line or capture on the main and More pages');
     assert.deepStrictEqual(['wocAaCard', 'wocGuide', 'wocProfile', 'wocHudKeep'].map((n) => widget[n]), Array(4).fill('LT_CheckBox_1Row'),
         'the on/off settings are checkboxes');
-    assert.deepStrictEqual([widget.wocShowOn, widget.wocMirror, widget.wocHudSize],
-        ['LT_DropDownMenu_1Row_2Col3070', 'LT_DropDownMenu_1Row_2Col3070', 'LT_Slider_LeftJustified_Fill_Steps'],
-        'where the map shows: a drop-down of four; what the cluster shows: a drop-down of two; the HUD\'s size: a slider');
+    assert.deepStrictEqual([widget.wocShowOn, widget.wocMirror, widget.wocView, widget.wocHudSize],
+        ['LT_DropDownMenu_1Row_2Col3070', 'LT_DropDownMenu_1Row_2Col3070', 'LT_DropDownMenu_1Row_2Col3070', 'LT_Slider_LeftJustified_Fill_Steps'],
+        'where the map shows: a drop-down of four; what the cluster shows: a drop-down of two; CarPlay\'s view: a drop-down of three; ' +
+        'the HUD\'s size: a slider');
     assert.deepStrictEqual(desc(MAIN, '62').rows.map((r) => r.ItemText.value), ['Cluster', 'HUD (experimental)', 'Cluster and HUD (experimental)', 'Off']);
     assert.deepStrictEqual(desc(MAIN, '72').rows.map((r) => r.ItemText.value), ["Phone's map", 'Copy of the CarPlay screen']);
+    assert.deepStrictEqual(desc(MORE, '42').rows.map((r) => r.ItemText.value), ['1 — As now', '2 — Wide map area', '3 — As in older versions']);
+    assert.deepStrictEqual(['wocView'].concat(VIEW_HINT, SNAPSHOT_ROWS, SNAPSHOT_MORE).map((n) => [widget[n], focus[n]]),
+        [['LT_DropDownMenu_1Row_2Col3070', 3]].concat(Array(2).fill(['LT_Label_1Row', 0]), [['LT_Button_1Row', 3]], Array(4).fill(['LT_Label_1Row', 0])),
+        'the views a stop, their hint not; the snapshot\'s button a stop, its note and line not');
     assert.deepStrictEqual(MIRROR_ROWS.concat(MIRROR_DETAIL).map((n) => focus[n]), [0, 0, 3, 3, 3, 0, 0, 0],
         'the copy\'s header and lines take no focus, its buttons do');
     assert.deepStrictEqual(['MinValue', 'MaxValue', 'NumberOfSteps'].map((k) => desc(MORE, '52').rows[0][k].value), [0, HUD_SIZE_STEPS, HUD_SIZE_STEPS],
@@ -462,7 +490,7 @@ async function main() {
         assert.deepStrictEqual(bound, ['wocAaCard', 'wocAaDisable', 'wocAaEnable', 'wocAaMore', 'wocAaZoomIn', 'wocAaZoomOut', 'wocCapture',
             'wocDisable', 'wocEnable', 'wocFix', 'wocGuide', 'wocHudCentre', 'wocHudDown', 'wocHudKeep', 'wocHudLeft', 'wocHudRight', 'wocHudUp',
             'wocLogs', 'wocLogsSave', 'wocMirrorCrop', 'wocMirrorFps', 'wocMirrorTest', 'wocMore', 'wocProfile', 'wocRestart', 'wocRestart2',
-            'wocTurnCard', 'wocTurnCardShow'],
+            'wocSnapshot', 'wocTurnCard', 'wocTurnCardShow'],
         'bound buttons and checkboxes');
         assert.strictEqual(byName.wocRestart.visible, false, 'restart button hidden while the map shows');
         assert.strictEqual(rhmi.handles.size, 0, 'no QR PNG generated before the Logs page opens');
@@ -739,6 +767,147 @@ async function main() {
             console.log('ok   the copy of the centre screen: none of its rows with a render without it; with one, On the cluster on the main ' +
                 'page (gone while Show on leaves the cluster out) and Screen copy on More, a pick and each press one command to the render ' +
                 'and none to patchd; the main page\'s line with the copy and during a test, the choice greyed then');
+        }
+
+        /* ---- CarPlay's Test variant: none with a patchd without the views; with them, while CarPlay's patch is in effect,
+         * a drop-down of the three, each pick CarPlay's Patch with that view and the hint under it ---- */
+        {
+            const view = byName.wocView, hint = VIEW_HINT.map((n) => byName[n]);
+            const applies = () => patch.received.filter((m) => m.cmd === 'apply');
+            const hintRows = () => hint.map((h) => (h.visible ? h.text : '-')).join('|');
+            const HINT = 'CarPlay restarts (about 30 s).|Then open CarPlay and touch nothing';
+            const renderBefore = render.received.length;
+            assert(view.visible === false && view.enabled === false && hintRows() === '-|-', 'a patchd without the views: no Test variant');
+            patch.view = 'map';
+            patch.viewApplied = 'map';
+            patch.announce('patched', 'high', null);
+            await until('the views', () => view.visible === true && view.enabled === true && view.shown() === 'Test variant: 1 — As now' &&
+                hintRows() === '-|-' && byName.wocStatus.text === 'Status: Patched');
+            table('a patchd with the views', MAIN_ALWAYS.concat(['wocMore']),
+                GENERAL.concat(['wocHeadCarPlay', 'wocStatus', 'wocView', 'wocDisable', 'wocAaMore'], CHECKS));
+            const before = applies().length;
+            await sleep(450);
+            view.pick(1);
+            await until('the wide view planned', () => patch.viewApplied === 'wide' && !patch.busy && view.enabled === true &&
+                view.shown() === 'Test variant: 2 — Wide map area' && byName.wocStatus.text === 'Status: Patched' && hintRows() === HINT);
+            assert.deepStrictEqual(applies().slice(before), [{ cmd: 'apply', panel: 'high', mode: 'avb', view: 'wide' }],
+                'one apply with the view, the panel and sink as Patch sends them');
+            table('a view picked', MAIN_ALWAYS.concat(['wocMore']),
+                GENERAL.concat(['wocHeadCarPlay', 'wocStatus', 'wocView', 'wocViewHint', 'wocViewHint2', 'wocDisable', 'wocAaMore'], CHECKS));
+            /* while patchd is busy: kept, greyed, a pick sends nothing */
+            patch.busy = true;
+            patch._broadcast(patch._status());
+            await until('busy: kept and greyed', () => view.visible === true && view.enabled === false && byName.wocStatus.text === 'Status: Patching…');
+            await sleep(450);
+            view.pick(2);
+            await sleep(100);
+            assert.strictEqual(applies().length, before + 1, 'a greyed pick sends nothing');
+            patch.busy = false;
+            patch._broadcast(patch._status());
+            await until('taken again, the view saved', () => view.enabled === true && view.shown() === 'Test variant: 2 — Wide map area' &&
+                byName.wocStatus.text === 'Status: Patched');
+            /* another within patchd's spacing: refused, back to the view saved, no hint */
+            await sleep(450);
+            view.pick(2);
+            await until('refused: the view saved, no hint', () => applies().length === before + 2 && view.shown() === 'Test variant: 2 — Wide map area' &&
+                hintRows() === '-|-' && view.enabled === true);
+            /* the classic view once the spacing has passed, then the map view again; the one saved picked sends nothing */
+            patch.viewSpacingMs = 0;
+            await sleep(450);
+            view.pick(2);
+            await until('the classic view planned', () => patch.viewApplied === 'classic' && !patch.busy &&
+                view.shown() === 'Test variant: 3 — As in older versions' && byName.wocStatus.text === 'Status: Patched' && hintRows() === HINT);
+            await sleep(450);
+            view.pick(0);
+            await until('the map view again', () => patch.viewApplied === 'map' && !patch.busy && view.shown() === 'Test variant: 1 — As now' &&
+                byName.wocStatus.text === 'Status: Patched' && view.enabled === true);
+            await sleep(450);
+            view.pick(0);
+            await sleep(100);
+            assert.deepStrictEqual(applies().slice(before).map((m) => m.view), ['wide', 'classic', 'classic', 'map'], 'the view saved picked: nothing sent');
+            patch.viewSpacingMs = 10000;
+            await sleep(450);
+            view.pick(1);
+            await until('refused again: no hint', () => applies().length === before + 5 && hintRows() === '-|-' && view.shown() === 'Test variant: 1 — As now');
+            /* CarPlay's patch removed: still shown beside Patch, so map is one pick away; a pick is Patch with it */
+            patch.announce('original', null, null);
+            await until('removed: shown, Patch too', () => view.visible === true && view.enabled === true && byName.wocStatus.text === 'Status: Not patched' &&
+                byName.wocEnable.visible === true);
+            await sleep(450);
+            view.pick(0);
+            await until('Patch with map', () => applies().length === before + 6 && patch.viewApplied === 'map' && !patch.busy &&
+                byName.wocStatus.text === 'Status: Patched' && view.shown() === 'Test variant: 1 — As now');
+            assert.deepStrictEqual(applies()[before + 5], { cmd: 'apply', panel: 'high', mode: 'avb', view: 'map' }, 'removed: a pick is Patch with it');
+            assert.strictEqual(hintRows(), HINT, 'the hint after it');
+            await sleep(450);
+            view.pick(1);
+            await until('refused once more: no hint', () => applies().length === before + 7 && hintRows() === '-|-' && view.shown() === 'Test variant: 1 — As now');
+            assert(!render.received.slice(renderBefore).some((m) => m.cmd === 'apply' || 'view' in m), 'none to the render');
+            /* a patchd without the views again: none */
+            patch.view = null;
+            patch.announce('patched', 'high', null);
+            await until('no views', () => view.visible === false && view.enabled === false && hintRows() === '-|-');
+            console.log('ok   CarPlay\'s Test variant: none with a patchd without the views; with them, a drop-down of the three under Status, ' +
+                'each pick one apply with the view, the hint under it, kept and greyed while patchd is busy, a refused pick back to the view saved; ' +
+                'shown once removed, a pick then Patch with it');
+        }
+
+        /* ---- the snapshot of the centre screen: none of its rows with a render without it; with one, the button, its note and
+         * its line under For checks, each press one snapshot command to the render alone ---- */
+        {
+            const snap = byName.wocSnapshot, note = byName.wocSnapshotNote;
+            const line = ['wocSnapshotStatus'].concat(SNAPSHOT_MORE).map((n) => byName[n]);
+            const rows = () => line.map((l) => (l.visible ? l.text : '-')).join('|');
+            const snapshots = () => render.received.filter((m) => m.cmd === 'snapshot').length;
+            const patchBefore = patch.received.length;
+            assert([snap, note].concat(line).every((r) => r.visible === false) && snap.enabled === false, 'a render without the snapshot: none of its rows');
+            Object.assign(render.snapshotMs, { settle: 60, take: 60 });
+            render.snapshot = { state: 'none' };
+            render.centre = false;
+            render.announce(render.state, render.reason);
+            await until('the snapshot\'s rows', () => snap.visible === true && snap.enabled === true && snap.text === 'Snapshot of the centre screen' &&
+                note.visible === true && note.text === 'Everything on the screen goes into the snapshot' && rows() === 'Snapshot: —|-|-');
+            table('a render with the snapshot', MAIN_ALWAYS.concat(['wocMore']), GENERAL.concat(['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocAaMore',
+                'wocHeadChecks', 'wocMapDetail', 'wocSnapshot', 'wocSnapshotNote', 'wocSnapshotStatus', 'wocLogs']));
+            snap.press();
+            await until('waiting for CarPlay', () => rows() === 'Snapshot: Open CarPlay on the centre screen — snapshot in 2 s|-|-');
+            render.centreScreen(true);
+            await until('taken: ready, the render\'s words on a second row', () =>
+                rows() === 'Snapshot: Ready, goes into the logs|— 1920x720 JPEG, 183 KB, 0.6 s, 18:42:05|-');
+            /* failed: the render's words over the rows */
+            render.snapshotFails = 'grabber exit 1: wl_display_connect: could not connect to wayland-0 (Permission denied) after 3 tries';
+            await sleep(450);
+            snap.press();
+            await until('failed', () => line[0].text.startsWith('Snapshot: Not taken: grabber exit 1:') && line[1].visible === true);
+            assert.strictEqual(line.filter((l) => l.visible).map((l) => l.text).join(' '), `Snapshot: Not taken: ${render.snapshotFails}`, 'all of it, in order');
+            assert(line.every((l) => l.text.length <= 70), 'rows of at most 70');
+            /* greyed while one is taken */
+            render.snapshotFails = null;
+            render.snapshotMs.take = 1500;
+            await sleep(450);
+            snap.press();
+            await until('taking: greyed', () => rows() === 'Snapshot: Taking…|-|-' && snap.enabled === false);
+            await sleep(450);
+            snap.press();
+            await sleep(100);
+            assert.strictEqual(snapshots(), 3, 'a greyed press sends nothing');
+            await until('taken again', () => snap.enabled === true && rows() === 'Snapshot: Ready, goes into the logs|— 1920x720 JPEG, 183 KB, 0.6 s, 18:42:05|-');
+            /* busy while the copy's grabber runs */
+            render.mirror = { mode: 'carplay', crop: 'dock_left', fps: 10, state: 'showing', source: 'mirror' };
+            snap.press();
+            await until('busy: the copy to switch off', () => rows() === 'Snapshot: Turn off the copy of the CarPlay screen first|-|-' && snap.enabled === true);
+            render.mirror = null;
+            assert.deepStrictEqual(render.received.filter((m) => m.cmd === 'snapshot'), Array(4).fill({ cmd: 'snapshot' }), 'each press one snapshot command');
+            assert(!patch.received.slice(patchBefore).some((m) => m.cmd === 'snapshot'), 'none to patchd');
+            /* a render without the snapshot again: its rows gone */
+            render.snapshot = null;
+            render.announce(render.state, render.reason);
+            await until('none of its rows', () => [snap, note].concat(line).every((r) => r.visible === false) && snap.enabled === false &&
+                line[0].text === 'Snapshot: —' && byName.wocMap.text === 'Cluster map: Working');
+            render.received.length = 0;
+            console.log('ok   the snapshot of the centre screen: none of its rows with a render without it; with one, the button, its note and ' +
+                'its line under For checks, each press one command to the render and none to patchd, the line waiting, ready, failed (over ' +
+                'its rows) and busy, the button greyed while one is taken');
         }
 
         /* ---- where the map shows, and the HUD ---- */
@@ -1128,11 +1297,11 @@ async function main() {
             .forEach((d) => assert.strictEqual(byName[d.name].visible, true, `${d.name} stays on its page`)));
         ['wocEnable', 'wocDisable', 'wocFix', 'wocAaEnable', 'wocAaDisable', 'wocAaZoomOut', 'wocAaZoomIn', 'wocAaCard', 'wocGuide', 'wocShowOn',
             'wocProfile', 'wocHudSize', 'wocHudLeft', 'wocHudCentre', 'wocHudKeep', 'wocRestart', 'wocRestart2', 'wocTurnCard', 'wocTurnCardShow',
-            'wocMirror', 'wocMirrorCrop', 'wocMirrorFps', 'wocMirrorTest']
+            'wocMirror', 'wocMirrorCrop', 'wocMirrorFps', 'wocMirrorTest', 'wocView', 'wocSnapshot']
             .forEach((n) => assert.deepStrictEqual([...byName[n].enabledSeen].sort(), [false, true], `${n} greyed and enabled in place`));
         const valueRow = /^[A-Z][A-Za-z ]+: [A-Z0-9—]/;
         ['wocStatus', 'wocAaStatus', 'wocAaZoom', 'wocMap', 'wocMapDetail', 'wocHud', 'wocHudSize', 'wocHudPos', 'wocRestartStatus', 'wocRestartStatus2',
-            'wocMirrorStatus', 'wocMirrorDetail']
+            'wocMirrorStatus', 'wocMirrorDetail', 'wocSnapshotStatus']
             .forEach((n) => assert(valueRow.test(byName[n].text), `${n}: "${byName[n].text}" as Name: Value`));
         console.log('ok   only the rows of the visibility table came or went; the buttons were greyed and enabled in place; ' +
             'info rows as Name: Value');
@@ -1277,7 +1446,10 @@ async function main() {
             byName.wocMirror.cells['1:ItemText'] === 'Копия экрана CarPlay' && byName.wocHeadMirror.text === 'Копия экрана (экспериментально)' &&
             byName.wocMirrorStatus.text === 'Копия экрана: —' && byName.wocMirrorCrop.text === 'Обрезка: —' &&
             byName.wocMirrorFps.text === 'Частота: —' && byName.wocMirrorTest.text === 'Проверить без CarPlay (15 мин)' &&
-            byName.wocMirrorDetail.text === 'Копия: —');
+            byName.wocMirrorDetail.text === 'Копия: —' && byName.wocView.cells.HeaderText === 'Вариант для проверки' &&
+            byName.wocView.cells['0:ItemText'] === '—' && byName.wocView.cells['1:ItemText'] === '2 — широкая зона карты' &&
+            byName.wocView.cells['2:ItemText'] === '3 — как в старых версиях' && byName.wocSnapshot.text === 'Снимок центрального экрана' &&
+            byName.wocSnapshotNote.text === 'В снимок попадёт всё, что на экране' && byName.wocSnapshotStatus.text === 'Снимок: —');
         displayLanguage('ENGLISCH__US');
         await until('English again', () => byName.wocEnable.text === 'Patch' && byName.wocHeadGeneral.text === 'General' &&
             byName.wocLogsSave.text === 'Save logs' && byName.wocGuide.text === "Hide BMW's turn box" && byName.wocStatus.text === before[0] &&

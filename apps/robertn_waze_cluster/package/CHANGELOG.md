@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+**More** has two things for a test in the car, while Google Maps shows its
+route overview on the centre screen with the map on the cluster. Under
+**CarPlay**, **Test variant** chooses how CarPlay's patch asks the phone for
+the cluster's map: **1 — As now** (the default), **2 — Wide map area** (a wider
+safe area) or **3 — As in older versions** (the phone asked as before 0.9.11).
+A choice applies the patch with it and restarts CarPlay (about 30 s); then
+open CarPlay and touch nothing. **Patch** keeps the variant chosen; after
+**Remove patch** the list stays, so **1 — As now** is one choice away. Under
+**For checks**, **Snapshot of the centre screen** takes one picture of the
+centre screen once CarPlay is on it, for **Save logs**; the line under it
+says how it went (while the copy of the CarPlay screen runs, it says to turn
+the copy off first). The picture holds everything on the screen. Needs the
+waze-on-cluster released with it; with an older one none of these rows show.
+
 ## 0.7.5
 
 **On the cluster** on the main page: **Copy of the CarPlay screen** puts a

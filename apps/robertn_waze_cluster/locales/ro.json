@@ -173,6 +173,23 @@
     "{0} fps": "{0} cadre/s",
     "Test without CarPlay ({0} min)": "Testați fără CarPlay ({0} min)",
     "Stop the test ({0} min left)": "Opriți testul (încă {0} min)",
-    "Copy: {0}": "Copie: {0}"
+    "Copy: {0}": "Copie: {0}",
+    "Test variant": "Variantă de testat",
+    "1 — As now": "1 — Ca acum",
+    "2 — Wide map area": "2 — Zonă largă a hărții",
+    "3 — As in older versions": "3 — Ca în versiunile mai vechi",
+    "CarPlay restarts (about 30 s).": "CarPlay repornește (circa 30 s).",
+    "Then open CarPlay and touch nothing": "Apoi deschideți CarPlay și nu atingeți nimic",
+    "Snapshot of the centre screen": "Captură a ecranului central",
+    "Everything on the screen goes into the snapshot": "În captură intră tot ce este pe ecran",
+    "Snapshot: {0}": "Captură: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Deschideți CarPlay pe ecranul central — captură în 2 s",
+    "Taking…": "Se capturează…",
+    "Ready, goes into the logs": "Gata, intră în jurnale",
+    "Ready, goes into the logs — {0}": "Gata, intră în jurnale — {0}",
+    "Not taken: {0}": "Nereușită: {0}",
+    "Busy, try again later": "Ocupat, încercați mai târziu",
+    "Busy, try again later — {0}": "Ocupat, încercați mai târziu — {0}",
+    "Turn off the copy of the CarPlay screen first": "Opriți mai întâi copia ecranului CarPlay"
   }
 }

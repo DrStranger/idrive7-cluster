@@ -173,6 +173,23 @@
     "{0} fps": "{0} kuvaa/s",
     "Test without CarPlay ({0} min)": "Testaa ilman CarPlayta ({0} min)",
     "Stop the test ({0} min left)": "Lopeta testi ({0} min jäljellä)",
-    "Copy: {0}": "Kopio: {0}"
+    "Copy: {0}": "Kopio: {0}",
+    "Test variant": "Testivaihtoehto",
+    "1 — As now": "1 — Kuten nyt",
+    "2 — Wide map area": "2 — Leveä kartta-alue",
+    "3 — As in older versions": "3 — Kuten vanhoissa versioissa",
+    "CarPlay restarts (about 30 s).": "CarPlay käynnistyy uudelleen (noin 30 s).",
+    "Then open CarPlay and touch nothing": "Avaa sitten CarPlay äläkä koske mihinkään",
+    "Snapshot of the centre screen": "Kuvakaappaus keskinäytöstä",
+    "Everything on the screen goes into the snapshot": "Kuvakaappaukseen tulee kaikki näytöllä oleva",
+    "Snapshot: {0}": "Kuvakaappaus: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Avaa CarPlay keskinäytölle — kuva 2 s päästä",
+    "Taking…": "Otetaan…",
+    "Ready, goes into the logs": "Valmis, menee lokeihin",
+    "Ready, goes into the logs — {0}": "Valmis, menee lokeihin — {0}",
+    "Not taken: {0}": "Epäonnistui: {0}",
+    "Busy, try again later": "Varattu, yritä myöhemmin uudelleen",
+    "Busy, try again later — {0}": "Varattu, yritä myöhemmin uudelleen — {0}",
+    "Turn off the copy of the CarPlay screen first": "Poista ensin CarPlay-näytön kopio käytöstä"
   }
 }

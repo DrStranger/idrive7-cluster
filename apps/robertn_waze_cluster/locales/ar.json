@@ -173,6 +173,23 @@
     "{0} fps": "{0} إطار/ث",
     "Test without CarPlay ({0} min)": "اختبار بدون CarPlay ({0} د)",
     "Stop the test ({0} min left)": "إيقاف الاختبار (متبقٍ {0} د)",
-    "Copy: {0}": "النسخة: {0}"
+    "Copy: {0}": "النسخة: {0}",
+    "Test variant": "خيار للاختبار",
+    "1 — As now": "1 — كما الآن",
+    "2 — Wide map area": "2 — منطقة خريطة واسعة",
+    "3 — As in older versions": "3 — كما في الإصدارات القديمة",
+    "CarPlay restarts (about 30 s).": "سيُعاد تشغيل CarPlay (نحو 30 ث).",
+    "Then open CarPlay and touch nothing": "ثم افتح CarPlay ولا تلمس شيئًا",
+    "Snapshot of the centre screen": "لقطة من الشاشة المركزية",
+    "Everything on the screen goes into the snapshot": "تتضمن اللقطة كل ما على الشاشة",
+    "Snapshot: {0}": "اللقطة: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "افتح CarPlay على الشاشة المركزية — اللقطة بعد 2 ث",
+    "Taking…": "جارٍ الالتقاط…",
+    "Ready, goes into the logs": "جاهزة، ستُضاف إلى السجلات",
+    "Ready, goes into the logs — {0}": "جاهزة، ستُضاف إلى السجلات — {0}",
+    "Not taken: {0}": "لم تُلتقط: {0}",
+    "Busy, try again later": "مشغول، حاول لاحقًا",
+    "Busy, try again later — {0}": "مشغول، حاول لاحقًا — {0}",
+    "Turn off the copy of the CarPlay screen first": "أوقف نسخة شاشة CarPlay أولًا"
   }
 }

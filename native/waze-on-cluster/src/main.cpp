@@ -3,7 +3,8 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: hud_max_pct and the size and place
 // as asked (hud_width_asked, hud_x_asked, hud_y_asked) in the status line. 2026-12-14, DrStranger: the copy
 // of the centre screen (mirror.h): its commands, status fields, probe section and minute line, the phone's
-// pictures for the source the cluster shows.
+// pictures for the source the cluster shows. 2026-12-15, DrStranger: the snapshot of the centre screen
+// (snapshot.h): its command, status fields and probe line, the copy's grabber held back while it runs.
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -11,8 +12,9 @@
  * picture and comes down when the stream ends, freezes or stays blank
  * (map_feed.h, freeze_watch.h). On the cluster the map goes on its map slot
  * (map_feeds.h), or, in a theme's window, the copy of the centre screen
- * (mirror.h) while CarPlay is on it and the app chose it. The control socket
- * reports its status and log to the app.
+ * (mirror.h) while CarPlay is on it and the app chose it. On the app's
+ * command it takes one JPEG of the centre screen for Save logs (snapshot.h).
+ * The control socket reports its status and log to the app.
  *
  *   waze-on-cluster [-c FILE] [-s key=value]...     serve the control socket
  *   waze-on-cluster [-c FILE] bench-pack I420_FILE  time the packed-motion packing
@@ -59,6 +61,7 @@
 #include "map_state.h"
 #include "mirror.h"
 #include "refused.h"
+#include "snapshot.h"
 #include "video_producer.h"
 #include "yuv_atlas.h"
 
@@ -82,9 +85,10 @@ const char kUnreadLocalConf[] = "/var/opt/waze-on-cluster/waze-on-cluster.local.
 
 /* turn_card_blocked: why the turn card gets no manoeuvres
  * (cluster_nav_view.h), "" when nothing keeps them away; mirror: the copy
- * of the centre screen's fields (Mirror::status_fields), "" without it. */
+ * of the centre screen's fields (Mirror::status_fields), "" without it;
+ * snapshot: the snapshot's (Snapshot::status_fields), always. */
 std::string status_line(const FeedStatus &s, const char *turn_card, const char *turn_card_blocked,
-                        const std::string &mirror)
+                        const std::string &mirror, const std::string &snapshot)
 {
     return "{\"ev\":\"status\",\"state\":" + json_escape(s.state) + ",\"target\":" + json_escape(s.target) +
            ",\"page\":" + json_escape(s.page) + ",\"reason\":" + json_escape(s.reason) +
@@ -108,13 +112,15 @@ std::string status_line(const FeedStatus &s, const char *turn_card, const char *
            /* only while hosted: otherwise the line is as it always was */
            (s.hosted ? ",\"hosted\":1" : "") +
            /* only with the copy of the centre screen (mirror_fifo set) */
-           mirror + "}";
+           mirror +
+           /* the snapshot of the centre screen: in every line */
+           snapshot + "}";
 }
 
 class Server : public Control::Handler {
 public:
-    Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, Mirror *mirror)
-        : feeds_(feeds), guide_(guide), card_(card), mirror_(mirror)
+    Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, Mirror *mirror, Snapshot *snapshot)
+        : feeds_(feeds), guide_(guide), card_(card), mirror_(mirror), snapshot_(snapshot)
     {
     }
     void set_control(Control *c) { control_ = c; }
@@ -122,7 +128,9 @@ public:
     /* cluster and hud turn the map on each off or on ("on"), hud also sizes
      * and places the HUD's; the map itself comes and goes with the stream.
      * guide is the app's switch for BMW's turn box (guide_setting.h);
-     * mirror the copy of the centre screen's choices (mirror.h). */
+     * mirror the copy of the centre screen's choices (mirror.h); snapshot
+     * one JPEG of the centre screen (snapshot.h), refused while the copy's
+     * grabber is there. */
     void on_command(const std::map<std::string, std::string> &msg) override
     {
         const std::string &cmd = msg.at("cmd");
@@ -196,6 +204,8 @@ public:
                 mirror_->on_command(msg, now_ms());
             else
                 log_warn("mirror: no copy of the centre screen here (mirror_fifo is empty)");
+        } else if (cmd == "snapshot") {
+            snapshot_->request(now_ms(), mirror_ && mirror_->grab().alive());
         } else {
             log_warn("control: unknown or malformed command %s", cmd.c_str());
         }
@@ -257,6 +267,7 @@ private:
     GuideSetting *guide_;
     TurnCardSetting *card_;
     Mirror *mirror_;
+    Snapshot *snapshot_;
     CardChoice choice_;
     Control *control_ = nullptr;
     uint64_t log_seq_ = 0;
@@ -390,9 +401,20 @@ int serve(Config cfg)
         else
             log_error("mirror: %s: no copy of the centre screen", why.c_str());
     }
+    /* The snapshot of the centre screen: the copy's grabber, into the
+     * render's own folder (fifo_path's, as status.json's). */
+    SnapshotConfig snc;
+    snc.grabber = cfg.str("mirror_grabber");
+    snc.wayland_dir = cfg.str("mirror_wayland_dir");
+    {
+        const std::string fifo = cfg.str("fifo_path");
+        const std::string::size_type slash = fifo.find_last_of('/');
+        snc.dir = slash == std::string::npos ? std::string() : fifo.substr(0, slash);
+    }
+    Snapshot snapshot(snc);
     TurnCardSetting card(cfg.str("turn_card"), cfg.str("turn_card_state_file"));
     feed.set_turn_card(card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
-    Server server(&feed, &guide, &card, mirror.get());
+    Server server(&feed, &guide, &card, mirror.get(), &snapshot);
     Control control(&server);
     server.set_control(&control);
     if (!control.listen(cfg.str("socket_path"), (unsigned)std::strtoul(cfg.str("socket_mode").c_str(), nullptr, 8),
@@ -518,9 +540,15 @@ int serve(Config cfg)
         producer.set_pictures(feed.wants_frames(Source::Phone));
         feed.set_stream(Source::Phone, live, st.frozen, st.picture);
         feed.set_picture_coming(Source::Phone, producer.picture_pending());
-        /* the copy of the centre screen, and which of the two the cluster shows */
-        if (mirror)
+        /* the copy of the centre screen, and which of the two the cluster
+         * shows; its grabber not started while the snapshot's runs */
+        if (mirror) {
+            mirror->hold_grabber(snapshot.taking());
             mirror->tick(now, &feed);
+        }
+        /* the snapshot: CarPlay's main-screen connection as the copy reads it
+         * (none without the copy: it waits 10 s instead) */
+        snapshot.tick(now, mirror ? mirror->snapshot_screen() : SnapshotScreen(), mirror && mirror->grab().alive());
         const bool renderer_ev = feed.poll(now, p, feed_fds_from);
         if (feed.fps_cap() != fps_cap) {
             fps_cap = feed.fps_cap();
@@ -553,12 +581,14 @@ int serve(Config cfg)
         if (status_due) {
             const FeedStatus fs = feed.status(producer.decode_status(), producer.stream_reason());
             active = live || control.owner_fd() >= 0 || fs.state != "idle" ||
-                     (fs.hud_state != "off" && fs.hud_state != "idle") || (mirror && mirror->busy());
+                     (fs.hud_state != "off" && fs.hud_state != "idle") || (mirror && mirror->busy()) ||
+                     snapshot.busy();
             status = status_line(fs, card.name(),
                                  turn_card_blocked(guided && !guidance.on_hook() && card.mode() != TurnCardSetting::Off &&
                                                        feed.card_has_map(),
                                                    guidance.guiding(), guidance.nav_view()),
-                                 mirror ? mirror->status_fields(now, fs.source) : std::string());
+                                 mirror ? mirror->status_fields(now, fs.source) : std::string(),
+                                 snapshot.status_fields(now));
             /* The frame rate changes the status every second; the log keeps
              * to its state, reason and target, so the app's last lines are not
              * all status. */
@@ -616,7 +646,8 @@ int serve(Config cfg)
              * request once the idle snapshot is written. */
             if (active || last_active || status_changed || detail_changed || last_probe_txt.empty()) {
                 const std::string probe_txt = producer.probe_report() + "stream: " + (detail.empty() ? "whole" : detail) +
-                                              "\n" + feed.report() + (mirror ? mirror->probe_report(now) : std::string());
+                                              "\n" + feed.report() + snapshot.probe_line(now) +
+                                              (mirror ? mirror->probe_report(now) : std::string());
                 if (probe_txt != last_probe_txt) {
                     write_sibling_file(cfg.str("fifo_path"), "probe.txt", probe_txt);
                     last_probe_txt = probe_txt;

@@ -173,6 +173,23 @@
     "{0} fps": "{0} кадров/с",
     "Test without CarPlay ({0} min)": "Проверить без CarPlay ({0} мин)",
     "Stop the test ({0} min left)": "Остановить проверку (ещё {0} мин)",
-    "Copy: {0}": "Копия: {0}"
+    "Copy: {0}": "Копия: {0}",
+    "Test variant": "Вариант для проверки",
+    "1 — As now": "1 — как сейчас",
+    "2 — Wide map area": "2 — широкая зона карты",
+    "3 — As in older versions": "3 — как в старых версиях",
+    "CarPlay restarts (about 30 s).": "CarPlay перезапустится (около 30 с).",
+    "Then open CarPlay and touch nothing": "Потом откройте CarPlay и ничего не трогайте",
+    "Snapshot of the centre screen": "Снимок центрального экрана",
+    "Everything on the screen goes into the snapshot": "В снимок попадёт всё, что на экране",
+    "Snapshot: {0}": "Снимок: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "откройте CarPlay на центральном экране — снимок через 2 с",
+    "Taking…": "идёт съёмка…",
+    "Ready, goes into the logs": "готов, попадёт в журналы",
+    "Ready, goes into the logs — {0}": "готов, попадёт в журналы — {0}",
+    "Not taken: {0}": "не вышел: {0}",
+    "Busy, try again later": "занято, попробуйте позже",
+    "Busy, try again later — {0}": "занято, попробуйте позже — {0}",
+    "Turn off the copy of the CarPlay screen first": "сначала выключите копию экрана CarPlay"
   }
 }

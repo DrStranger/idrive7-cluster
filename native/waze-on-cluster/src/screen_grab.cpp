@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
 // After JustAnotherPU's screen_grab (github.com/JustAnotherPU/waze-hud, GPL-3.0-or-later, Copyright (C) 2026
-// JustAnotherPU): see screen_grab.h.
+// JustAnotherPU): see screen_grab.h. 2026-12-15, DrStranger: the spawn, stderr, signal and exit helpers moved to
+// grabber_child.cpp as they were.
 #include "screen_grab.h"
 
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -21,8 +21,6 @@
 #include <fstream>
 
 #include "log.h"
-
-extern char **environ;
 
 namespace woc {
 
@@ -39,25 +37,10 @@ const int64_t ScreenGrab::kCpuSampleMs;
 
 namespace {
 
-const char kLibdrm[] = "intel_bufmgr_gem.c:";
-
 std::string seconds(int64_t ms)
 {
     char b[32];
     std::snprintf(b, sizeof b, "%lld s", (long long)(ms < 0 ? 0 : (ms + 500) / 1000));
-    return b;
-}
-
-/* How a process ended, from waitpid's status. */
-std::string ended(int status)
-{
-    char b[48];
-    if (WIFSIGNALED(status))
-        std::snprintf(b, sizeof b, "killed by signal %d", WTERMSIG(status));
-    else if (WIFEXITED(status))
-        std::snprintf(b, sizeof b, "exited with code %d", WEXITSTATUS(status));
-    else
-        std::snprintf(b, sizeof b, "ended (status %d)", status);
     return b;
 }
 
@@ -153,7 +136,7 @@ ScreenGrab::~ScreenGrab()
                  (long long)(cld::now_ms() - from));
         pid_ = -1;
     }
-    close_stderr();
+    err_.close();
 }
 
 std::vector<std::string> ScreenGrab::args() const
@@ -178,53 +161,6 @@ unsigned ScreenGrab::retry_s(int64_t now_ms) const
         return 0;
     const int64_t left = retry_at_ms_ - now_ms;
     return left <= 0 ? 1 : (unsigned)((left + 999) / 1000);
-}
-
-void ScreenGrab::signal_group(int sig)
-{
-    if (pid_ <= 0)
-        return;
-    /* its own group (POSIX_SPAWN_SETPGROUP); our unreaped child keeps the id */
-    if (kill(-pid_, sig) != 0)
-        kill(pid_, sig);
-}
-
-void ScreenGrab::close_stderr()
-{
-    if (err_fd_ >= 0)
-        close(err_fd_);
-    err_fd_ = -1;
-    partial_.clear();
-}
-
-void ScreenGrab::drain_stderr()
-{
-    if (err_fd_ < 0)
-        return;
-    char buf[4096];
-    for (int round = 0; round < 64; round++) {   /* at most 256 KiB a pass */
-        const ssize_t n = read(err_fd_, buf, sizeof buf);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n == 0) {
-            close_stderr();
-            return;
-        }
-        if (n < 0)
-            return;   /* EAGAIN: all read */
-        for (ssize_t i = 0; i < n; i++) {
-            const char c = buf[i];
-            if (c == '\n') {
-                if (partial_.find(kLibdrm) != std::string::npos)
-                    libdrm_lines_++;
-                else if (!partial_.empty())
-                    last_line_ = partial_;
-                partial_.clear();
-            } else if (partial_.size() < kLineMax) {   /* the rest of a longer line dropped */
-                partial_ += (c == '\t') ? ' ' : ((unsigned char)c < 0x20 || c == 0x7f) ? '?' : c;
-            }
-        }
-    }
 }
 
 void ScreenGrab::begin_stop(int64_t now_ms, int sig, After after)
@@ -307,7 +243,7 @@ void ScreenGrab::fail_now(MirrorWhy why, const std::string &what, int64_t now_ms
 void ScreenGrab::reaped(int status, int64_t now_ms)
 {
     drain_stderr();   /* its last words */
-    close_stderr();
+    err_.close();
     const pid_t was = pid_;
     pid_ = -1;
     if (stopping_) {
@@ -320,8 +256,8 @@ void ScreenGrab::reaped(int status, int64_t now_ms)
     }
     char what[96];
     std::snprintf(what, sizeof what, "grabber pid %d %s after %s", (int)was,
-                  status < 0 ? "ended (status lost)" : ended(status).c_str(), seconds(now_ms - started_ms_).c_str());
-    failure(MirrorWhy::Exited, last_line_.empty() ? std::string(what) : std::string(what) + ": " + last_line_, now_ms);
+                  status < 0 ? "ended (status lost)" : grabber_ended(status).c_str(), seconds(now_ms - started_ms_).c_str());
+    failure(MirrorWhy::Exited, last_line().empty() ? std::string(what) : std::string(what) + ": " + last_line(), now_ms);
 }
 
 bool ScreenGrab::start(int64_t now_ms, bool planned)
@@ -361,63 +297,14 @@ bool ScreenGrab::start(int64_t now_ms, bool planned)
         }
     }
 
-    /* its stderr: close-on-exec at once (other threads may spawn), the read
-     * end non-blocking, the write end as a child expects */
-    int fds[2];
-    if (pipe2(fds, O_CLOEXEC) != 0) {
-        failure(MirrorWhy::Resources, std::string("pipe: ") + std::strerror(errno), now_ms);
+    const GrabberSpawn sp = spawn_grabber(cfg_.grabber, args(), cfg_.wayland_dir);
+    if (sp.pid < 0) {
+        failure(MirrorWhy::Resources, sp.error, now_ms);
         return false;
     }
-    fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
-
-    const std::vector<std::string> a = args();
-    std::vector<char *> argv;
-    argv.push_back(const_cast<char *>(cfg_.grabber.c_str()));
-    for (const std::string &s : a)
-        argv.push_back(const_cast<char *>(s.c_str()));
-    argv.push_back(nullptr);
-    const std::string xdg = "XDG_RUNTIME_DIR=" + cfg_.wayland_dir, display = "WAYLAND_DISPLAY=wayland-0";
-    std::vector<char *> envp;
-    for (char **e = environ; e && *e; e++)
-        if (std::strncmp(*e, "XDG_RUNTIME_DIR=", 16) != 0 && std::strncmp(*e, "WAYLAND_DISPLAY=", 16) != 0)
-            envp.push_back(*e);
-    envp.push_back(const_cast<char *>(xdg.c_str()));
-    envp.push_back(const_cast<char *>(display.c_str()));
-    envp.push_back(nullptr);
-
-    /* posix_spawn, not fork: the render has threads. */
-    posix_spawn_file_actions_t fa;
-    posix_spawnattr_t at;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawnattr_init(&at);
-    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_adddup2(&fa, fds[1], 2);   /* dup2 clears FD_CLOEXEC on 2 */
-    sigset_t none, defaults;
-    sigemptyset(&none);
-    sigemptyset(&defaults);
-    sigaddset(&defaults, SIGPIPE);
-    sigaddset(&defaults, SIGINT);
-    sigaddset(&defaults, SIGTERM);
-    posix_spawnattr_setsigmask(&at, &none);
-    posix_spawnattr_setsigdefault(&at, &defaults);
-    posix_spawnattr_setpgroup(&at, 0);
-    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP);
-    pid_t pid = -1;
-    const int err = posix_spawn(&pid, cfg_.grabber.c_str(), &fa, &at, argv.data(), envp.data());
-    posix_spawn_file_actions_destroy(&fa);
-    posix_spawnattr_destroy(&at);
-    close(fds[1]);
-    if (err != 0) {
-        close(fds[0]);
-        failure(MirrorWhy::Resources, "cannot start " + cfg_.grabber + ": " + std::strerror(err), now_ms);
-        return false;
-    }
-
+    const pid_t pid = sp.pid;
     pid_ = pid;
-    err_fd_ = fds[0];
-    partial_.clear();
-    last_line_.clear();   /* this process's own */
+    err_.attach(sp.stderr_fd);   /* this process's own lines */
     phase_ = GrabState::Starting;
     planned_ = planned;
     stopping_ = killed_ = false;
@@ -429,11 +316,7 @@ bool ScreenGrab::start(int64_t now_ms, bool planned)
         starts_.push_back(now_ms);
 
     /* out of memory in the cgroup: the grabber goes first */
-    const std::string oom = "/proc/" + std::to_string((long)pid) + "/oom_score_adj";
-    const int fd = open(oom.c_str(), O_WRONLY | O_CLOEXEC);
-    const bool oom_set = fd >= 0 && write(fd, "1000", 4) == 4;
-    if (fd >= 0)
-        close(fd);
+    const bool oom_set = grabber_oom_first(pid);
     if (cfg_.nice > 0 && setpriority(PRIO_PROCESS, (id_t)pid, cfg_.nice) != 0)
         log_warn("mirror: grabber pid %d: nice %d: %s", (int)pid, cfg_.nice, std::strerror(errno));
     log_info("mirror: grabber started pid %d%s%s", (int)pid, planned ? " (planned restart)" : "",
@@ -493,7 +376,7 @@ void ScreenGrab::tick(int64_t now_ms, bool want, uint64_t fifo_bytes, int64_t la
                 begin_stop(now_ms, SIGKILL, After::Nothing);
                 failure(MirrorWhy::NoFrames,
                         "grabber pid " + std::to_string((long)was) + " sent nothing in " + seconds(now_ms - started_ms_) +
-                            (last_line_.empty() ? std::string(": killed") : ": killed; it said: " + last_line_),
+                            (last_line().empty() ? std::string(": killed") : ": killed; it said: " + last_line()),
                         now_ms);
             }
             return;
@@ -568,8 +451,8 @@ std::string ScreenGrab::detail(int64_t now_ms) const
             std::snprintf(b, sizeof b, " (%.0f %%)", cpu_.pct);
             d += b;
         }
-        if (!last_line_.empty())
-            d += "; said: " + last_line_;
+        if (!last_line().empty())
+            d += "; said: " + last_line();
     } else {
         d = std::string("grabber ") + grab_state_name(state());
         if (!failure_.empty())
@@ -606,8 +489,8 @@ std::string ScreenGrab::report(int64_t now_ms) const
             r += b;
         }
     }
-    r += "grabber stderr: " + (last_line_.empty() ? std::string("(nothing but libdrm)") : last_line_) + " (libdrm lines " +
-         std::to_string(libdrm_lines_) + ")\n";
+    r += "grabber stderr: " + (last_line().empty() ? std::string("(nothing but libdrm)") : last_line()) + " (libdrm lines " +
+         std::to_string(err_.libdrm_lines()) + ")\n";
     if (!failure_.empty())
         r += "grabber last failure: " + failure_ + "\n";
     return r;

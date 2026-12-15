@@ -173,6 +173,23 @@
     "{0} fps": "{0} fps",
     "Test without CarPlay ({0} min)": "Uji tanpa CarPlay ({0} mnt)",
     "Stop the test ({0} min left)": "Hentikan uji (sisa {0} mnt)",
-    "Copy: {0}": "Salinan: {0}"
+    "Copy: {0}": "Salinan: {0}",
+    "Test variant": "Varian untuk diuji",
+    "1 — As now": "1 — Seperti sekarang",
+    "2 — Wide map area": "2 — Area peta lebar",
+    "3 — As in older versions": "3 — Seperti di versi lama",
+    "CarPlay restarts (about 30 s).": "CarPlay dimulai ulang (sekitar 30 dtk).",
+    "Then open CarPlay and touch nothing": "Lalu buka CarPlay dan jangan sentuh apa pun",
+    "Snapshot of the centre screen": "Tangkapan layar tengah",
+    "Everything on the screen goes into the snapshot": "Semua yang ada di layar masuk ke tangkapan",
+    "Snapshot: {0}": "Tangkapan: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Buka CarPlay di layar tengah — tangkapan dalam 2 dtk",
+    "Taking…": "Mengambil…",
+    "Ready, goes into the logs": "Siap, masuk ke log",
+    "Ready, goes into the logs — {0}": "Siap, masuk ke log — {0}",
+    "Not taken: {0}": "Gagal: {0}",
+    "Busy, try again later": "Sibuk, coba lagi nanti",
+    "Busy, try again later — {0}": "Sibuk, coba lagi nanti — {0}",
+    "Turn off the copy of the CarPlay screen first": "Matikan dulu salinan layar CarPlay"
   }
 }

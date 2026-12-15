@@ -175,6 +175,23 @@
     "{0} fps": "{0} fps",
     "Test without CarPlay ({0} min)": "Testen zonder CarPlay ({0} min)",
     "Stop the test ({0} min left)": "Test stoppen (nog {0} min)",
-    "Copy: {0}": "Kopie: {0}"
+    "Copy: {0}": "Kopie: {0}",
+    "Test variant": "Testvariant",
+    "1 — As now": "1 — Zoals nu",
+    "2 — Wide map area": "2 — Breed kaartgebied",
+    "3 — As in older versions": "3 — Zoals in oudere versies",
+    "CarPlay restarts (about 30 s).": "CarPlay start opnieuw (ongeveer 30 s).",
+    "Then open CarPlay and touch nothing": "Open daarna CarPlay en raak niets aan",
+    "Snapshot of the centre screen": "Schermafbeelding van het middenscherm",
+    "Everything on the screen goes into the snapshot": "Alles wat op het scherm staat komt in de schermafbeelding",
+    "Snapshot: {0}": "Schermafbeelding: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Open CarPlay op het middenscherm — afbeelding over 2 s",
+    "Taking…": "Wordt gemaakt…",
+    "Ready, goes into the logs": "Klaar, gaat mee in de logs",
+    "Ready, goes into the logs — {0}": "Klaar, gaat mee in de logs — {0}",
+    "Not taken: {0}": "Mislukt: {0}",
+    "Busy, try again later": "Bezet, probeer het later opnieuw",
+    "Busy, try again later — {0}": "Bezet, probeer het later opnieuw — {0}",
+    "Turn off the copy of the CarPlay screen first": "Zet eerst de kopie van het CarPlay-scherm uit"
   }
 }

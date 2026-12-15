@@ -148,6 +148,16 @@ patch from before is left for **Remove patch**)
 - **Status:** whether the map is on for that phone type.
 - **Patch** and **Remove patch**, each shown only when it can act: see
   [above](#do-i-need-to-press-patch-or-remove-patch).
+- **Test variant** (CarPlay only, while its patch is on or **Patch** is
+  shown, with a waze-on-cluster that has it): how the patch asks the phone
+  for the cluster's map, for a test in the car: **1 — As now** (the
+  default), **2 — Wide map area** (a wider safe area) or **3 — As in older
+  versions** (the phone asked as before 0.9.11). A choice applies the patch
+  with it and restarts CarPlay (about 30 s; the line under it says so);
+  then open CarPlay and touch nothing. **Patch** keeps the variant chosen.
+  After **Remove patch** the list stays, so **1 — As now** brings the map
+  back as it was; when the head unit's safety net turns a variant off
+  after failed starts, the tool goes back to **1 — As now** by itself.
 - **CarPlay Wi-Fi** (CarPlay only): the Wi-Fi band your iPhone uses.
 - **Zoom out / Zoom in** (Android Auto only): out shows more map, in shows
   bigger text.
@@ -162,6 +172,15 @@ patch from before is left for **Remove patch**)
   word for word (CarPlay's screen connection, the screen grabber), over up
   to three rows so that all of it fits in a photo; with a waze-on-cluster
   that has the copy.
+- **Snapshot of the centre screen:** one picture of the centre screen,
+  taken once CarPlay has been on it for 2 seconds (open CarPlay there within
+  2 minutes); **Save logs** takes it into the file. It holds everything on
+  the screen. The line under it says how it went: `Snapshot: Ready, goes
+  into the logs`, `Not taken: …` with the map service's words, or `Turn off
+  the copy of the CarPlay screen first` while the copy of the centre screen
+  runs (it holds the screen grabber); choose the phone's map on the main
+  page, or stop its test, then take it again. With a waze-on-cluster that
+  has it.
 - **Logs:** opens the Logs page (see below).
 
 **Restart head unit** shows, on the main page and under CarPlay in More,
@@ -385,4 +404,5 @@ Changes in the fork (GPLv3 section 5a): 2026-12-13, DrStranger: the simpler
 page (the main page, the More page, Logs under More), as `package/CHANGELOG.md`
 lists them. 2026-12-14, DrStranger: the HUD map's Size up to 100 % on the F
 Series HUD. 2026-12-14, DrStranger: the copy of the centre screen (On the
-cluster, Screen copy (experimental), Copy).
+cluster, Screen copy (experimental), Copy). 2026-12-15, DrStranger: CarPlay's
+Test variant and the snapshot of the centre screen.

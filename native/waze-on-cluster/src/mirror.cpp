@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
+// 2026-12-15, DrStranger: the main-screen reading for the snapshot, the grabber held back while one is taken.
 #include "mirror.h"
 
 #include <grp.h>
@@ -218,9 +219,20 @@ void Mirror::read_screen(int64_t now_ms, bool deciding)
                  cfg_.screen_port ? screen_words(m) : "not read (mirror_screen_port 0)", ports_text(ports).c_str());
         ports_logged_ms_ = now_ms;
     }
+    if (changed)
+        screen_since_ms_ = now_ms;
     screen_ = m;
     ports_ = ports;
     screen_read_ = true;
+}
+
+SnapshotScreen Mirror::snapshot_screen() const
+{
+    SnapshotScreen s;
+    s.read = cfg_.screen_port != 0;
+    s.carplay = s.read && screen_ == MirrorScreen::CarPlay;
+    s.since_ms = screen_since_ms_;
+    return s;
 }
 
 bool Mirror::make_producer(int64_t now_ms)
@@ -402,7 +414,7 @@ void Mirror::tick(int64_t now_ms, MapFeeds *feeds)
 
     /* the grabber: only while the gate wants it and its FIFO is read */
     grab_->tick(now_ms, gate_.want_grabber() && producer_, producer_ ? producer_->fifo_bytes() : 0,
-                producer_ ? producer_->last_frame_ms() : -1, !swap_due_);
+                producer_ ? producer_->last_frame_ms() : -1, !swap_due_ && !hold_grabber_);
     if (grab_->alive())
         grab_minute_ = true;
     if (render_cpu_.ms < 0 || now_ms - render_cpu_.ms >= ScreenGrab::kCpuSampleMs) {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
+// 2026-12-15, DrStranger: CarPlay's main-screen connection for the snapshot (snapshot_screen), and the
+// grabber held back while a snapshot is taken (hold_grabber).
 /* Mirror: the copy of the centre screen (README.md "Copy of the centre
  * screen"), everything of it the render's main loop needs: main makes one
  * while mirror_fifo is set and calls tick() on every pass after the phone's
@@ -47,7 +49,12 @@
  * and the share of a core the grabber and the render took lately. The
  * minute's log line is written only while there is something to say: a
  * picture decoded, a grabber up, the copy on the cluster, or a start, a
- * failure or a decode error since the last line. */
+ * failure or a decode error since the last line.
+ *
+ * The snapshot of the centre screen (snapshot.h) waits on the same reading
+ * of CarPlay's main-screen connection (snapshot_screen: since when it is
+ * what it is), and while its own grabber runs, main holds this one's start
+ * back (hold_grabber): the two never run at once. */
 #ifndef WOC_MIRROR_H
 #define WOC_MIRROR_H
 
@@ -65,6 +72,7 @@
 #include "mirror_gate.h"
 #include "mirror_setting.h"
 #include "screen_grab.h"
+#include "snapshot.h"
 #include "video_producer.h"
 
 namespace woc {
@@ -117,6 +125,12 @@ public:
     /* Wants a pass at least every 250 ms: the screen decides, a grabber is
      * there or waits to start, or the producer is still to go. */
     bool busy() const;
+    /* While on, no grabber is started (one running goes on): main's, while
+     * the snapshot's grabber runs. */
+    void hold_grabber(bool on) { hold_grabber_ = on; }
+    /* CarPlay's main-screen connection as last read, for the snapshot: not
+     * read at all with mirror_screen_port 0. */
+    SnapshotScreen snapshot_screen() const;
 
     /* The status line's fields, each with its comma first (control.h):
      * source (the cluster's: "phone" or "mirror"), mirror, mirror_state,
@@ -164,6 +178,7 @@ private:
     MirrorWhy held_ = MirrorWhy::None;
 
     MirrorScreen screen_ = MirrorScreen::Unknown;
+    int64_t screen_since_ms_ = -1;          /* the reading screen_ changed to what it is */
     int64_t screen_read_ms_ = -1;
     bool screen_read_ = false;              /* read at least once */
     unsigned screen_connected_ = 0, screen_absent_ = 0;   /* each change into it */
@@ -175,6 +190,7 @@ private:
     double crop_off_pct_ = 0;
     bool remake_ = false;                   /* a crop chosen: made again at the next tick */
     bool swap_due_ = false;                 /* the producer made again once the grabber is gone */
+    bool hold_grabber_ = false;             /* no grabber started: a snapshot's runs */
     /* The copy kept on the cluster with the old producer's last picture
      * until the new one's first, at most until then; -1: not. */
     int64_t bridge_until_ms_ = -1;

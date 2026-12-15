@@ -173,6 +173,23 @@
     "{0} fps": "{0} καρέ/δ",
     "Test without CarPlay ({0} min)": "Δοκιμή χωρίς CarPlay ({0} λεπ.)",
     "Stop the test ({0} min left)": "Διακοπή δοκιμής (ακόμη {0} λεπ.)",
-    "Copy: {0}": "Αντίγραφο: {0}"
+    "Copy: {0}": "Αντίγραφο: {0}",
+    "Test variant": "Παραλλαγή για δοκιμή",
+    "1 — As now": "1 — Όπως τώρα",
+    "2 — Wide map area": "2 — Ευρεία περιοχή χάρτη",
+    "3 — As in older versions": "3 — Όπως σε παλαιότερες εκδόσεις",
+    "CarPlay restarts (about 30 s).": "Το CarPlay επανεκκινείται (περίπου 30 δ).",
+    "Then open CarPlay and touch nothing": "Μετά ανοίξτε το CarPlay και μην αγγίζετε τίποτα",
+    "Snapshot of the centre screen": "Στιγμιότυπο κεντρικής οθόνης",
+    "Everything on the screen goes into the snapshot": "Στο στιγμιότυπο μπαίνουν όλα όσα είναι στην οθόνη",
+    "Snapshot: {0}": "Στιγμιότυπο: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Ανοίξτε το CarPlay στην κεντρική οθόνη — στιγμιότυπο σε 2 δ",
+    "Taking…": "Λήψη…",
+    "Ready, goes into the logs": "Έτοιμο, θα μπει στα αρχεία καταγραφής",
+    "Ready, goes into the logs — {0}": "Έτοιμο, θα μπει στα αρχεία καταγραφής — {0}",
+    "Not taken: {0}": "Απέτυχε: {0}",
+    "Busy, try again later": "Απασχολημένο, δοκιμάστε αργότερα",
+    "Busy, try again later — {0}": "Απασχολημένο, δοκιμάστε αργότερα — {0}",
+    "Turn off the copy of the CarPlay screen first": "Απενεργοποιήστε πρώτα το αντίγραφο οθόνης CarPlay"
   }
 }

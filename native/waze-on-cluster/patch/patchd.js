@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: hud-size saved as asked: the render
-// holds it to the widest its HUD shows.
+// holds it to the widest its HUD shows. 2026-12-15, DrStranger: CarPlay's views (apply's "view", saved in
+// carplay-view; status "view" and "view_applied"; editState against the chosen view's plan), the session
+// commands among the DLT markers, the DLT follow opened ahead of patchd's own carplay restart; map saved
+// again after boot recovery turned a view's plan off or a view change failed; the logs socket's screen.
 /* patchd — the root helper that applies and reverts the carplay and Android
  * Auto patches when the iDrive app asks, so no shell is needed. It is the
  * same model as mgu-updater: a root daemon on a /dev/shm socket
@@ -32,12 +35,21 @@
  *
  * Protocol (newline-delimited JSON, one object per line):
  *   app -> patchd  {"cmd":"status"}
- *                  {"cmd":"apply","panel":"high"|"mid","mode":"fifo"|"udp"|"avb"}
+ *                  {"cmd":"apply","panel":"high"|"mid","mode":"fifo"|"udp"|"avb","view":"map"|"wide"|"classic"}
  *                    all modes apply the variant gate + self-start; they differ
  *                    only in the sink. avb = stock avb:// sink (the mode the app
  *                    applies; the render joins the media bus); udp = udp://
  *                    stream sink (the bridge accepts a stream where it rejects a
- *                    file); fifo = file:// FIFO sink
+ *                    file); fifo = file:// FIFO sink.
+ *                    view (CarPlay's view, PATCH.md "Views"; safe_area.js): map,
+ *                    the plan as it is; wide, with the full page's safe area
+ *                    (504x368+286+72); classic, with the URL edits left stock
+ *                    and that safe area. Given, it is saved (VIEW_FILE) and
+ *                    planned; absent (or null), the saved one is, map when none
+ *                    was ever chosen. Any other view is refused, and so is a
+ *                    view other than the saved one within VIEW_SPACING_MS of
+ *                    the last change. The apply plans and restarts carplay as
+ *                    any apply does, also over a patch of another view.
  *                  {"cmd":"revert"}
  *                  {"cmd":"aa-apply"} | {"cmd":"aa-revert"}   the Android Auto patch
  *                  {"cmd":"aa-density","value":n} | {"cmd":"aa-card","value":"shown"|"hidden"}
@@ -54,14 +66,20 @@
  *                                   the capture service's log ("capture")
  *                                   (to the asker, read-only). LOGS_SOCK
  *                                   (root:systemd-journal, 0660: Save logs)
- *                                   takes this command and kombi-net alone, one
- *                                   a connection; to logs it answers with the
- *                                   lines and health only
+ *                                   takes this command, kombi-net and screen
+ *                                   alone, one a connection; to logs it answers
+ *                                   with the lines and health only
  *                  {"cmd":"kombi-net"}   LOGS_SOCK only: kombi-net.txt's text
  *                                   (logs_extra.js kombiNet), collected now
  *                                   by read-only, time-bounded commands, one
  *                                   collection at a time; the asker closing
  *                                   or patchd stopping kills it
+ *                  {"cmd":"screen"} LOGS_SOCK only: the centre screen's
+ *                                   snapshot (/run/waze-on-cluster/screen.jpg,
+ *                                   0640, the render's), read as root with
+ *                                   Save logs' checks: {"ev":"screen",
+ *                                   "jpeg":<base64>} | "none":true |
+ *                                   "error":<why> (logs_extra.js screenAnswer)
  *                  {"cmd":"cluster","on":0|1}
  *                  {"cmd":"hud","on":0|1}
  *                  {"cmd":"hud-size","hud_width_pct":0|20..100}   (saved as asked: the
@@ -108,7 +126,8 @@
  *                                   (capture-reply to the asker; every client gets
  *                                   ev capture, also once a second)
  *   patchd -> app  {"ev":"status","state":...,"panel":...,"mode":...,"res":...,"safe":...,"reason":...,"carplay":...,
- *                   "pending":...,"conflict":...,"removable":...,"busy":...,"restart":...,"aa":...}
+ *                   "pending":...,"conflict":...,"removable":...,"busy":...,"restart":...,"aa":...,
+ *                   "view":...,"view_applied":...}
  *                    state: original | patched | unknown | busy | error
  *                    removable: Remove patch would change carplay now (a
  *                    patch of ours on disk, waiting for a restart or not);
@@ -125,6 +144,17 @@
  *                    version's patch outdated; any other safe area (--safe,
  *                    full, an earlier release's) is reported as it is. The
  *                    "logs" reply carries the safe area as it is.
+ *                    view: the view saved ("map" when none was ever chosen);
+ *                    view_applied: the view the running patched carplay was
+ *                    planned with, or null when it does not run the patch or
+ *                    its plan is not known. safe is null also while it is the
+ *                    safe area of the saved view's plan and the URL edits read
+ *                    as that plan's: a correct wide or classic plan reads as
+ *                    up to date. A patch no view plans is reported as above;
+ *                    one of another view than the saved one carries its safe
+ *                    area. An apply's view is saved once its operation runs:
+ *                    the busy status that starts it still says the view
+ *                    before, the status that ends it (or any later) the new.
  *                    carplay (after an apply/revert that changed the binary):
  *                    restarted | deferred (takes effect at the next head-unit
  *                    start; state is unknown with that reason until then)
@@ -246,6 +276,13 @@ var RESTART_FILE = path.join(STATE_DIR, 'restart-requested');
  * per DENSITY_SPACING_MS. A head-unit restart at most one per
  * REBOOT_SPACING_MS, across patchd restarts too. */
 var DENSITY_SPACING_MS = parseInt(process.env.WOC_DENSITY_SPACING_MS, 10) || 10000;
+/* CarPlay's view (PATCH.md "Views"), as the owner last chose it, kept across
+ * restarts of patchd and of the head unit (its plan's arguments, in the
+ * plan record, hold it too); a change of it re-plans and restarts carplay,
+ * at most one per VIEW_SPACING_MS. */
+var safeArea = require('./safe_area.js');
+var VIEW_FILE = path.join(STATE_DIR, 'carplay-view');
+var VIEW_SPACING_MS = parseInt(process.env.WOC_VIEW_SPACING_MS, 10) || DENSITY_SPACING_MS;
 var REBOOT_SPACING_MS = 10 * 60 * 1000;
 /* The deploy tool SIGKILLs a hook after 120 s (mgu-deploy hookTimeoutMs).
  * A hook ends by HOOK_DEADLINE_MS: every command it runs is cut to what is
@@ -268,6 +305,7 @@ var busy = null;             /* the target an operation runs for: 'carplay' | 'a
 var rebooting = false;       /* a reboot was requested; ignore further requests */
 var quitting = false;        /* SIGTERM: finish the active patch operation */
 var lastDensityAt = -Infinity;
+var lastViewAt = -Infinity;  /* when the last view change was taken (monotonic) */
 var aaError = null;          /* why the last Android Auto change failed, until one succeeds */
 var restartFail = null;      /* the last restart that failed: {code, reason}, until the next is taken */
 
@@ -675,6 +713,10 @@ var CARPLAY_MARKERS = [
     'Projection Bridge successfully configured',                   /* sink accepted */
     'Projection Bridge configuration failed',                      /* sink rejected/open failed */
     'ShowUI', 'instrumentcluster', 'StopUI', 'ForceKeyframe', 'setStreamStatus',
+    /* the session's commands and the screens CarPlay describes to the phone:
+     * which screen the phone puts what on (the centre's route overview) */
+    'modesChanged', 'requestUI', 'suggestUI', 'changeModes', 'updateViewArea', 'altScreen', 'uiContext',
+    'displayPanels', 'showsInstruments',
 ];
 function isMarker(line) {
     for (var i = 0; i < CARPLAY_MARKERS.length; i++)
@@ -799,8 +841,10 @@ function writePending(t, action, run, extra) {
 }
 
 /* The CarPlay state the edit lines of a patcher status say (status or
- * overlay): {state, mode, reason, res, safe, mapurl, panel, ours}. */
-function editState(text, known) {
+ * overlay), against the view chosen (savedView): {state, mode, reason, res,
+ * safe, safeDefault, mapurl, panel, ours, views (those whose plan the
+ * patch is: safe_area.js viewsOf)}. */
+function editState(text, known, view) {
     var variant = /^variant:\s+PATCHED -> IC_(HIGH|MID)/m.exec(text);
     var redirect = /^sink:\s+REDIRECTED -> (\S+)/m.exec(text);
     var sinkRedirected = !!redirect;
@@ -820,13 +864,20 @@ function editState(text, known) {
         : e5 === 'PATCHED' || e6 === 'PATCHED' ? 'map' : e5 === 'ORIGINAL' || e6 === 'ORIGINAL' ? 'off' : null;
     var state, mode = null, reason = null;
     var res = resMatch ? resMatch[1] : null;
-    /* The advertised safe area as "WxH+X+Y", and whether it is the default
-     * this version plans for that size on this build (the ShowUI URL edit
-     * found or not). A patched binary with another safe area than the one
+    /* The advertised safe area as "WxH+X+Y", and whether it is the one
+     * CarPlay's Patch button plans for the chosen view: where the URL edits
+     * and the safe area are some view's plan, that view's (a correct wide or
+     * classic plan is up to date, a plan of another view than the chosen
+     * one is not); where they are none, the default this version plans for
+     * that size on this build (the ShowUI URL edit found or not), as before
+     * the views. A patched binary with another safe area than the one
      * CarPlay's Patch button writes is still patched; the app offers that
      * button. */
     var safe = safeMatch ? safeMatch[1] + '+' + safeMatch[2] + '+' + safeMatch[3] : null;
-    var safeDefault = !!safe && safe === require('./safe_area.js').defaultSafeKey(res, !/^showui:\s+NOT APPLIED/m.test(text));
+    var showuiFound = !/^showui:\s+NOT APPLIED/m.test(text);
+    function word(e) { return e === 'ORIGINAL' ? 'original' : e === 'PATCHED' ? 'patched' : e === 'PATCHED WITH ETA' ? 'eta' : null; }
+    var views = safe ? safeArea.viewsOf(word(e5), word(e6), res, safe, showuiFound) : [];
+    var safeDefault = !!safe && (views.length ? views.indexOf(view || safeArea.DEFAULT_VIEW) >= 0 : safe === safeArea.defaultSafeKey(res, showuiFound));
     var resOk = !variant || variant[1] !== 'HIGH' || !!resMatch;
     if (!known) state = 'unknown';
     else if (variant && selfstart && resOk && (sinkRedirected || sinkOriginal)) {
@@ -845,7 +896,7 @@ function editState(text, known) {
     else if (/^variant:\s+ORIGINAL/m.test(text) && sinkOriginal) state = 'original';
     else state = 'unknown';
     return { state: state, mode: mode, reason: reason, res: res, safe: safe, safeDefault: safeDefault, mapurl: mapurl, panel: variant ? variant[1].toLowerCase() : null,
-             ours: !!(variant || selfstart || resMatch || sinkRedirected) };
+             ours: !!(variant || selfstart || resMatch || sinkRedirected), views: views };
 }
 
 var cpCache = null;          /* { st, key, pid } */
@@ -865,6 +916,8 @@ function statusStatKey(t) {
     var ip = inmem.paths(t.name);
     var files = [t.target, t.target + '.woc-orig', record.recordPath(t.target), t.pending,
         ip.record, ip.plan, ip.env, ip.result, ip.err];
+    /* the view chosen, which the state is read against */
+    if (t === CP) files.push(VIEW_FILE);
     if (t === AA) {
         files.push(AAPD_CONF, AAPD_CONF + '.woc-orig', AA_DPI_FILE, AA_CARD_FILE, AA_CROP_ENV);
         if (ip.copies && ip.copies[0]) files.push(ip.copies[0].state, ip.copies[0].run);
@@ -943,7 +996,7 @@ function readState(cb, fresh, low) {
          * keeps the stock geometry by design. mode distinguishes the capture
          * sink: stock avb:// the media bus the render joins, udp:// the
          * stream sink the bridge accepts, file:// the FIFO. */
-        var es = editState(text, known), state = es.state, mode = es.mode, reason = es.reason, res = es.res, safe = es.safe, mapurl = es.mapurl;
+        var es = editState(text, known, savedView()), state = es.state, mode = es.mode, reason = es.reason, res = es.res, safe = es.safe, mapurl = es.mapurl;
         /* What keeps the tool from arming the patch by itself: a head unit
          * that refuses our parts, a binary the patcher cannot patch (an edit
          * site not found, or one it does not recognise), one something else
@@ -970,7 +1023,7 @@ function readState(cb, fresh, low) {
                         conflict: conflict, coding: coding, binary: binary, known: known, backup: hasBackup, restorable: restorable, recovered: recovered(TARGET),
                         otherBuild: !!other, replaced: replaced,
                         ours: es.ours, foreign: foreign, unreadable: !!(err && !text),
-                        complete: !err && /^end:\s+complete$/m.test(text), _pid: 0 };
+                        complete: !err && /^end:\s+complete$/m.test(text), viewApplied: null, _pid: 0 };
         st.diskConflict = conflict;
         inmemOverlay(CP, st, low, function () {
             if (!st.unreadable && statusStatKey(CP) === keyBefore) cpCache = { st: st, key: keyBefore, pid: st._pid || 0 };
@@ -1043,6 +1096,8 @@ function inmemOverlay(t, st, low, cb) {
                 st.reason = 'the patch in memory is not armed for ' + t.name + '\'s next start (' + (((inmem.armError(t.name) || '') + '').trim() || 'see the journal') + ')';
             } else if (running) {
                 st.state = es.state; st.mode = es.mode; st.reason = es.reason; st[t.svc] = null;
+                /* the view carplay's running plan was made with, by its arguments */
+                if (t === CP) st.viewApplied = es.state === 'patched' ? safeArea.viewOf(cur.args) : null;
                 /* aapd runs the plan; a crop override the render reads at
                  * its start still waits for the head-unit start. */
                 var waiting = t === AA ? readPending(AA) : null;
@@ -1066,7 +1121,7 @@ function inmemOverlay(t, st, low, cb) {
 /* What the edit lines of carplay's overlay say: the state, and the fields
  * the status shows. */
 function cpOverlayState(text) {
-    var es = editState(text, true);
+    var es = editState(text, true, savedView());
     return { state: es.state, mode: es.mode, reason: es.reason, show: { panel: es.panel, res: es.res, safe: es.safe, safeDefault: es.safeDefault, mapurl: es.mapurl } };
 }
 
@@ -1254,6 +1309,7 @@ function status(extra, aaExtra, opts) {
         var cpBusy = busy === 'carplay';
         /* safe: null for the default (the protocol, above) */
         var msg = { ev: 'status', state: cpBusy ? 'busy' : st.state, panel: st.panel, mode: st.mode, res: st.res, safe: st.safeDefault ? null : st.safe, mapurl: st.mapurl,
+                    view: savedView(), view_applied: st.viewApplied || null,
                     removable: !!(st.restorable || st.removable), busy: busy || (rebooting ? 'restart' : null), restart: restartMsg() };
         if (!cpBusy && st.reason) msg.reason = st.reason;
         if (!cpBusy && st.carplay) msg.carplay = st.carplay;
@@ -1722,6 +1778,7 @@ var followState = 'off';     /* the follow as the capture service last said */
 var followLogged = 'DLT follow: off';
 var followApp = null;        /* the session followed: { name, pid, since } */
 var sessionSeen = 0;         /* when a session last ran */
+var followAheadUntil = 0;    /* the follow opened ahead of patchd's carplay restart is kept until then (followAhead) */
 function dltWanted() { return !quitting && (captureWindow || followState === 'open'); }
 function followSeen(st) {
     followState = st.follow;
@@ -1738,12 +1795,53 @@ function followSync() {
         if (!followApp || followApp.name !== session.name || followApp.pid !== session.pid) followApp = { name: session.name, pid: session.pid, since: now };
         sessionSeen = now;
     }
-    if (followApp && now - sessionSeen < SESSION_END_MS) {
+    if (followApp && (now - sessionSeen < SESSION_END_MS || now < followAheadUntil)) {
         captureCommand({ cmd: 'follow', app: followApp.name, session: followApp.name + '-' + followApp.pid + '-' + followApp.since }, function () {});
     } else if (followState !== 'off') {
         followApp = null;
         captureCommand('unfollow', function (st) { if (st.state === 'unavailable') log('DLT follow: not ended yet (' + st.error + ')'); });
     } else followApp = null;
+}
+
+/* The DLT follow opened ahead of patchd's own restart of carplay, so the
+ * lines the new carplay logs from its start, the session's commands as the
+ * phone connects among them, are kept: the follow of carplay's app is asked
+ * for before the old carplay is killed, under a session key of its own
+ * (pid 0: no process yet), and kept, with no session, for
+ * FOLLOW_AHEAD_KEEP_MS (a wireless phone takes a while to come back); once
+ * the new carplay is up, after FOLLOW_AFTER_START_MS (its DLT contexts
+ * registered), it is asked for again under a new key, so the capture
+ * service raises that carplay's Cinemo contexts. A session followSync
+ * finds takes over as ever (another key: the contexts are raised again,
+ * which a raise that came too early leaves to it). The restart waits for
+ * the follow at most FOLLOW_AHEAD_MS: open, refused, or a capture service
+ * that does not answer. cb() then. */
+var FOLLOW_AHEAD_MS = parseInt(process.env.WOC_FOLLOW_AHEAD_MS, 10) || 2000;
+var FOLLOW_AHEAD_KEEP_MS = parseInt(process.env.WOC_FOLLOW_AHEAD_KEEP_MS, 10) || 90000;
+var FOLLOW_AFTER_START_MS = parseInt(process.env.WOC_FOLLOW_AFTER_START_MS, 10) || 2000;
+function followAhead(why, cb) {
+    if (quitting || !projection) { if (cb) cb(); return; }
+    var now = monoMs(), until = now + FOLLOW_AHEAD_MS;
+    followApp = { name: 'carplay', pid: 0, since: now };
+    followAheadUntil = now + FOLLOW_AHEAD_KEEP_MS;
+    log('DLT follow: asked for ' + why);
+    captureCommand({ cmd: 'follow', app: followApp.name, session: followApp.name + '-' + followApp.pid + '-' + followApp.since }, function check(st) {
+        if (!cb) return;
+        /* the restart goes on outside captureCommand's reply handler, whose
+         * catch would swallow a throw of it and leave the operation busy */
+        if (st.state === 'unavailable' || st.follow === 'open' || st.follow === 'refused' || monoMs() >= until) { var c = cb; cb = null; setImmediate(c); return; }
+        setTimeout(function () { captureCommand('status', check); }, 200);
+    });
+}
+/* After patchd's restart of carplay: the follow asked for again for the new
+ * carplay, unless a session of it that followSync found since took over, or
+ * the follow ended. */
+function followAfterStart() {
+    var started = monoMs();
+    setTimeout(function () {
+        if (quitting || !followApp || monoMs() >= followAheadUntil || (followApp.pid !== 0 && followApp.since >= started)) return;
+        followAhead('the restarted carplay');
+    }, FOLLOW_AFTER_START_MS);
 }
 
 /* The capture service (dlt_capture.js) runs in this daemon when its unit
@@ -2070,14 +2168,59 @@ function revert(noRestart, dropBackup, done) { revertFile(CP, noRestart, dropBac
  * with the error in the status, and is tried again at the next head-unit
  * start (its boot step, the watcher) or by its Patch button. */
 
-/* The plan's arguments for the patcher: the panel and the sink of the
+/* The plan's arguments for the patcher: the panel, the sink of the
  * mode (avb: the stock sink; udp: the stream sink this tool receives;
- * fifo: the file:// FIFO). */
-function planArgs(panel, mode) {
-    var args = ['--panel', panel];
+ * fifo: the file:// FIFO) and the view's (safe_area.js viewArgs: map adds
+ * none, so its arguments are the ones releases before the views planned
+ * with). null for a view that is none of safe_area.js VIEWS. */
+function planArgs(panel, mode, view) {
+    var args = ['--panel', panel], extra = safeArea.viewArgs(panel, view === undefined ? safeArea.DEFAULT_VIEW : view);
+    if (!extra) return null;
     if (mode === 'udp') args.push('--sink', 'udp://127.0.0.1:' + UDP_PORT + '?mime_type=video/H264');
     else if (mode !== 'avb') args.push('--capture', FIFO);
-    return args;
+    return args.concat(extra);
+}
+
+/* CarPlay's view as the owner last chose it (VIEW_FILE); without one, the
+ * view the plan record's arguments plan (a record this version made), and
+ * DEFAULT_VIEW (map) when none was ever chosen. Once boot recovery turned
+ * off the plan of a view other than map that is still the one saved (or
+ * none is), map is saved, the way back (PATCH.md "Views"): Patch, the
+ * install and the app then plan map, not again the view that failed. Not
+ * while CarPlay's operation runs: its apply has saved the view it plans
+ * and replaces that record. */
+var viewSaveFailed = null;
+function savedView() {
+    var v = (readText(VIEW_FILE) || '').trim(), rec = inmem.readRecord('carplay');
+    var off = rec && rec.enabled === false && rec.by === 'recovery' ? safeArea.viewOf(rec.args) : null;
+    if (off && off !== safeArea.DEFAULT_VIEW && busy !== 'carplay' && (v === off || safeArea.VIEWS.indexOf(v) < 0)) {
+        try {
+            saveFile(VIEW_FILE, safeArea.DEFAULT_VIEW + '\n');
+            viewSaveFailed = null;
+            log('CarPlay view: ' + safeArea.DEFAULT_VIEW + ' chosen (boot recovery turned the ' + off + ' plan off after ' +
+                (rec.fails || 1) + ' failed head-unit start' + (rec.fails === 1 ? '' : 's') + ')');
+        } catch (e) {
+            if (viewSaveFailed !== e.message) log('CarPlay view: saving ' + safeArea.DEFAULT_VIEW + ' after boot recovery failed: ' + e.message);
+            viewSaveFailed = e.message;
+        }
+        return safeArea.DEFAULT_VIEW;
+    }
+    if (safeArea.VIEWS.indexOf(v) >= 0) return v;
+    return (rec && safeArea.viewOf(rec.args)) || safeArea.DEFAULT_VIEW;
+}
+
+/* After an apply that changed the view and failed: the view asked for stays
+ * saved only while the record holds its plan made (the next start arms it;
+ * trial and boot recovery guard it as any plan), else the one saved before
+ * (was) is again, so Patch does not plan the failed view again. */
+function viewAfterFailure(view, was, why) {
+    var rec = inmem.readRecord('carplay');
+    if (rec && rec.enabled === true && !rec.needsPlan && safeArea.viewOf(rec.args) === view) return;
+    try {
+        saveFile(VIEW_FILE, was + '\n');
+        invalidateStatusCache(CP);
+        log('CarPlay view: back to ' + was + ' (the apply of ' + view + ' failed: ' + String(why).slice(0, 200) + ')');
+    } catch (e) { log('CarPlay view: putting ' + was + ' back failed: ' + e.message); }
 }
 
 /* Android Auto's: aapd.conf and the owner's density and turn-card
@@ -2245,13 +2388,18 @@ function activate(t, action, noRestart, done, planText, keepPending, run) {
                 done(null, null, 'deferred');
                 return;
             }
-            restartUnit(t, function (rErr) {
-                if (rErr) { done(rErr, null, null); return; }
-                afterStart(t, action, function (pid2, mem2) {
-                    var good = action === 'apply' ? runsPatch(t, pid2, mem2) : mem2 === 'stock';
-                    log(t.name + ' restarted (MainPID ' + pid2 + '); its memory reads ' + (mem2 || 'unreadable') + ' at the edit sites');
-                    done(good ? null : new Error(t.name + ' restarted but runs ' + (mem2 || 'unknown') + ' bytes at the edit sites; see ' + inmem.paths(t.name).result), null, 'restarted');
-                }, 0, planText);
+            /* carplay's DLT follow first (followAhead), so its new start's
+             * lines are kept */
+            (t === CP ? function (go) { followAhead('ahead of the carplay restart', go); } : function (go) { go(); })(function () {
+                restartUnit(t, function (rErr) {
+                    if (rErr) { done(rErr, null, null); return; }
+                    if (t === CP) followAfterStart();
+                    afterStart(t, action, function (pid2, mem2) {
+                        var good = action === 'apply' ? runsPatch(t, pid2, mem2) : mem2 === 'stock';
+                        log(t.name + ' restarted (MainPID ' + pid2 + '); its memory reads ' + (mem2 || 'unreadable') + ' at the edit sites');
+                        done(good ? null : new Error(t.name + ' restarted but runs ' + (mem2 || 'unknown') + ' bytes at the edit sites; see ' + inmem.paths(t.name).result), null, 'restarted');
+                    }, 0, planText);
+                });
             });
         });
     }, planText);
@@ -2334,11 +2482,13 @@ function inmemHook(which, cb) {
             return;
         }
         /* An install plans the user's own choices again (the arguments an
-         * enabled plan was made with), with this version's edits. Any build
-         * whose sites the patcher finds and verifies is planned, on trial
-         * until it ran healthy on this car. */
+         * enabled plan was made with, with the view saved), with this
+         * version's edits. Any build whose sites the patcher finds and
+         * verifies is planned, on trial until it ran healthy on this car. */
         var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;
-        inmemApply(CP, keep || planArgs('high', 'avb'), true, function (err, roErr, activation, conflict2, why) {
+        var view = savedView(), args = (keep && safeArea.withView(keep, view)) || planArgs('high', 'avb', view);
+        log(which + ': CarPlay apply: view ' + view);
+        inmemApply(CP, args, true, function (err, roErr, activation, conflict2, why) {
             if (roErr) log('WARNING: ' + roErr.message + ' — the next head-unit start mounts / read-only again');
             if (conflict2) { out(0, 'carplay left as it is: ' + conflict2, conflict2); return; }
             if (err) { out(1, 'applying the map patch failed: ' + err.message); return; }
@@ -2678,7 +2828,7 @@ function logsReply(sock) {
         readState(function (st) {
             readAaState(function (aa) {
                 reply(sock, Object.assign(logsRings(), { dlt: dlt, patch: st.state, panel: st.panel, mode: st.mode, res: st.res, safe: st.safe,
-                                                         mapurl: st.mapurl, aa: aaMsg(aa) }));
+                                                         mapurl: st.mapurl, view: savedView(), view_applied: st.viewApplied || null, aa: aaMsg(aa) }));
             }, false);
         }, false);
     });
@@ -2703,10 +2853,14 @@ function kombiNetReply(sock) {
     sock.on('close', function () { if (kombiAbort === abort) { kombiAbort = null; abort(); } });
 }
 
-/* LOGS_SOCK: one {"cmd":"logs"} or {"cmd":"kombi-net"} a connection,
- * answered and closed; nothing else is read from it, and its clients get no
- * other message. The logs reply is the rings alone (logsRings), at once:
- * Save logs reads the patches' state itself. */
+/* LOGS_SOCK: one {"cmd":"logs"}, {"cmd":"kombi-net"} or {"cmd":"screen"}
+ * a connection, answered and closed; nothing else is read from it, and its
+ * clients get no other message. The logs reply is the rings alone
+ * (logsRings), at once: Save logs reads the patches' state itself. The
+ * screen reply is the centre screen's snapshot, which the render keeps
+ * 0640 (its own user and group), as root reads it with Save logs' checks
+ * (logs_extra.js screenAnswer: a regular file, never through a link, a
+ * JPEG of at most 2 MB). */
 function acceptLogs(sock) {
     var buf = '', asked = false;
     sock.setEncoding('utf8');
@@ -2720,6 +2874,11 @@ function acceptLogs(sock) {
         try { msg = JSON.parse(buf.slice(0, i)); } catch (e) { /* not a request */ }
         asked = true;
         if (msg && msg.cmd === 'kombi-net') return kombiNetReply(sock);
+        if (msg && msg.cmd === 'screen') {
+            reply(sock, Object.assign({ ev: 'screen' }, require('./logs_extra.js').screenAnswer()));
+            sock.end();
+            return;
+        }
         if (!msg || msg.cmd !== 'logs') { sock.destroy(); return; }
         reply(sock, logsRings());
         sock.end();
@@ -2801,6 +2960,21 @@ function handle(line, sock) {
         return;
     }
 
+    /* CarPlay's view: the one asked for, else the one saved. A view other
+     * than the saved one is a change, at most one per VIEW_SPACING_MS; a
+     * refused one changes nothing. */
+    var asked = msg.cmd === 'apply' && msg.view !== undefined && msg.view !== null;
+    if (asked && safeArea.VIEWS.indexOf(msg.view) < 0) {
+        log('apply refused: view ' + String(JSON.stringify(msg.view)).slice(0, 40) + ' is not one of ' + safeArea.VIEWS.join(', '));
+        refuse('view must be ' + safeArea.VIEWS.join(', ').replace(/, (\w+)$/, ' or $1'));
+        return;
+    }
+    var saved = msg.cmd === 'apply' ? savedView() : null, view = asked ? msg.view : saved, change = asked && view !== saved;
+    if (change && monoMs() - lastViewAt < VIEW_SPACING_MS) {
+        log('apply refused: CarPlay view ' + view + ' asked moments after the last change');
+        refuse('view changed moments ago; try again in a few seconds');
+        return;
+    }
     var hu = (msg.cmd === 'apply' || msg.cmd === 'aa-apply') && headUnit.refused();
     if (hu) { log(msg.cmd + ' refused: ' + hu); refuse(hu); return; }
     if (/^(aa-)?(apply|revert)$/.test(msg.cmd) && headUnit.variant() === 'HIGHF') highfMark(/^aa-/.test(msg.cmd) ? AA : CP, 'user');
@@ -2811,7 +2985,18 @@ function handle(line, sock) {
         operate('carplay', msg.cmd === 'apply' ? 'applying' : 'reverting',
             msg.cmd === 'apply' ? function (cb) {
                 if (panel !== 'high' && panel !== 'mid') { cb(new Error('panel must be high or mid')); return; }
-                inmemApply(CP, planArgs(panel, mode), false, function (e, r, a, conflict, why) { cb(e || (conflict || why ? new Error(conflict || why) : null), r, a); });
+                if (asked) {
+                    try { saveFile(VIEW_FILE, view + '\n'); } catch (e) { cb(new Error('saving the CarPlay view failed: ' + e.message)); return; }
+                    if (change) lastViewAt = monoMs();
+                    invalidateStatusCache(CP);
+                    log('CarPlay view: ' + view + ' chosen');
+                }
+                log('CarPlay apply: panel ' + panel + ', mode ' + mode + ', view ' + view + (change ? ' (was ' + saved + ')' : ''));
+                inmemApply(CP, planArgs(panel, mode, view), false, function (e, r, a, conflict, why) {
+                    var err = e || (conflict || why ? new Error(conflict || why) : null);
+                    if (err && change) viewAfterFailure(view, saved, err.message);
+                    cb(err, r, a);
+                });
             } : function (cb) { inmemRevert(CP, false, false, cb); });
     } else if (msg.cmd === 'aa-apply') {
         operate('aa', 'applying', aaEnable);

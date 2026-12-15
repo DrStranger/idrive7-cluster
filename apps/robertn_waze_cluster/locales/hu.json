@@ -173,6 +173,23 @@
     "{0} fps": "{0} kép/s",
     "Test without CarPlay ({0} min)": "Teszt CarPlay nélkül ({0} perc)",
     "Stop the test ({0} min left)": "Teszt leállítása (még {0} perc)",
-    "Copy: {0}": "Másolat: {0}"
+    "Copy: {0}": "Másolat: {0}",
+    "Test variant": "Kipróbálandó változat",
+    "1 — As now": "1 — Mint most",
+    "2 — Wide map area": "2 — Széles térképterület",
+    "3 — As in older versions": "3 — Mint a régebbi verziókban",
+    "CarPlay restarts (about 30 s).": "A CarPlay újraindul (kb. 30 mp).",
+    "Then open CarPlay and touch nothing": "Ezután nyissa meg a CarPlayt, és ne érjen semmihez",
+    "Snapshot of the centre screen": "Pillanatkép a középső képernyőről",
+    "Everything on the screen goes into the snapshot": "A képernyőn látható minden bekerül a pillanatképbe",
+    "Snapshot: {0}": "Pillanatkép: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Nyissa meg a CarPlayt a középső képernyőn — kép 2 mp múlva",
+    "Taking…": "Készül…",
+    "Ready, goes into the logs": "Kész, bekerül a naplókba",
+    "Ready, goes into the logs — {0}": "Kész, bekerül a naplókba — {0}",
+    "Not taken: {0}": "Nem sikerült: {0}",
+    "Busy, try again later": "Foglalt, próbálja később",
+    "Busy, try again later — {0}": "Foglalt, próbálja később — {0}",
+    "Turn off the copy of the CarPlay screen first": "Előbb kapcsolja ki a CarPlay képernyő másolatát"
   }
 }

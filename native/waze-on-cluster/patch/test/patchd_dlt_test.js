@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the session's commands and the screens'
+// descriptions kept as carplay markers; the logs socket's screen.
 /* Proves patchd's dlt-receive health ("dlt" in the logs reply) against a fake
  * dlt-receive: a persistent connect failure (counted, bounded stderr, one log
  * line per streak), DLT data arriving (state, counters, the client's own
  * "~DLT~" lines kept apart from DLT data, routing into the rings), a run that
- * ends after data (per-run state reset), and a missing binary. The capture's
+ * ends after data (per-run state reset), and a missing binary. The CarPlay
+ * session's commands (modesChanged, requestUI, ...) and the screens' words
+ * (altScreen, displayPanels, ...) are marker lines, kept in both rings. The capture's
  * state is asked each second while a client is connected, or a capture opens
  * or is open, also through a failed status, and not otherwise. Runs the real
  * patchd.js on a temporary socket with a short retry delay. Every patchd it
  * starts is stopped when it exits, also on a failure or exception; it checks
  * that by running itself with an injected fault. The logs socket answers
- * logs and kombi-net (one collection at a time, logs answered meanwhile)
- * and nothing else.
+ * logs, kombi-net (one collection at a time, logs answered meanwhile) and
+ * screen (the centre screen's snapshot as root reads it: base64, none, or
+ * why not) and nothing else.
  *
  *   node patchd_dlt_test.js
  */
@@ -420,6 +425,36 @@ async function followRaces() {
     fake.server.close();
 }
 
+/* The logs socket's screen: the centre screen's snapshot, which the render
+ * keeps 0640, as root reads it with Save logs' checks (logs_extra.js
+ * screenAnswer): a JPEG as base64, none, or why not (not a JPEG, through a
+ * link: none), one a connection. */
+async function screenCase() {
+    var root = path.join(dir, 'logs-root'), shot = path.join(root, 'run', 'waze-on-cluster', 'screen.jpg');
+    fs.mkdirSync(path.dirname(shot), { recursive: true });
+    var p = startPatchd('s', path.join(dir, 'no-dlt-receive'), { WOC_LOGS_ROOT: root, WOC_CAPTURE_SOCK: path.join(dir, 'no-capture.sock') });
+    var ls = path.join(path.dirname(p.sock), 'patch-logs.sock');
+    for (var i = 0; i < 400 && !fs.existsSync(ls); i++) await sleep(25);
+    var jpg = Buffer.concat([Buffer.from('ffd8ffe000104a464946', 'hex'), Buffer.alloc(3000, 0x41), Buffer.from('ffd9', 'hex')]);
+    fs.writeFileSync(shot, jpg);
+    var got = await logsSock(ls, '{"cmd":"screen"}\n');
+    ok('logs socket: screen, the snapshot as base64, then closed', got.length === 1 && got[0].ev === 'screen' && typeof got[0].jpeg === 'string' &&
+        Buffer.from(got[0].jpeg, 'base64').equals(jpg), JSON.stringify(got).slice(0, 200));
+    fs.writeFileSync(shot, 'not a picture\n');
+    got = await logsSock(ls, '{"cmd":"screen"}\n');
+    ok('logs socket: screen, not a JPEG: why', got.length === 1 && got[0].ev === 'screen' && got[0].error === 'not a JPEG' && !('jpeg' in got[0]),
+        JSON.stringify(got));
+    fs.unlinkSync(shot);
+    fs.writeFileSync(shot + '.elsewhere', jpg);
+    fs.symlinkSync(shot + '.elsewhere', shot);
+    got = await logsSock(ls, '{"cmd":"screen"}\n');
+    ok('logs socket: screen through a link: none', got.length === 1 && got[0].none === true && !('jpeg' in got[0]), JSON.stringify(got));
+    fs.unlinkSync(shot);
+    got = await logsSock(ls, '{"cmd":"screen"}\n');
+    ok('logs socket: screen, none there: none', got.length === 1 && got[0].ev === 'screen' && got[0].none === true, JSON.stringify(got));
+    p.child.kill('SIGTERM');
+}
+
 async function main() {
     var defaultCapture = fakeCapture(DEFAULT_CAPTURE_SOCK);
     /* The fault runs are separate processes with their own directories:
@@ -492,6 +527,7 @@ async function main() {
     ok('logs socket: another command gets nothing', got.length === 0, JSON.stringify(got));
     got = await logsSock(ls, '{"cmd":"status"}\n');
     ok('logs socket: no status either', got.length === 0, JSON.stringify(got));
+    await screenCase();
 
     /* The receiving run ends (killed); the next one connects silently. */
     setMode('hold');
@@ -542,6 +578,25 @@ async function main() {
     ok('audio: every Cinemo and ALSA diagnostic of CarPlay\'s and Android Auto\'s apps kept, nothing else, no other app\'s',
         r.audio.lines === 3 + audioIn.length &&
         JSON.stringify(kept) === JSON.stringify(audioIn.map(function (t, i) { return dltLine(i, t); }).concat([odd])), JSON.stringify(kept));
+
+    /* The session's commands and the screens' descriptions, as CarPlay's
+     * or Cinemo's lines would hold them: each a marker, kept in both rings;
+     * a line with none of them is not. */
+    var sessionWords = ['modesChanged', 'requestUI', 'suggestUI', 'changeModes', 'updateViewArea', 'altScreen', 'uiContext', 'displayPanels',
+        'showsInstruments', 'ShowUI', 'StopUI'];
+    var markerIn = sessionWords.map(function (w, i) { return dltLine(300 + i, 'CarPlay ' + w + '(...) seen', 'CPAA'); });
+    var plainOut = dltLine(399, 'a session line with no such word', 'CPAA');
+    setMode('hold');
+    r = await waitFor(p, 'a silent run before the session lines', function (r) { return r.dlt.run && r.dlt.run.lines === 0 && r.dlt.state === 'starting'; });
+    var markersBefore = r.markers.length;
+    fs.writeFileSync(AUDIO_FILE, markerIn.concat([plainOut]).map(function (l) { return l + '\n'; }).join(''));
+    setMode('audio');
+    r = await waitFor(p, 'the session lines', function (r) { return r.dlt.run && r.dlt.run.lines === markerIn.length + 1; });
+    var newMarkers = r.markers.slice(markersBefore).map(function (e) { return e.msg; });
+    ok('markers: every session command and screen word kept as a carplay marker, in both rings; a line with none is not',
+        JSON.stringify(newMarkers) === JSON.stringify(markerIn.map(function (l) { return 'DLT ' + l; })) &&
+        markerIn.every(function (l) { return r.carplay.some(function (e) { return e.marker && e.msg === 'DLT ' + l; }); }) &&
+        !r.carplay.some(function (e) { return e.msg.indexOf('no such word') >= 0; }), JSON.stringify(newMarkers));
 
     setMode('quit');
     await sleep(100);

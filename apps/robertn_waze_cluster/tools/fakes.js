@@ -3,6 +3,8 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the render's hud_max_pct, the size
 // held to it; the size and place as asked (hud_*_asked). 2026-12-14, DrStranger: the copy of the
 // centre screen (mirror): its status fields and the mirror command, as the render takes it.
+// 2026-12-15, DrStranger: patchd's CarPlay views (view, view_applied, an apply's view refused or
+// spaced) and the render's snapshot of the centre screen as a state machine.
 'use strict';
 /**
  * Stand-ins for the two native waze-on-cluster sockets, for tests and desk
@@ -31,6 +33,16 @@
  * waiting for CarPlay with the phone's map on the cluster. Its status comes
  * `statusDelayMs` late when set, and none of them with `mirrorMute` set (a
  * command it turns down).
+ * `snapshot` null is a render without the snapshot of the centre screen (no
+ * snapshot fields); { state, detail } one with it, said as snapshot and
+ * snapshot_detail. A snapshot command, as the render takes it: refused
+ * while one is taken (still taking), busy while the copy's grabber runs
+ * (mirror starting, showing or retrying); otherwise waiting, again from
+ * the start while it waits, until CarPlay has been on the centre screen
+ * (`centre`; centreScreen(on) changes it) for `snapshotMs.settle`,
+ * `snapshotMs.blind` with no reading of the centre screen (`centre` null),
+ * failed after `snapshotMs.max` without CarPlay there; then taking for
+ * `snapshotMs.take`, and ok, or failed with `snapshotFails` as its words.
  *
  * FakePatch speaks the patch daemon protocol: on connect the log backlog and
  * the current state; apply -> busy, then patched with the asked panel;
@@ -57,6 +69,16 @@
  * refused as patchd refuses it (one naming none while a profile has own
  * settings too), with the settings in effect; one saved is answered
  * `saveMs` later with the settings in effect.
+ * CarPlay's views: `view` null is a patchd before them (no view fields);
+ * 'map', 'wide' or 'classic' the view saved, said as view, with
+ * view_applied (`viewApplied` while patched, else null). An apply's view
+ * not one of the three is refused, a change of it within `viewSpacingMs`
+ * of the last too; one taken is saved, and the plan written with it (safe
+ * null, the default of its plan; mapurl 'off' for classic, else 'map').
+ * An apply without a view plans the saved one. With `applyFails` set an
+ * apply ends in error with that reason, the view saved all the same. As
+ * patchd, it saves the view after the busy status that starts the apply,
+ * which takes `applyMs` (STEP_MS when 0).
  *
  * FakeLogs speaks the logs socket: on connect its state; save -> saving,
  * then the new archive first in the list (or `failWith` as the error).
@@ -169,6 +191,11 @@ class FakeRender extends LineServer {
         this.turnCardBlocked = null;   /* the cluster setting that keeps the card empty: 'off' or 'assisted_driving_view' */
         this.mirror = null;        /* the copy of the centre screen; null: a render without it */
         this.mirrorMute = false;
+        this.snapshot = null;      /* the snapshot of the centre screen: { state, detail }; null: a render without it */
+        this.centre = false;       /* CarPlay on the centre screen; null: no reading of it */
+        this.snapshotMs = { settle: 2000, blind: 10000, max: 120000, take: 600 };
+        this.snapshotFails = null; /* the next snapshot fails with these words */
+        this._snapTimer = null;
         this._showTimer = null;
     }
 
@@ -208,11 +235,73 @@ class FakeRender extends LineServer {
                 mirror_screen: m.screen || 'other', mirror_crop: m.crop, mirror_fps: m.fps, mirror_rate: m.rate || 0,
                 mirror_test_min: m.test_min || 0, mirror_retry_s: m.retry_s || 0, mirror_detail: m.detail || '' });
         }
+        if (this.snapshot) {
+            Object.assign(s, { snapshot: this.snapshot.state || 'none', snapshot_detail: this.snapshot.detail || '' });
+        }
         if (this.hide !== null) {
             s.hide_bmw_guidance = this.hide;
             s.guide_disabled = this.guideDisabled;
         }
         return s;
+    }
+
+    /* CarPlay comes on the centre screen or leaves it (null: no reading of it); a snapshot waiting goes on from there. */
+    centreScreen(on) {
+        this.centre = on;
+        if (this.snapshot && this.snapshot.state === 'waiting') {
+            this._snapWait();
+        }
+    }
+
+    /* The render's snapshot command: refused while one is taken (it stays taking), busy while the copy's grabber runs. */
+    _snapshot() {
+        const s = this.snapshot;
+        if (s.state === 'taking') {
+            this.log('snapshot: refused, one is being taken');
+            this._broadcast(this._status());
+            return;
+        }
+        if (this.mirror && ['starting', 'showing', 'retrying'].indexOf(this.mirror.state) >= 0) {
+            clearTimeout(this._snapTimer);
+            Object.assign(s, { state: 'busy', detail: 'the centre-screen copy\'s grabber is running' });
+            this._broadcast(this._status());
+            return;
+        }
+        this._waitStart = Date.now();
+        this._snapWait();
+    }
+
+    _snapWait() {
+        const s = this.snapshot, ms = this.snapshotMs;
+        clearTimeout(this._snapTimer);
+        const left = Math.max(0, Math.ceil((ms.max - (Date.now() - this._waitStart)) / 1000));
+        Object.assign(s, { state: 'waiting', detail: this.centre === null ? 'no reading of the centre screen; snapshot in 10 s'
+            : `waiting for CarPlay on the centre screen (${left} s left)` });
+        this._broadcast(this._status());
+        if (this.centre === true || this.centre === null) {
+            this._snapTimer = setTimeout(() => this._snapTake(), this.centre === null ? ms.blind : ms.settle);
+        } else {
+            this._snapTimer = setTimeout(() => {
+                Object.assign(s, { state: 'failed', detail: 'no CarPlay on the centre screen in 120 s' });
+                this._broadcast(this._status());
+            }, Math.max(0, ms.max - (Date.now() - this._waitStart)));
+        }
+    }
+
+    _snapTake() {
+        const s = this.snapshot;
+        Object.assign(s, { state: 'taking', detail: 'winston-grabber running' });
+        this._broadcast(this._status());
+        this._snapTimer = setTimeout(() => {
+            const fails = this.snapshotFails;
+            Object.assign(s, fails ? { state: 'failed', detail: fails } : { state: 'ok', detail: '1920x720 JPEG, 183 KB, 0.6 s, 18:42:05' });
+            this._broadcast(this._status());
+        }, this.snapshotMs.take);
+    }
+
+    close() {
+        clearTimeout(this._snapTimer);
+        return super.close();
     }
 
     _set(state, target, page, reason) {
@@ -259,6 +348,9 @@ class FakeRender extends LineServer {
         }
         if (msg.cmd === 'mirror' && this.mirror && !this.mirrorMute) {
             this._mirror(msg);
+        }
+        if (msg.cmd === 'snapshot' && this.snapshot) {
+            this._snapshot();
         }
         if (msg.cmd === 'hud') {
             if (msg.on !== undefined) this.hud = Number(msg.on);
@@ -369,6 +461,12 @@ class FakePatch extends LineServer {
         this.active = null;
         this.current = undefined;
         this.profileMute = false;
+        this.view = null;          /* CarPlay's view saved: 'map' | 'wide' | 'classic'; null: a patchd before the views */
+        this.viewApplied = null;   /* the view the patched carplay was planned with */
+        this.viewSpacingMs = 10000;
+        this.applyFails = null;    /* an apply fails with this reason */
+        this.applyMs = 0;          /* an apply's operation takes this long (0: STEP_MS) */
+        this._viewAt = -Infinity;
         this._rebooting = false;
         this._timer = null;
     }
@@ -414,12 +512,16 @@ class FakePatch extends LineServer {
     }
 
     _status() {
-        return { ev: 'status', state: this.busy ? 'busy' : this.state, panel: this.panel,
+        const s = { ev: 'status', state: this.busy ? 'busy' : this.state, panel: this.panel,
             res: this.res, safe: this.safe, mapurl: this.mapurl, carplay: this.carplay, reason: this.reason,
             pending: this.pending, conflict: this.conflict, recovered: this.recovered, removed: this.removed, aa: this.aa,
             removable: this.removable !== null ? this.removable : this.pending === 'apply' || (!this.pending && ['patched', 'unknown', 'error'].includes(this.state)),
             busy: this.busy ? 'carplay' : this.aa.state === 'busy' ? 'aa' : this._rebooting ? 'restart' : null,
             restart: this.restart, wifi: this.wifi, own_settings: this._ownSettings() };
+        if (this.view !== null) {
+            Object.assign(s, { view: this.view, view_applied: this.state === 'patched' ? this.viewApplied : null });
+        }
+        return s;
     }
 
     _ownSettings() {
@@ -540,23 +642,49 @@ class FakePatch extends LineServer {
             if (this.holdAa) this.releaseAa = finish;
             else this._timer = setTimeout(finish, STEP_MS);
         } else if (msg.cmd === 'apply') {
+            /* the view: one of the three, at most one change per viewSpacingMs; saved once taken, as patchd
+             * saves it: once the operation runs, after the busy status that starts it */
+            const asked = this.view !== null && msg.view !== undefined;
+            if (asked) {
+                if (['map', 'wide', 'classic'].indexOf(msg.view) < 0) {
+                    this._send(socket, { ev: 'refused', cmd: msg.cmd, reason: 'view must be map, wide or classic' });
+                    return;
+                }
+                if (msg.view !== this.view && Date.now() - this._viewAt < this.viewSpacingMs) {
+                    this._send(socket, { ev: 'refused', cmd: msg.cmd, reason: 'view changed moments ago; try again in a few seconds' });
+                    return;
+                }
+            }
             this.busy = true;
             this.reason = 'applying IC_' + String(msg.panel).toUpperCase();
             this.log(this.reason);
             this._broadcast(this._status());
+            if (asked && msg.view !== this.view) {
+                this._viewAt = Date.now();
+                this.view = msg.view;
+                this.log(`CarPlay view: ${msg.view} chosen`);
+            }
             this._timer = setTimeout(() => {
                 this.busy = false;
+                if (this.applyFails) {
+                    this.state = 'error';
+                    this.reason = this.applyFails;
+                    this.log('apply failed');
+                    this._broadcast(this._status());
+                    return;
+                }
                 this.state = 'patched';
                 this.panel = msg.panel;
                 /* The geometry the patcher writes: the high panel's size and
                  * safe area; the mid panel keeps the stock geometry. */
                 this.res = msg.panel === 'high' ? '1088x480' : null;
-                this.safe = null;   /* the default, or none on the mid panel */
-                if (this.mapurl !== undefined) this.mapurl = 'map';
+                this.safe = null;   /* the default (of the view's plan), or none on the mid panel */
+                if (this.mapurl !== undefined) this.mapurl = this.view === 'classic' ? 'off' : 'map';
+                this.viewApplied = this.view;
                 this.reason = 'restarted';
                 this.log('apply done');
                 this._broadcast(this._status());
-            }, STEP_MS);
+            }, this.applyMs || STEP_MS);
         } else if (msg.cmd === 'revert') {
             this.busy = true;
             this.reason = 'reverting';
@@ -568,6 +696,7 @@ class FakePatch extends LineServer {
                 this.panel = null;
                 this.res = null;
                 this.safe = null;
+                this.viewApplied = null;
                 this.reason = 'restarted';
                 this.log('revert done');
                 this._broadcast(this._status());

@@ -173,6 +173,23 @@
     "{0} fps": "{0} khung/giây",
     "Test without CarPlay ({0} min)": "Thử không cần CarPlay ({0} phút)",
     "Stop the test ({0} min left)": "Dừng thử (còn {0} phút)",
-    "Copy: {0}": "Bản sao: {0}"
+    "Copy: {0}": "Bản sao: {0}",
+    "Test variant": "Phương án thử",
+    "1 — As now": "1 — Như hiện tại",
+    "2 — Wide map area": "2 — Vùng bản đồ rộng",
+    "3 — As in older versions": "3 — Như các phiên bản cũ",
+    "CarPlay restarts (about 30 s).": "CarPlay sẽ khởi động lại (khoảng 30 giây).",
+    "Then open CarPlay and touch nothing": "Sau đó mở CarPlay và không chạm vào gì",
+    "Snapshot of the centre screen": "Ảnh chụp màn hình trung tâm",
+    "Everything on the screen goes into the snapshot": "Ảnh chụp chứa mọi thứ trên màn hình",
+    "Snapshot: {0}": "Ảnh chụp: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Mở CarPlay trên màn hình trung tâm — chụp sau 2 giây",
+    "Taking…": "Đang chụp…",
+    "Ready, goes into the logs": "Xong, sẽ có trong nhật ký",
+    "Ready, goes into the logs — {0}": "Xong, sẽ có trong nhật ký — {0}",
+    "Not taken: {0}": "Không chụp được: {0}",
+    "Busy, try again later": "Đang bận, hãy thử lại sau",
+    "Busy, try again later — {0}": "Đang bận, hãy thử lại sau — {0}",
+    "Turn off the copy of the CarPlay screen first": "Hãy tắt bản sao màn hình CarPlay trước"
   }
 }

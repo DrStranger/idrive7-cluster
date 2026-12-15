@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the centre screen's snapshot
+// (/run/waze-on-cluster/screen.jpg) in the archive as run-waze-on-cluster-screen.jpg, as it is, at most
+// SCREEN_MAX bytes; read through patchd (root) where the render keeps it from others (0640).
 'use strict';
 /* logs_extra — the parts of the Save logs archive (collect-logs.sh) that
  * are read with care: only read, each file at most CAP bytes, and every text
  * passed through scrub(), which replaces anything shaped like a VIN (17
- * characters) or a short VIN (7) with <VIN>.
+ * characters) or a short VIN (7) with <VIN>. The one picture, the centre
+ * screen's snapshot, goes in as it is (no text to scrub), only a JPEG of
+ * at most SCREEN_MAX bytes.
  *
  *   node logs_extra.js report <dir>
  *       as the logs service's user, into dir:
@@ -29,6 +34,20 @@
  *                          the last bounce. Nothing else of it or of the
  *                          updater: not their tokens, credentials, sources,
  *                          config or backups.
+ *       run-waze-on-cluster-screen.jpg
+ *                          the one JPEG of the centre screen the render
+ *                          took when the app asked ({"cmd":"snapshot"}:
+ *                          /run/waze-on-cluster/screen.jpg), byte for byte:
+ *                          a regular file (never through a link) starting
+ *                          with a JPEG's SOI and ending with its EOI, at most
+ *                          SCREEN_MAX bytes; one that is not says why in
+ *                          run-waze-on-cluster-screen.txt. The render keeps
+ *                          it 0640, its own user's and group's: where this
+ *                          user cannot read it, patchd (root) reads it with
+ *                          the same checks, asked on its logs socket
+ *                          ({"cmd":"screen"}, screenAnswer) within PATCHD_MS
+ *                          (screenFromPatchd), and the bytes are checked
+ *                          again here
  *
  *   node logs_extra.js snapshot [dir]
  *       as root (waze-on-cluster-logs-fw.service before the logs service
@@ -86,7 +105,9 @@
  *       oldest first, at most INCIDENTS lines
  *
  *   node logs_extra.js scrub <from> <to>
- *       every file in from, scrubbed (Scrubber), into to: VINs (any
+ *       every file in from, scrubbed (Scrubber), into to (but SCREEN_NAME,
+ *       a JPEG, copied as it is while it reads as one within SCREEN_MAX
+ *       bytes): VINs (any
  *       17-character VIN, and each one found there or in the coding image,
  *       with its last 7 characters, wherever it stands), MAC addresses, IP
  *       addresses outside the car's own ranges, Wi-Fi network names, phone
@@ -131,6 +152,11 @@ var CODING = '/dev/shm/rawcodingdata';
 var KOMBI = require('./coding.js').KOMBI_DIR;
 var CONTEXTS = 3;
 var CONTEXT_MAX = 4 * 1024 * 1024;
+/* The centre screen's snapshot (the render's {"cmd":"snapshot"}) and its
+ * name in the archive. */
+var SCREEN = '/run/waze-on-cluster/screen.jpg';
+var SCREEN_NAME = 'run-waze-on-cluster-screen.jpg';
+var SCREEN_MAX = 2 * 1024 * 1024;
 /* The cluster on the car's internal network, and the tools of the head
  * unit's firmware (BusyBox ping and netstat; strongSwan's stroke, which
  * its ipsec script runs for statusall). */
@@ -243,7 +269,97 @@ function deployText() {
     return out.join('\n') + '\n';
 }
 
-function report(dir) {
+/* Whether b is a JPEG: its SOI (and a marker after it) first, its EOI
+ * last. */
+function isJpeg(b) {
+    return b.length >= 6 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;
+}
+
+/* The JPEG at file, as it is: a Buffer; null when there is none (or not a
+ * regular file: never read through a link); throws with why it is left
+ * out (larger than SCREEN_MAX, not a JPEG, unreadable). Read through one
+ * descriptor opened without following a link and without waiting on a
+ * FIFO, checked again as a regular file. */
+function jpegFile(file) {
+    var st;
+    try { st = fs.lstatSync(file); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    if (!st.isFile()) return null;
+    var fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    try {
+        st = fs.fstatSync(fd);
+        if (!st.isFile()) return null;
+        if (st.size > SCREEN_MAX) throw new Error(st.size + ' bytes, more than ' + SCREEN_MAX);
+        var b = Buffer.alloc(st.size), n = 0, got;
+        while (n < b.length && (got = fs.readSync(fd, b, n, b.length - n, n)) > 0) n += got;
+        if (!isJpeg(b.slice(0, n))) throw new Error('not a JPEG');
+        return b.slice(0, n);
+    } finally { fs.closeSync(fd); }
+}
+
+/* patchd's answer to {"cmd":"screen"} on its logs socket: the centre
+ * screen's snapshot as root reads it (jpegFile), { jpeg: base64 }, { none:
+ * true } or { error: why }. */
+function screenAnswer() {
+    try {
+        var b = jpegFile(r(SCREEN));
+        return b ? { jpeg: b.toString('base64') } : { none: true };
+    } catch (e) { return { error: e.code || e.message }; }
+}
+
+/* The snapshot asked of patchd on sock within ms: cb(Buffer) for a JPEG of
+ * at most SCREEN_MAX bytes, cb(null) for none, cb(null, why) otherwise. */
+function screenFromPatchd(sock, ms, cb) {
+    var buf = '', done = false, c = net.connect(sock), MAX = Math.ceil(SCREEN_MAX / 3) * 4 + 1024;
+    function finish(b, why) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        c.destroy();
+        cb(b || null, why || null);
+    }
+    var timer = setTimeout(function () { finish(null, 'patchd did not answer in ' + ms + ' ms'); }, ms);
+    c.setEncoding('utf8');
+    c.on('connect', function () { c.write(JSON.stringify({ cmd: 'screen' }) + '\n'); });
+    c.on('data', function (d) {
+        buf += d;
+        if (buf.length > MAX) return finish(null, 'patchd\'s answer past ' + MAX + ' bytes');
+        var i = buf.indexOf('\n');
+        if (i < 0) return;
+        var msg = null;
+        try { msg = JSON.parse(buf.slice(0, i)); } catch (e) { /* not an answer */ }
+        if (!msg || msg.ev !== 'screen') return finish(null, 'patchd: no answer to screen');
+        if (msg.none === true) return finish(null, null);
+        if (typeof msg.jpeg !== 'string') return finish(null, 'patchd: ' + String(msg.error || 'no picture').slice(0, 200));
+        var b = Buffer.from(msg.jpeg, 'base64');
+        if (b.length > SCREEN_MAX) return finish(null, 'patchd: ' + b.length + ' bytes, more than ' + SCREEN_MAX);
+        if (!isJpeg(b)) return finish(null, 'patchd: not a JPEG');
+        finish(b, null);
+    });
+    c.on('error', function (e) { finish(null, 'patchd: ' + (e.code || e.message)); });
+    c.on('close', function () { finish(null, 'patchd closed without an answer'); });
+}
+
+/* The centre screen's snapshot into dir as SCREEN_NAME, or why it is left
+ * out as run-waze-on-cluster-screen.txt; nothing when there is none.
+ * Unreadable to this user (the render's 0640), asked of patchd. cb() once
+ * done. */
+function screenPart(dir, cb) {
+    var b = null, why = null;
+    try { b = jpegFile(r(SCREEN)); } catch (e) { why = e.code || e.message; }
+    function write(bytes, reason) {
+        try {
+            if (reason) put(dir, SCREEN_NAME.replace(/\.jpg$/, '.txt'), SCREEN + ' left out: ' + reason + '\n');
+            else if (bytes) fs.writeFileSync(path.join(dir, SCREEN_NAME), bytes, { mode: 0o640 });
+        } catch (e) { /* the rest of the report stands */ }
+        if (cb) cb();
+    }
+    if ((why === 'EACCES' || why === 'EPERM') && !(process.getuid && process.getuid() === 0)) {
+        return screenFromPatchd(PATCHD_SOCK, PATCHD_MS, function (pb, pwhy) { write(pb, pwhy ? why + '; ' + pwhy : null); });
+    }
+    write(b, why);
+}
+
+function report(dir, cb) {
     var records = r('/var/opt/waze-on-cluster/restart-records'), names = [];
     try { names = fs.readdirSync(records).filter(function (n) { return /\.xml$/.test(n); }).sort(); } catch (e) { /* none kept */ }
     writeParts(dir, [
@@ -256,6 +372,7 @@ function report(dir) {
         ['inmem-aapd-result.json', fileText(r('/run/woc-preload/aapd.result'))],
         ['deploy.txt', deployText],
     ].concat(names.map(function (n) { return ['restart-record-' + n, fileText(path.join(records, n))]; })));
+    screenPart(dir, cb);
 }
 
 /* ---- snapshot -------------------------------------------------------------- */
@@ -722,6 +839,8 @@ function scrubDir(from, to, budgetMs) {
     }
     for (var i = 0; i < names.length; i++) {
         var n = names[i];
+        /* the snapshot's JPEG is copied as it is, below */
+        if (n === SCREEN_NAME) { status[n] = 'jpeg'; continue; }
         if (monoMs() - t0 > budgetMs) break;
         if (s.vins.length >= 16) { status[n] = 'pending'; continue; }
         try {
@@ -733,6 +852,16 @@ function scrubDir(from, to, budgetMs) {
     for (var j = 0; j < names.length; j++) {
         var name = names[j], st = status[name];
         if (st === null) continue;
+        if (st === 'jpeg') {
+            try {
+                var jpg = jpegFile(path.join(from, name));
+                if (jpg) fs.writeFileSync(path.join(to, name), jpg, { mode: 0o640 });
+            } catch (e) {
+                try { fs.unlinkSync(path.join(to, name)); } catch (e2) { /* none */ }
+                left.push(name + ': ' + (e.code || e.message));
+            }
+            continue;
+        }
         if (!st) { left.push(name + ': not scrubbed within ' + budgetMs / 1000 + ' s'); continue; }
         if (st.error) { left.push(name + ': ' + st.error); continue; }
         if (monoMs() - t0 > budgetMs) { left.push(name + ': not scrubbed within ' + budgetMs / 1000 + ' s'); continue; }
@@ -766,5 +895,6 @@ if (require.main === module) {
 }
 
 module.exports = { scrub: scrub, readSource: readSource, redact: redact, report: report, snapshot: snapshot, CAP: CAP, ROWS: ROWS, ENTRIES: ENTRIES, SQLITE_MS: SQLITE_MS,
+    SCREEN: SCREEN, SCREEN_NAME: SCREEN_NAME, SCREEN_MAX: SCREEN_MAX, isJpeg: isJpeg, screenAnswer: screenAnswer, screenFromPatchd: screenFromPatchd,
     Scrubber: Scrubber, scrubDir: scrubDir, scrubOrder: scrubOrder, incidentsText: incidentsText, patchdLogs: patchdLogs, PATCHD_MS: PATCHD_MS,
     kombiNet: kombiNet };

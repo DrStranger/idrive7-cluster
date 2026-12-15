@@ -173,6 +173,23 @@
     "{0} fps": "{0} เฟรม/วินาที",
     "Test without CarPlay ({0} min)": "ทดสอบโดยไม่มี CarPlay ({0} นาที)",
     "Stop the test ({0} min left)": "หยุดการทดสอบ (เหลืออีก {0} นาที)",
-    "Copy: {0}": "สำเนา: {0}"
+    "Copy: {0}": "สำเนา: {0}",
+    "Test variant": "แบบที่จะทดสอบ",
+    "1 — As now": "1 — แบบปัจจุบัน",
+    "2 — Wide map area": "2 — พื้นที่แผนที่กว้าง",
+    "3 — As in older versions": "3 — แบบเวอร์ชันเก่า",
+    "CarPlay restarts (about 30 s).": "CarPlay จะรีสตาร์ท (ประมาณ 30 วินาที)",
+    "Then open CarPlay and touch nothing": "จากนั้นเปิด CarPlay และอย่าแตะอะไร",
+    "Snapshot of the centre screen": "ภาพหน้าจอกลาง",
+    "Everything on the screen goes into the snapshot": "ทุกอย่างบนหน้าจอจะอยู่ในภาพ",
+    "Snapshot: {0}": "ภาพหน้าจอ: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "เปิด CarPlay บนหน้าจอกลาง — ถ่ายภาพในอีก 2 วินาที",
+    "Taking…": "กำลังถ่าย…",
+    "Ready, goes into the logs": "เสร็จแล้ว จะอยู่ในล็อก",
+    "Ready, goes into the logs — {0}": "เสร็จแล้ว จะอยู่ในล็อก — {0}",
+    "Not taken: {0}": "ถ่ายไม่สำเร็จ: {0}",
+    "Busy, try again later": "ไม่ว่าง ลองใหม่ภายหลัง",
+    "Busy, try again later — {0}": "ไม่ว่าง ลองใหม่ภายหลัง — {0}",
+    "Turn off the copy of the CarPlay screen first": "ปิดสำเนาหน้าจอ CarPlay ก่อน"
   }
 }

@@ -173,6 +173,23 @@
     "{0} fps": "{0} bilder/s",
     "Test without CarPlay ({0} min)": "Test uten CarPlay ({0} min)",
     "Stop the test ({0} min left)": "Stopp testen ({0} min igjen)",
-    "Copy: {0}": "Kopi: {0}"
+    "Copy: {0}": "Kopi: {0}",
+    "Test variant": "Testvariant",
+    "1 — As now": "1 — Som nå",
+    "2 — Wide map area": "2 — Bredt kartområde",
+    "3 — As in older versions": "3 — Som i eldre versjoner",
+    "CarPlay restarts (about 30 s).": "CarPlay starter på nytt (ca. 30 s).",
+    "Then open CarPlay and touch nothing": "Åpne deretter CarPlay og ikke rør noe",
+    "Snapshot of the centre screen": "Skjermbilde av midtskjermen",
+    "Everything on the screen goes into the snapshot": "Alt på skjermen kommer med i skjermbildet",
+    "Snapshot: {0}": "Skjermbilde: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Åpne CarPlay på midtskjermen — skjermbilde om 2 s",
+    "Taking…": "Tas…",
+    "Ready, goes into the logs": "Klart, kommer med i loggene",
+    "Ready, goes into the logs — {0}": "Klart, kommer med i loggene — {0}",
+    "Not taken: {0}": "Mislyktes: {0}",
+    "Busy, try again later": "Opptatt, prøv igjen senere",
+    "Busy, try again later — {0}": "Opptatt, prøv igjen senere — {0}",
+    "Turn off the copy of the CarPlay screen first": "Slå av kopien av CarPlay-skjermen først"
   }
 }

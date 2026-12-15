@@ -16,7 +16,21 @@ src/map_feeds.*, their tests and test/fake_msdk.*, the Makefile,
 waze-on-cluster.conf, systemd/waze-on-cluster.service and
 patch/test/units_test.js; new tests and data: test/mirror_*_test.cpp,
 test/screen_grab_test.cpp, test/data/fake_grabber.sh,
-test/data/mirror_1280x480.h264, tools/make_mirror_fixture.sh). Upstream's
+test/data/mirror_1280x480.h264, tools/make_mirror_fixture.sh). 2026-12-15,
+DrStranger: CarPlay's views, the variants of the patch for a test in the car
+(patch/safe_area.js, patch/carplay_patch.js `plan --showui` and `--mapurl`,
+patch/patchd.js and patch/PATCH.md "Views"), the snapshot of the centre
+screen (the render: src/snapshot.*, src/jpeg_check.h, src/grabber_child.*
+with the grabber's child helpers moved there from src/screen_grab.cpp, and
+changes to src/main.cpp, src/control.h, src/mirror.*, src/screen_grab.*,
+waze-on-cluster.conf and the Makefile; Save logs: patch/logs_extra.js, and
+patchd's logs socket's screen, which reads the render's 0640 file for it), the
+CarPlay session's commands among patchd's DLT markers and its follow ahead
+of its own carplay restart, each dated in its file, with their tests
+(test/snapshot_test.cpp, test/jpeg_check_test.cpp, test/mirror_test.cpp,
+test/data/fake_grabber.sh, test/data/snapshot_64x32*.jpg,
+patch/test/patchd_view_test.js, patch/test/locate_test.js,
+patch/test/patchd_dlt_test.js, patch/test/collect_logs_test.js). Upstream's
 work is otherwise unchanged.
 
 src/screen_grab.h and src/screen_grab.cpp, which run the head unit's screen
@@ -25,4 +39,7 @@ grabber as the render's child, follow JustAnotherPU's screen_grab
 screen_grab.{h,cpp}, GPL-3.0-or-later, Copyright (C) 2026 JustAnotherPU),
 which runs the same grabber from the same render on the car: posix_spawn
 with an empty signal mask, a FIFO, SIGTERM then SIGKILL. The code is
-written anew; the file headers say so.
+written anew; the file headers say so. src/grabber_child.h and
+src/grabber_child.cpp hold the part of it the snapshot of the centre screen
+shares (the start, stderr and stop of the grabber), moved there as it was;
+their headers say so too.

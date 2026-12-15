@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
 // 2026-12-14, DrStranger: a producer made again under the copy on the cluster, probe.txt's lines, the minute
-// line, a theme's rebuild, and the copy's failures and holds while it shows.
+// line, a theme's rebuild, and the copy's failures and holds while it shows. 2026-12-15, DrStranger: the
+// snapshot of the centre screen on the copy's reading of 6030, refused while the copy's grabber runs, which
+// is held back while the snapshot's runs.
 /* Test of the copy of the centre screen as the render's main loop runs it
  * (mirror.h), in real time: Mirror with the map feeds (map_feeds.h) against
  * the shared renderer's service on fake backends, its panel's scene hosting
@@ -39,6 +41,13 @@
  * grabber stopped, the producer kept, a new start and the settle when
  * CarPlay is back; off: the phone's map in the same pass. The HUD never
  * given the copy is map_feed_test's.
+ *
+ * Then the snapshot of the centre screen (snapshot.h) as main runs it
+ * beside the copy (off): waiting while 6030 is absent as the copy reads
+ * it, taken 2 s after the copy reads it connected, not before, into
+ * screen.jpg; refused (busy) while the copy's grabber runs; the copy chosen
+ * while the snapshot's grabber runs: its grabber held back until the
+ * snapshot is done, never both at once, then started, no failure.
  *
  * Linux only (make test-x86): the producer's pipes, the grabber's spawn. */
 #include <poll.h>
@@ -142,6 +151,7 @@ struct Bench {
     int64_t phone_ms = -1;
     uint64_t phone_id = 0, log_seq = 0;
     std::vector<std::string> lines;   /* logged since mark() */
+    Snapshot *snapshot = nullptr;     /* ticked as main does, when set */
 
     explicit Bench(const std::string &fixture_path) : fixture(fixture_path)
     {
@@ -288,8 +298,12 @@ struct Bench {
                 feeds->offer(Source::Phone, &spare, ++phone_id, now);
             }
             feeds->set_stream(Source::Phone, true, false, Picture::Shown);
+            if (mirror && snapshot)
+                mirror->hold_grabber(snapshot->taking());
             if (mirror)
                 mirror->tick(now, feeds.get());
+            if (snapshot)
+                snapshot->tick(now, mirror ? mirror->snapshot_screen() : SnapshotScreen(), mirror && mirror->grab().alive());
             std::vector<pollfd> fds;
             const size_t first = svc->poll_fds(&fds);
             ::poll(fds.data(), fds.size(), 3);
@@ -647,6 +661,68 @@ int main(int argc, char **argv)
     b->run(1);
     ok("off while the copy shows: the phone's map in the same pass, state off",
        b->feeds->cluster_source() == Source::Phone && b->status()["mirror_state"] == "off");
+    b.reset();
+
+    /* ---- the snapshot of the centre screen beside the copy ---- */
+    b.reset(new Bench(fixture));
+    b->make_mirror();
+    SnapshotConfig snc;
+    snc.grabber = b->mc.grab.grabber;
+    snc.wayland_dir = b->mc.grab.wayland_dir;
+    snc.dir = b->root;
+    std::unique_ptr<Snapshot> snap(new Snapshot(snc));
+    b->snapshot = snap.get();
+    char cwd[512];
+    const std::string jpeg = std::string(getcwd(cwd, sizeof cwd) ? cwd : ".") + "/test/data/snapshot_64x32.jpg";
+    setenv("FAKE_SNAPSHOT_MODE", "jpeg", 1);
+    setenv("FAKE_SNAPSHOT_DATA", jpeg.c_str(), 1);
+    b->set_screen(false);
+    b->run(1200);
+    ok("the snapshot asked (the copy off)", snap->request(cld::now_ms(), b->mirror->grab().alive()));
+    b->run(1500);
+    ok("CarPlay not on the centre screen (6030 absent as the copy reads it): waiting, no grabber: " +
+           snap->detail(cld::now_ms()),
+       snap->state() == Snapshot::State::Waiting && snap->pid() < 0 &&
+           snap->detail(cld::now_ms()).compare(0, 40, "waiting for CarPlay on the centre screen") == 0);
+    const int64_t on_at = cld::now_ms();
+    b->set_screen(true);
+    int64_t taking_at = -1;
+    const bool taken = b->run(8000, [&] {
+        if (snap->taking() && taking_at < 0)
+            taking_at = cld::now_ms();
+        return snap->state() == Snapshot::State::Ok;
+    });
+    ok("6030 connected: taken 2 s after the copy read it so, not before (" + std::to_string(taking_at - on_at) +
+           " ms), into screen.jpg",
+       taken && taking_at - on_at >= 2000 && taking_at - on_at <= 3600 &&
+           read_file(b->root + "/screen.jpg") == read_file(jpeg) && b->status()["mirror_state"] == "off");
+
+    b->command("mode", "carplay");
+    b->host(true);
+    ok("(the copy on the cluster)", b->run(8000, [&] { return b->showing() && b->mirror->grab().alive(); }));
+    ok("the copy's grabber running: the snapshot refused, busy",
+       !snap->request(cld::now_ms(), b->mirror->grab().alive()) && snap->state() == Snapshot::State::Busy &&
+           snap->pid() < 0);
+    b->command("mode", "off");
+    ok("(the copy off, its grabber gone)", b->run(3000, [&] { return !b->mirror->grab().alive(); }));
+    setenv("FAKE_SNAPSHOT_DELAY", "1", 1);
+    ok("asked again: taken at once (6030 connected for long)",
+       snap->request(cld::now_ms(), b->mirror->grab().alive()) && b->run(1000, [&] { return snap->taking(); }));
+    const unsigned copy_starts = b->mirror->grab().starts(), copy_fails = b->mirror->grab().failures();
+    b->command("mode", "carplay");
+    bool never_both = true;
+    const bool snapped = b->run(6000, [&] {
+        never_both = never_both && !(snap->taking() && b->mirror->grab().alive());
+        return snap->state() == Snapshot::State::Ok;
+    });
+    ok("the copy chosen while the snapshot's grabber runs: the copy's held back, never both at once, the snapshot ok",
+       snapped && never_both && b->mirror->grab().starts() == copy_starts);
+    ok("... then the copy's grabber started, no failure, the copy on the cluster",
+       b->run(8000, [&] { return b->showing(); }) && b->mirror->grab().starts() == copy_starts + 1 &&
+           b->mirror->grab().failures() == copy_fails);
+    unsetenv("FAKE_SNAPSHOT_DELAY");
+    b->snapshot = nullptr;
+    snap.reset();
     b.reset();
 
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);

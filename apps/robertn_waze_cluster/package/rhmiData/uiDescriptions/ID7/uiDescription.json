@@ -589,6 +589,94 @@
             }
           ]
         },
+        "42": {
+          "type": "dropDownMenu",
+          "name": "wocView",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "cells": {
+            "HeaderText": {
+              "value": "Test variant",
+              "type": "Text"
+            },
+            "SelectedItem": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "ItemText": {
+                "value": "1 — As now",
+                "type": "Text"
+              }
+            },
+            {
+              "ItemText": {
+                "value": "2 — Wide map area",
+                "type": "Text"
+              }
+            },
+            {
+              "ItemText": {
+                "value": "3 — As in older versions",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "43": {
+          "type": "label",
+          "name": "wocViewHint",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "44": {
+          "type": "label",
+          "name": "wocViewHint2",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
         "32": {
           "type": "button",
           "name": "wocEnable",
@@ -1236,6 +1324,116 @@
         "79": {
           "type": "label",
           "name": "wocMirrorDetail3",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "45": {
+          "type": "button",
+          "name": "wocSnapshot",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Snapshot of the centre screen",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "46": {
+          "type": "label",
+          "name": "wocSnapshotNote",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "47": {
+          "type": "label",
+          "name": "wocSnapshotStatus",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Snapshot: —",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "48": {
+          "type": "label",
+          "name": "wocSnapshotStatus2",
+          "properties": {
+            "Visible": {
+              "value": 0,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 0,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "49": {
+          "type": "label",
+          "name": "wocSnapshotStatus3",
           "properties": {
             "Visible": {
               "value": 0,

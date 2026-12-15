@@ -173,6 +173,23 @@
     "{0} fps": "{0} sn./s",
     "Test without CarPlay ({0} min)": "Vyskúšať bez CarPlay ({0} min)",
     "Stop the test ({0} min left)": "Ukončiť test (zostáva {0} min)",
-    "Copy: {0}": "Kópia: {0}"
+    "Copy: {0}": "Kópia: {0}",
+    "Test variant": "Variant na overenie",
+    "1 — As now": "1 — Ako teraz",
+    "2 — Wide map area": "2 — Široká oblasť mapy",
+    "3 — As in older versions": "3 — Ako v starších verziách",
+    "CarPlay restarts (about 30 s).": "CarPlay sa reštartuje (asi 30 s).",
+    "Then open CarPlay and touch nothing": "Potom otvorte CarPlay a ničoho sa nedotýkajte",
+    "Snapshot of the centre screen": "Snímka stredovej obrazovky",
+    "Everything on the screen goes into the snapshot": "Do snímky sa dostane všetko, čo je na obrazovke",
+    "Snapshot: {0}": "Snímka: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Otvorte CarPlay na stredovej obrazovke — snímka o 2 s",
+    "Taking…": "Zhotovuje sa…",
+    "Ready, goes into the logs": "Hotová, pôjde do záznamov",
+    "Ready, goes into the logs — {0}": "Hotová, pôjde do záznamov — {0}",
+    "Not taken: {0}": "Nepodarila sa: {0}",
+    "Busy, try again later": "Obsadené, skúste neskôr",
+    "Busy, try again later — {0}": "Obsadené, skúste neskôr — {0}",
+    "Turn off the copy of the CarPlay screen first": "Najprv vypnite kópiu obrazovky CarPlay"
   }
 }

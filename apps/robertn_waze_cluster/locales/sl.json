@@ -173,6 +173,23 @@
     "{0} fps": "{0} sl./s",
     "Test without CarPlay ({0} min)": "Preizkusi brez CarPlay ({0} min)",
     "Stop the test ({0} min left)": "Ustavi preizkus (še {0} min)",
-    "Copy: {0}": "Kopija: {0}"
+    "Copy: {0}": "Kopija: {0}",
+    "Test variant": "Različica za preizkus",
+    "1 — As now": "1 — Kot zdaj",
+    "2 — Wide map area": "2 — Široko območje zemljevida",
+    "3 — As in older versions": "3 — Kot v starejših različicah",
+    "CarPlay restarts (about 30 s).": "CarPlay se bo znova zagnal (približno 30 s).",
+    "Then open CarPlay and touch nothing": "Nato odprite CarPlay in se ničesar ne dotikajte",
+    "Snapshot of the centre screen": "Posnetek osrednjega zaslona",
+    "Everything on the screen goes into the snapshot": "Na posnetek pride vse, kar je na zaslonu",
+    "Snapshot: {0}": "Posnetek: {0}",
+    "Open CarPlay on the centre screen — snapshot in 2 s": "Odprite CarPlay na osrednjem zaslonu — posnetek čez 2 s",
+    "Taking…": "Snemanje…",
+    "Ready, goes into the logs": "Pripravljen, gre v dnevnike",
+    "Ready, goes into the logs — {0}": "Pripravljen, gre v dnevnike — {0}",
+    "Not taken: {0}": "Ni uspel: {0}",
+    "Busy, try again later": "Zasedeno, poskusite pozneje",
+    "Busy, try again later — {0}": "Zasedeno, poskusite pozneje — {0}",
+    "Turn off the copy of the CarPlay screen first": "Najprej izklopite kopijo zaslona CarPlay"
   }
 }

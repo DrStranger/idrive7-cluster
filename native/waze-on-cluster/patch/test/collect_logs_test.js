@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the centre screen's snapshot in the archive
+// as it is, at most 2 MB, only a JPEG, never through a link; one this user cannot read, through patchd.
 /* collect-logs.sh, run from a copy of the installed folder (the script
  * beside the patch tools): wifi.txt with stand-in /proc/net/dev, patchd's
  * band file, journalctl and dmesg; what logs_extra.js adds; patchd's
  * diagnostics; incidents.txt; and every file of the archive scrubbed, from
- * fixtures shaped as the car's logs (synthesized). */
+ * fixtures shaped as the car's logs (synthesized); the centre screen's
+ * snapshot (/run/waze-on-cluster/screen.jpg) as it is, a JPEG of at most
+ * 2 MB, else why it is left out. */
 'use strict';
 var assert = require('assert');
 var cp = require('child_process');
@@ -178,6 +182,19 @@ if (!asRoot) {
      * snapshot's coding.txt */
     fs.chmodSync(path.join(U, 'run/variant/kombi'), 0);
 }
+/* the centre screen's snapshot: a JPEG of bytes the text scrubber would
+ * leave out (NULs) or change (an address) */
+function jpeg(size) {
+    var b = Buffer.alloc(size), x = 12345;
+    for (var j = 0; j < size; j++) { x = (x * 1103515245 + 12345) >>> 0; b[j] = x >>> 24; }
+    Buffer.from('ffd8ffe000104a46494600', 'hex').copy(b, 0);
+    b.write(' 203.0.113.77 ', 64, 'latin1');
+    b[100] = 0;
+    b[size - 2] = 0xff; b[size - 1] = 0xd9;
+    return b;
+}
+var SCREEN_JPG = jpeg(150 * 1024);
+mk('run/waze-on-cluster/screen.jpg', SCREEN_JPG);
 var out = path.join(dir, 'out-extra');
 fs.mkdirSync(out);
 var archive = cp.execFileSync('sh', [path.join(CUR, 'collect-logs.sh'), '-o', out], { env: XENV, encoding: 'utf8' }).trim();
@@ -238,6 +255,8 @@ var shrunk = fs.readFileSync(path.join(edge2, 'restartInfo-crashhandler.xml'), '
 assert(shrunk.length < 30000 && shrunk.indexOf('WBA') < 0 && /\n\.\.\. \(cut at \d+ bytes\)\n$/.test(shrunk), shrunk.slice(-80));
 var everything = fs.readdirSync(A).map(get).join('\n');
 SECRETS.forEach(function (x) { assert(everything.indexOf(x) < 0, 'the archive holds ' + x); });
+assert(fs.readFileSync(path.join(A, 'run-waze-on-cluster-screen.jpg')).equals(SCREEN_JPG), 'the centre screen\'s snapshot as it is');
+assert(!fs.existsSync(path.join(A, 'run-waze-on-cluster-screen.txt')) && !/screen/.test(fs.existsSync(path.join(A, 'left-out.txt')) ? get('left-out.txt') : ''));
 if (!asRoot) fs.chmodSync(path.join(U, 'run/variant/kombi'), 0o755);
 console.log('ok   the archive adds the patch records, aapd recovery, coding, aapd status, deploy state, restart records, ' +
     'recmgr crashes, aapd\'s crash records and core-dump names (' + (asRoot ? 'as root' : 'from the snapshot') + '), capped, no secret or VIN');
@@ -296,6 +315,85 @@ assert.deepStrictEqual(fs.readdirSync(snap3).sort(), ['aapd-crashes.txt', 'codin
 assert(fs.readFileSync(path.join(snap3, 'core-dumps.txt'), 'utf8').indexOf('kerneldump') < 0);
 console.log('ok   a hung sqlite3 is killed at 2 s; what is absent is left out');
 
+
+/* The centre screen's snapshot through logs_extra.js report, then scrub (as
+ * collect-logs.sh runs them): a JPEG up to 2 MB as it is; a larger one, one
+ * that is not a JPEG, left out with why; a link or none, nothing; one this
+ * user cannot read (the render keeps it 0640) asked of patchd, its answer
+ * checked again. The scrub passes only that name through as it is, and only
+ * a JPEG. */
+(function () {
+    var f = path.join(U, 'run/waze-on-cluster/screen.jpg'), MAX = 2 * 1024 * 1024;
+    function through(what) {
+        try { fs.unlinkSync(f); } catch (e) { /* none */ }
+        if (what) what();
+        var raw = fs.mkdtempSync(path.join(dir, 'screen-raw-')), to = fs.mkdtempSync(path.join(dir, 'screen-to-'));
+        cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'report', raw], { env: XENV });
+        cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'scrub', raw, to], { env: XENV });
+        function read(n) { try { return fs.readFileSync(path.join(to, n)); } catch (e) { return null; } }
+        return { jpg: read('run-waze-on-cluster-screen.jpg'), txt: (read('run-waze-on-cluster-screen.txt') || '').toString(), left: (read('left-out.txt') || '').toString() };
+    }
+    var atMax = jpeg(MAX), r = through(function () { fs.writeFileSync(f, atMax); });
+    assert(r.jpg && r.jpg.equals(atMax) && !r.txt && !r.left, 'a 2 MB JPEG as it is');
+    r = through(function () { fs.writeFileSync(f, jpeg(MAX + 1)); });
+    assert(r.jpg === null && r.txt === '/run/waze-on-cluster/screen.jpg left out: ' + (MAX + 1) + ' bytes, more than ' + MAX + '\n', r.txt);
+    r = through(function () { fs.writeFileSync(f, 'not a picture\n'); });
+    assert(r.jpg === null && r.txt === '/run/waze-on-cluster/screen.jpg left out: not a JPEG\n', r.txt);
+    var noEnd = jpeg(4096); noEnd[4095] = 0;
+    r = through(function () { fs.writeFileSync(f, noEnd); });
+    assert(r.jpg === null && /not a JPEG/.test(r.txt), 'a JPEG cut short: ' + r.txt);
+    var elsewhere = path.join(dir, 'elsewhere.jpg');
+    fs.writeFileSync(elsewhere, SCREEN_JPG);
+    r = through(function () { fs.symlinkSync(elsewhere, f); });
+    assert(r.jpg === null && !r.txt, 'never through a link');
+    r = through(null);
+    assert(r.jpg === null && !r.txt && !r.left, 'none: nothing');
+    /* the render's 0640, which this user (Save logs') cannot read: asked of
+     * patchd (root) on its logs socket, its bytes checked again; no patchd,
+     * or one that answers no JPEG: left out with why */
+    if (!asRoot) {
+        var sock = path.join(dir, 'screen-patchd.sock'), served = path.join(dir, 'screen-patchd.js'), answer = path.join(dir, 'screen-answer.json');
+        fs.writeFileSync(served, 'var net = require("net"), fs = require("fs"); var s = net.createServer(function (c) { c.on("data", function (d) {' +
+            ' if (JSON.parse(String(d)).cmd === "screen") c.end(fs.readFileSync(process.argv[3], "utf8")); }); });' +
+            ' s.listen(process.argv[2]); setTimeout(function () { s.close(); }, 30000).unref();');
+        var srv = cp.spawn(process.execPath, [served, sock, answer], { stdio: 'ignore' });
+        var waited = Date.now();
+        while (!fs.existsSync(sock) && Date.now() - waited < 5000) cp.execFileSync('sleep', ['0.05']);
+        var viaPatchd = function (ans, sockPath) {
+            fs.writeFileSync(answer, JSON.stringify(Object.assign({ ev: 'screen' }, ans)) + '\n');
+            var XS = XENV;
+            XENV = Object.assign({}, XENV, { WOC_PATCH_LOGS_SOCK: sockPath || sock });
+            try { return through(function () { fs.writeFileSync(f, 'the render\'s own'); fs.chmodSync(f, 0); }); } finally { XENV = XS; }
+        };
+        r = viaPatchd({ jpeg: SCREEN_JPG.toString('base64') });
+        assert(r.jpg && r.jpg.equals(SCREEN_JPG) && !r.txt && !r.left, 'unreadable here: the JPEG patchd read, as it is: ' + r.txt);
+        r = viaPatchd({ none: true });
+        assert(r.jpg === null && !r.txt, 'patchd: none: nothing');
+        r = viaPatchd({ error: 'not a JPEG' });
+        assert(r.jpg === null && r.txt === '/run/waze-on-cluster/screen.jpg left out: EACCES; patchd: not a JPEG\n', r.txt);
+        r = viaPatchd({ jpeg: Buffer.from('not a picture at all').toString('base64') });
+        assert(r.jpg === null && r.txt === '/run/waze-on-cluster/screen.jpg left out: EACCES; patchd: not a JPEG\n', 'checked again here: ' + r.txt);
+        r = viaPatchd({ jpeg: jpeg(MAX + 1).toString('base64') });
+        assert(r.jpg === null && r.txt === '/run/waze-on-cluster/screen.jpg left out: EACCES; patchd: ' + (MAX + 1) + ' bytes, more than ' + MAX + '\n', r.txt);
+        r = viaPatchd({ jpeg: SCREEN_JPG.toString('base64') }, path.join(dir, 'none.sock'));
+        assert(r.jpg === null && /^\/run\/waze-on-cluster\/screen\.jpg left out: EACCES; patchd: (ENOENT|ECONNREFUSED)\n$/.test(r.txt), r.txt);
+        srv.kill();
+        try { fs.chmodSync(f, 0o600); fs.unlinkSync(f); } catch (e) { /* gone */ }
+    }
+    /* the scrub: that name passed through only as a JPEG; any other picture
+     * is not text, left out as ever */
+    var from = fs.mkdtempSync(path.join(dir, 'screen-from-')), to = fs.mkdtempSync(path.join(dir, 'screen-to2-'));
+    fs.writeFileSync(path.join(from, 'run-waze-on-cluster-screen.jpg'), 'tampered\n');
+    fs.writeFileSync(path.join(from, 'other.jpg'), SCREEN_JPG);
+    cp.execFileSync(process.execPath, [path.join(CUR, 'logs_extra.js'), 'scrub', from, to], { env: XENV });
+    var left = fs.readFileSync(path.join(to, 'left-out.txt'), 'utf8');
+    assert(!fs.existsSync(path.join(to, 'run-waze-on-cluster-screen.jpg')) && !fs.existsSync(path.join(to, 'other.jpg')) &&
+        /^run-waze-on-cluster-screen\.jpg: not a JPEG$/m.test(left) && /^other\.jpg: not text$/m.test(left), left);
+    fs.writeFileSync(f, SCREEN_JPG);
+    console.log('ok   the centre screen\'s snapshot: a JPEG up to 2 MB in the archive as it is; larger, not a JPEG or cut short left out with why; ' +
+        'a link or none, nothing; unreadable here (the render\'s 0640): through patchd, checked again' + (asRoot ? ' (skipped as root)' : '') +
+        '; the scrub passes only that name, only a JPEG');
+})();
 
 /* ---- scrubbing, from identifiers shaped as the car logs them -------------- */
 var lx = require(path.join(CUR, 'logs_extra.js'));
