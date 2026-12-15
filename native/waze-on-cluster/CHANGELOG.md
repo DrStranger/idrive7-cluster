@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.9
+
 CarPlay's patch in three views, for a test in the car: with the patch,
 Google Maps puts the centre screen into its 2D route overview while the
 cluster gets the map (without it the centre screen is normal and the

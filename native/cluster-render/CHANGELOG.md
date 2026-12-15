@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.8
+
 The HUD probe of another scene id in the HUD's own slot (0x373 on the F Series HUD) now asks the cluster: a slot table that still lists the HUD's own picture there right after it left is no longer taken as BMW's content, which ended those steps at once with "slot 0x373 shows 0x1000400 (stock)"; the step waits until the HUD's own picture has gone, and once the HUD's release has settled a table asked for after that decides; still listed when the step's 3 s are up, it ends with "slot 0x373 still shows 0x1000400 (hud's own, leaving) after 3000 ms" (Cat Clusters 0.28.0 reads both as the place still held, the step still to do) (PROTOCOL.md "Probing the HUD's slots").
 
 ## 0.9.7

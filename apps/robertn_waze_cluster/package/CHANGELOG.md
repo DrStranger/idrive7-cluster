@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.6
+
 Under **More**, with the waze-on-cluster released with it (with an older one
 none of this shows and the rows are as before):
 
