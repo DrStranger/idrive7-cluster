@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.10
+
 The copy of the centre screen frames Google Maps' 3D view without a route:
 `map_free` is 396,176,1280,544 now (264,118,854,362 of the 1280x480
 stream), its car about 50 % across and 76 % down with the street's name

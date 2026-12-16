@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.7
+
 With the waze-on-cluster released with it, **HUD map** under **More** says
 why the HUD map is not shown: for example `Phone's map lost — reconnect the
 phone` (the map service restarted while CarPlay was on, as an update does;
