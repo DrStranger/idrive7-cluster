@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Klar, följer med i loggarna — {0}",
     "Not taken: {0}": "Misslyckades: {0}",
     "Busy, try again later": "Upptaget, försök igen senare",
-    "Busy, try again later — {0}": "Upptaget, försök igen senare — {0}"
+    "Busy, try again later — {0}": "Upptaget, försök igen senare — {0}",
+    "No link to Cluster renderer": "Cluster renderer svarar inte",
+    "Refused by Cluster renderer": "Avvisad av Cluster renderer",
+    "The phone sends no cluster map": "Ingen karta från telefonen",
+    "Phone's map lost — reconnect the phone": "Telefonens karta förlorad — anslut telefonen igen",
+    "Waiting for the first frame": "Väntar på första bilden",
+    "The phone sends a blank map": "Telefonen skickar tom karta",
+    "HUD taken by BMW": "HUD upptagen av BMW",
+    "HUD taken by another app": "HUD upptagen av en annan app",
+    "A HUD test runs over it": "Ett HUD-test körs ovanpå",
+    "Waiting for its turn": "Väntar på sin tur",
+    "The phone stopped sending frames": "Inga bilder från telefonen",
+    "A Cat Clusters HUD theme draws over it": "Ett Cat Clusters-HUD-tema ritar ovanpå",
+    "Reconnect the phone": "Anslut telefonen igen",
+    "Taken by BMW": "Upptagen av BMW",
+    "Taken by another app": "Upptagen av en annan app",
+    "Test running": "Test pågår",
+    "Cat Clusters theme over it": "Cat Clusters-tema ovanpå",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

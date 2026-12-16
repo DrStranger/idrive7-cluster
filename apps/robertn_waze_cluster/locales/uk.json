@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Готовий, потрапить у журнали — {0}",
     "Not taken: {0}": "Не вдався: {0}",
     "Busy, try again later": "Зайнято, спробуйте пізніше",
-    "Busy, try again later — {0}": "Зайнято, спробуйте пізніше — {0}"
+    "Busy, try again later — {0}": "Зайнято, спробуйте пізніше — {0}",
+    "No link to Cluster renderer": "Немає зв'язку з Cluster renderer",
+    "Refused by Cluster renderer": "Cluster renderer не прийняв карту",
+    "The phone sends no cluster map": "Телефон не надсилає карту для приладів",
+    "Phone's map lost — reconnect the phone": "Карту телефона втрачено — перепідключіть телефон",
+    "Waiting for the first frame": "Чекаємо на перший кадр",
+    "The phone sends a blank map": "Телефон надсилає порожню карту",
+    "HUD taken by BMW": "HUD зайнятий BMW",
+    "HUD taken by another app": "HUD зайнятий іншою програмою",
+    "A HUD test runs over it": "Поверх іде перевірка HUD",
+    "Waiting for its turn": "Чекає своєї черги",
+    "The phone stopped sending frames": "Телефон перестав надсилати кадри",
+    "A Cat Clusters HUD theme draws over it": "Поверх малює тема HUD Cat Clusters",
+    "Reconnect the phone": "Перепідключіть телефон",
+    "Taken by BMW": "Зайнятий BMW",
+    "Taken by another app": "Зайнятий іншою програмою",
+    "Test running": "Іде перевірка",
+    "Cat Clusters theme over it": "Поверх тема Cat Clusters",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

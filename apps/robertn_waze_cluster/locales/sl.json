@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Pripravljen, gre v dnevnike — {0}",
     "Not taken: {0}": "Ni uspel: {0}",
     "Busy, try again later": "Zasedeno, poskusite pozneje",
-    "Busy, try again later — {0}": "Zasedeno, poskusite pozneje — {0}"
+    "Busy, try again later — {0}": "Zasedeno, poskusite pozneje — {0}",
+    "No link to Cluster renderer": "Ni povezave s Cluster renderer",
+    "Refused by Cluster renderer": "Cluster renderer ga je zavrnil",
+    "The phone sends no cluster map": "Telefon ne pošilja zemljevida",
+    "Phone's map lost — reconnect the phone": "Zemljevid telefona izgubljen — znova povežite telefon",
+    "Waiting for the first frame": "Čakanje na prvo sliko",
+    "The phone sends a blank map": "Telefon pošilja prazen zemljevid",
+    "HUD taken by BMW": "HUD zaseda BMW",
+    "HUD taken by another app": "HUD zaseda druga aplikacija",
+    "A HUD test runs over it": "Čez njega teče preizkus HUD",
+    "Waiting for its turn": "Čaka, da pride na vrsto",
+    "The phone stopped sending frames": "Telefon ne pošilja več slik",
+    "A Cat Clusters HUD theme draws over it": "Čezenj riše tema HUD Cat Clusters",
+    "Reconnect the phone": "Znova povežite telefon",
+    "Taken by BMW": "Zaseda BMW",
+    "Taken by another app": "Zaseda druga aplikacija",
+    "Test running": "Preizkus teče",
+    "Cat Clusters theme over it": "Čezenj tema Cat Clusters",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

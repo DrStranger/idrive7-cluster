@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "완료, 로그에 포함됩니다 — {0}",
     "Not taken: {0}": "실패: {0}",
     "Busy, try again later": "사용 중, 나중에 다시 시도하세요",
-    "Busy, try again later — {0}": "사용 중, 나중에 다시 시도하세요 — {0}"
+    "Busy, try again later — {0}": "사용 중, 나중에 다시 시도하세요 — {0}",
+    "No link to Cluster renderer": "Cluster renderer와 연결되지 않음",
+    "Refused by Cluster renderer": "Cluster renderer가 거부함",
+    "The phone sends no cluster map": "휴대폰이 지도를 보내지 않음",
+    "Phone's map lost — reconnect the phone": "휴대폰 지도 끊김 — 휴대폰을 다시 연결하세요",
+    "Waiting for the first frame": "첫 프레임 대기 중",
+    "The phone sends a blank map": "휴대폰이 빈 지도를 보냄",
+    "HUD taken by BMW": "BMW가 HUD 사용 중",
+    "HUD taken by another app": "다른 앱이 HUD 사용 중",
+    "A HUD test runs over it": "HUD 테스트가 위에서 실행 중",
+    "Waiting for its turn": "차례 대기 중",
+    "The phone stopped sending frames": "휴대폰이 프레임 전송을 멈춤",
+    "A Cat Clusters HUD theme draws over it": "Cat Clusters HUD 테마가 위에 그리는 중",
+    "Reconnect the phone": "휴대폰을 다시 연결하세요",
+    "Taken by BMW": "BMW가 사용 중",
+    "Taken by another app": "다른 앱이 사용 중",
+    "Test running": "테스트 중",
+    "Cat Clusters theme over it": "Cat Clusters 테마가 위에",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

@@ -68,6 +68,14 @@ The app is in the head unit's display language.
   [If the map doesn't show](#if-the-map-doesnt-show); with the copy of the
   centre screen, `Copy of the centre screen` or why the phone's map shows
   instead (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental)).
+  With **Show on** set to **Cluster and HUD (experimental)**, while the
+  cluster map works and the HUD map doesn't show, the line ends with why, in
+  short: `Cluster map: Working inside the Cat Clusters theme · HUD: Taken by
+  BMW` (where the whole line would not fit, `Working` takes the cluster's
+  words' place; not during the copy's test, whose line keeps its minutes).
+  With **Show on** set to **HUD (experimental)** alone, the line says why the
+  HUD map doesn't show where that says more, as `HUD map` under **More**
+  does: `Cluster map: HUD taken by BMW`. With a waze-on-cluster that says it.
 - **Show on:** where the map shows: **Cluster** (the default), **HUD
   (experimental)**, **Cluster and HUD (experimental)** or **Off**. The
   change is immediate. **Off** shows BMW's own content on both.
@@ -140,7 +148,9 @@ copy (see [Copy of the centre screen](#copy-of-the-centre-screen-experimental))
 
 **HUD (experimental)**, shown only while **Show on** includes the HUD
 
-- **HUD map:** what the HUD map is doing.
+- **HUD map:** what the HUD map is doing, and why it doesn't show (see
+  [If the map doesn't show](#if-the-map-doesnt-show)), with a waze-on-cluster
+  that says it.
 - **Keep HUD map over BMW's pop-ups:** unticked (the default), the map steps
   aside while BMW's pop-ups and lists show on the HUD (calls, Traffic
   Camera Information, the media source list). Ticked, it
@@ -212,10 +222,12 @@ On the main page:
 | `Cluster map: Turned off in Show on` | Set **Show on** to **Cluster**. |
 | `Cluster map: Waiting for the map — open it in CarPlay` | Connect your phone and start navigation. |
 | `Cluster map: Picture frozen — reconnect the phone` | Unplug your phone, or turn its Wi-Fi off and on. |
+| `Cluster map: Phone's map lost — reconnect the phone` (or `Reconnect the phone` where that would not fit) | Unplug your phone, or switch the car off and on. The map service restarted while CarPlay was on (an update does that): the phone sends the start of its map only when it connects. While this app is on the centre screen, the cluster shows the phone's map even with the copy chosen, so this line shows then too. |
 | `Cluster map: Waiting for iDrive to start` | Wait a minute after the head unit starts. |
 | `Cluster map: No link to Cluster renderer — update it in the Store` | Update **Cluster renderer** and **Maps on cluster** in the Store. |
 | `Cluster map: Not supported in this car` or `Built into this car` | See the Status under **More** below. |
 | `Cluster map: Something is wrong — see More › Logs` | Check the Status under **More** below, then [report it](#logs-and-reporting-a-problem). With **Show on** set to **HUD (experimental)** alone, the app can't tell a missing link to Cluster renderer from other HUD errors: update **Cluster renderer** and **Maps on cluster** in the Store first. |
+| `Cluster map: … · HUD: …` | The cluster map works, the HUD map doesn't: see `HUD map` under **More** below. |
 
 Under **More**:
 
@@ -242,6 +254,15 @@ Under **More**:
 | The map never shows on the cluster | Set **Instrument cluster > Central display area** to **Map view**. With Route preview or Assisted Driving View the cluster's own content takes the centre. |
 | `Details: Error` or `Unavailable` | [Report it](#logs-and-reporting-a-problem). |
 | `HUD map: Disabled after errors` | Update **Cluster renderer** in the Store. The cluster map keeps working. |
+| `HUD map: Phone's map lost — reconnect the phone` | Unplug your phone, or switch the car off and on. The map service restarted while CarPlay was on (an update does that): the phone sends the start of its map only when it connects. |
+| `HUD map: The phone sends no cluster map` | Check that the phone is connected and CarPlay's Status is `Patched`. |
+| `HUD map: Waiting for the first frame` | Wait a few seconds. |
+| `HUD map: The phone sends a blank map` or `The phone stopped sending frames` | Open the map in CarPlay. If it stays, reconnect the phone. |
+| `HUD map: HUD taken by BMW` | BMW's own picture (its route, a list) holds the HUD. The map comes back when it goes. |
+| `HUD map: HUD taken by another app` | Close the other app that shows on the HUD. |
+| `HUD map: A HUD test runs over it` | Cat Clusters' HUD experiment runs: stop it. |
+| `HUD map: A Cat Clusters HUD theme draws over it` | The map shows, and a Cat Clusters HUD theme or calibration draws on the HUD too: its dark parts are clear on the glass. Turn Cat Clusters' HUD off for the map alone. |
+| `HUD map: No link to Cluster renderer`, `Refused by Cluster renderer` or `Waiting for its turn` | Update **Cluster renderer** and **Maps on cluster** in the Store. If it stays, [report it](#logs-and-reporting-a-problem). |
 | CarPlay audio cuts out and `CarPlay Wi-Fi: 2.4 GHz` | On your iPhone, turn Wi-Fi off and on. |
 
 ## Copy of the centre screen (experimental)
@@ -422,4 +443,6 @@ cluster, Screen copy (experimental), Copy). 2026-12-15, DrStranger: CarPlay's
 Test variant and the snapshot of the centre screen. 2026-12-15, DrStranger:
 Test variant gone again (a test view chosen reads Update needed, Patch puts
 map back); the copy's crops (Map only (auto), Map with Google's cards) and
-fine-tune, the Turn arrow on the HUD, a snapshot during the copy.
+fine-tune, the Turn arrow on the HUD, a snapshot during the copy. 2026-12-16,
+DrStranger: why the HUD map doesn't show, on HUD map and at the end of the
+main page's line.

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+With the waze-on-cluster released with it, **HUD map** under **More** says
+why the HUD map is not shown: for example `Phone's map lost — reconnect the
+phone` (the map service restarted while CarPlay was on, as an update does;
+the map comes back once the phone reconnects), `The phone sends no cluster
+map`, `HUD taken by BMW` or `A Cat Clusters HUD theme draws over it`. With
+**Show on** set to **Cluster and HUD**, the first line on the main page ends
+with it in short while the cluster map works, for example `Cluster map:
+Working inside the Cat Clusters theme · HUD: Taken by BMW` (not during the
+copy's test); with **Show on** set to **HUD** alone, that line says it, for
+example `Cluster map: HUD taken by BMW`. With an older waze-on-cluster both
+lines are as before. While the head unit starts, **HUD map** says
+`Starting…` or `Waiting for iDrive to start` until Cluster renderer is up.
+
+When the phone's map is lost (the map service restarted while CarPlay was
+on), the first line says `Cluster map: Phone's map lost — reconnect the
+phone`, as Cat Clusters does, instead of `Waiting for the map — open it in
+CarPlay`, also with the copy chosen: while this app is on the centre
+screen, the cluster shows the phone's map.
+
 ## 0.7.6
 
 Under **More**, with the waze-on-cluster released with it (with an older one

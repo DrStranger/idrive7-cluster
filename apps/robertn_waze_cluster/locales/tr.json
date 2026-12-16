@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Hazır, günlüklere eklenecek — {0}",
     "Not taken: {0}": "Alınamadı: {0}",
     "Busy, try again later": "Meşgul, daha sonra deneyin",
-    "Busy, try again later — {0}": "Meşgul, daha sonra deneyin — {0}"
+    "Busy, try again later — {0}": "Meşgul, daha sonra deneyin — {0}",
+    "No link to Cluster renderer": "Cluster renderer ile bağlantı yok",
+    "Refused by Cluster renderer": "Cluster renderer reddetti",
+    "The phone sends no cluster map": "Telefon harita göndermiyor",
+    "Phone's map lost — reconnect the phone": "Telefonun haritası kayboldu — telefonu yeniden bağlayın",
+    "Waiting for the first frame": "İlk kare bekleniyor",
+    "The phone sends a blank map": "Telefon boş harita gönderiyor",
+    "HUD taken by BMW": "HUD'u BMW kullanıyor",
+    "HUD taken by another app": "HUD'u başka bir uygulama kullanıyor",
+    "A HUD test runs over it": "Üstünde bir HUD testi çalışıyor",
+    "Waiting for its turn": "Sırasını bekliyor",
+    "The phone stopped sending frames": "Telefon kare göndermeyi bıraktı",
+    "A Cat Clusters HUD theme draws over it": "Üstüne bir Cat Clusters HUD teması çiziyor",
+    "Reconnect the phone": "Telefonu yeniden bağlayın",
+    "Taken by BMW": "BMW kullanıyor",
+    "Taken by another app": "Başka bir uygulama kullanıyor",
+    "Test running": "Test çalışıyor",
+    "Cat Clusters theme over it": "Üstünde Cat Clusters teması",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

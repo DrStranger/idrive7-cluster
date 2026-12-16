@@ -205,6 +205,24 @@
     "Ready, goes into the logs — {0}": "已完成，将包含在日志中 — {0}",
     "Not taken: {0}": "未成功：{0}",
     "Busy, try again later": "忙碌中，请稍后再试",
-    "Busy, try again later — {0}": "忙碌中，请稍后再试 — {0}"
+    "Busy, try again later — {0}": "忙碌中，请稍后再试 — {0}",
+    "No link to Cluster renderer": "无法连接 Cluster renderer",
+    "Refused by Cluster renderer": "被 Cluster renderer 拒绝",
+    "The phone sends no cluster map": "手机未发送仪表地图",
+    "Phone's map lost — reconnect the phone": "手机地图已丢失 — 请重新连接手机",
+    "Waiting for the first frame": "正在等待第一帧",
+    "The phone sends a blank map": "手机发送的是空白地图",
+    "HUD taken by BMW": "HUD 被 BMW 占用",
+    "HUD taken by another app": "HUD 被其他应用占用",
+    "A HUD test runs over it": "HUD 测试正在其上运行",
+    "Waiting for its turn": "正在排队等待",
+    "The phone stopped sending frames": "手机已停止发送画面",
+    "A Cat Clusters HUD theme draws over it": "Cat Clusters 的 HUD 主题在其上绘制",
+    "Reconnect the phone": "请重新连接手机",
+    "Taken by BMW": "被 BMW 占用",
+    "Taken by another app": "被其他应用占用",
+    "Test running": "正在测试",
+    "Cat Clusters theme over it": "Cat Clusters 主题覆盖其上",
+    "{0} · HUD: {1}": "{0} · HUD：{1}"
   }
 }

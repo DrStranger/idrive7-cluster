@@ -4,6 +4,8 @@
 // CarPlay's guiding: CropAuto), the fine-tune (mirror_zoom, mirror_dx, mirror_dy), the one-time move of an
 // earlier version's crop to map (mirror_crop_rev), the shape measured against Track's window.
 // 2026-12-15, DrStranger: a fine-tune step that moves neither rect (the screen's edge) is not taken.
+// 2026-12-16, DrStranger: map_free measured on Google's 3D view (396,176,1280,544), its zoom around its car
+// (kFreeCarX/Y), a fine-tune of the free map's old place set back to 0 once (mirror_crop_rev 3).
 /* The copy of the centre screen's settings (mirror_gate.h): the mode (off
  * or carplay), the crop and its fine-tune, the grabber's frames a second,
  * the 15-minute test, and the marker that tells a render that died during
@@ -28,8 +30,10 @@
  *   guidingProvider is CarPlay), map_free otherwise; CropAuto says which;
  * - map_route 822,284,968,412: Google Maps' 3D view with a route, the car
  *   at 1348,582 (54 % across, 72 % down), no dock, card or button;
- * - map_free 396,88,1280,544: the same without a route, the car at about
- *   1038,361;
+ * - map_free 396,176,1280,544: the same without a route, the car at about
+ *   1034,590 (50 % across, 76 % down) with the street's name under it,
+ *   clear of the Search bubble, Google's logo and the buttons (on the flat
+ *   view the car is 34 % down);
  * - map_cards 158,12,1638,696: all but the dock and the buttons, Google's
  *   cards kept;
  * - full 0,0,1920,720 (squeezed across by 11.7 % in the window, to check);
@@ -43,7 +47,9 @@
  * The fine-tune applies to whichever rect the crop resolves to (rect()):
  * mirror_zoom -5..5, each step up scales it by 0.9 (the map larger in the
  * window), each step down by 1/0.9, around its anchor: the car (1348,582)
- * for map_route (and map while it is), the rect's centre otherwise; then
+ * for map_route (and map while it is), the car of the map without a route
+ * (1034,590) for map_free (and map while it is), the rect's centre
+ * otherwise; then
  * mirror_dx and mirror_dy move it by 32 and 24 px a step, -10..10 each
  * (up: dy -1, the part copied 24 px higher on the screen); then it is held
  * inside the screen, its shape kept, every number even. "0" zoom and
@@ -53,11 +59,16 @@
  * the picture stopped, so the status says what is seen and the first step
  * back moves it.
  *
- * Releases before this one kept dock_left (their default), dock_right or
- * full and no mirror_crop_rev: such a state file is moved to map once, at
- * start, with mirror_crop_rev = 2 written and a log line; a state file
- * written since carries mirror_crop_rev = 2 with its crop, so a crop chosen
- * after that is kept, whatever it is.
+ * Releases before 0.16.9 kept dock_left (their default), dock_right or
+ * full and no mirror_crop_rev: such a state file (mirror_crop_rev below
+ * kCropMapRev, 2) is moved to map once, at start, with mirror_crop_rev
+ * written and a log line; a crop chosen after that is kept, whatever it
+ * is. Before mirror_crop_rev 3 map_free was 396,88,1280,544 (the flat
+ * view): a fine-tune kept with map or map_free (from the state file or the
+ * configuration) and a mirror_crop_rev below 3 was made for that place, so
+ * it is set back to 0 once, at start, with mirror_crop_rev 3 written and a
+ * log line. mirror_crop_rev is written with the crop and with the
+ * fine-tune, so neither happens again.
  *
  * crop_for() scales the rect to the stream the grabber sends (1280x480:
  * map_route 548,190,646,274, VPP scaling it to 1088x480).
@@ -133,9 +144,12 @@ public:
     static const uint32_t kTexW = 1088, kTexH = 480;         /* the copy's decode size */
     static const uint32_t kViewW = 678, kViewH = 288;        /* Track's window: the shape the crops are made for */
     static const uint32_t kCarX = 1348, kCarY = 582;         /* the car in map_route */
+    static const uint32_t kFreeCarX = 1034, kFreeCarY = 590; /* the car in map_free (3D, no route) */
     static const int kZoomMax = 5, kShiftMax = 10;           /* mirror_zoom -5..5, mirror_dx and mirror_dy -10..10 */
     static const uint32_t kStepX = 32, kStepY = 24;          /* a shift's step */
-    static const int kCropRev = 2;                           /* mirror_crop_rev written with the crop */
+    static const int kCropRev = 3;                           /* mirror_crop_rev written with the crop or fine-tune */
+    static const int kCropMapRev = 2;                        /* below it: dock_left, dock_right, full moved to map */
+    static const int kCropFreeRev = 3;                       /* below it: map's or map_free's fine-tune set to 0 */
     static const unsigned kDefaultFps = 10;
 
     /* conf_mode: mirror (off or carplay); conf_crop: mirror_crop; conf_fps:
@@ -171,10 +185,11 @@ public:
     /* A preset's rect, or X,Y,W,H of one's own, map as map_route (route) or
      * map_free; false for a value not known. */
     static bool crop_rect(const std::string &value, bool route, ScreenRect *out);
-    /* base fine-tuned: scaled by 0.9^zoom around the car (car) or its
-     * centre, moved by dx and dy steps, held inside the screen with its
-     * shape, every number even (zoom 0, no shift: base as it is). */
-    static ScreenRect fine_tune(const ScreenRect &base, bool car, int zoom, int dx, int dy);
+    /* base fine-tuned: scaled by 0.9^zoom around the anchor (kept where it
+     * is in the rect; one outside base: base's centre), moved by dx and dy
+     * steps, held inside the screen with its shape, every number even (zoom
+     * 0, no shift: base as it is). */
+    static ScreenRect fine_tune(const ScreenRect &base, uint32_t anchor_x, uint32_t anchor_y, int zoom, int dx, int dy);
 
     /* The app's choices; false for a value not known, nothing changed.
      * mode: "off" or "carplay" (it ends a test); crop: map, map_route,

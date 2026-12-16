@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "เสร็จแล้ว จะอยู่ในล็อก — {0}",
     "Not taken: {0}": "ถ่ายไม่สำเร็จ: {0}",
     "Busy, try again later": "ไม่ว่าง ลองใหม่ภายหลัง",
-    "Busy, try again later — {0}": "ไม่ว่าง ลองใหม่ภายหลัง — {0}"
+    "Busy, try again later — {0}": "ไม่ว่าง ลองใหม่ภายหลัง — {0}",
+    "No link to Cluster renderer": "ไม่มีการเชื่อมต่อกับ Cluster renderer",
+    "Refused by Cluster renderer": "Cluster renderer ปฏิเสธ",
+    "The phone sends no cluster map": "โทรศัพท์ไม่ส่งแผนที่",
+    "Phone's map lost — reconnect the phone": "แผนที่ของโทรศัพท์หายไป — เชื่อมต่อโทรศัพท์ใหม่",
+    "Waiting for the first frame": "กำลังรอเฟรมแรก",
+    "The phone sends a blank map": "โทรศัพท์ส่งแผนที่ว่าง",
+    "HUD taken by BMW": "BMW ใช้ HUD อยู่",
+    "HUD taken by another app": "แอปอื่นใช้ HUD อยู่",
+    "A HUD test runs over it": "มีการทดสอบ HUD อยู่ด้านบน",
+    "Waiting for its turn": "กำลังรอคิว",
+    "The phone stopped sending frames": "โทรศัพท์หยุดส่งเฟรม",
+    "A Cat Clusters HUD theme draws over it": "ธีม HUD ของ Cat Clusters วาดทับอยู่",
+    "Reconnect the phone": "เชื่อมต่อโทรศัพท์ใหม่",
+    "Taken by BMW": "BMW ใช้อยู่",
+    "Taken by another app": "แอปอื่นใช้อยู่",
+    "Test running": "กำลังทดสอบ",
+    "Cat Clusters theme over it": "ธีม Cat Clusters ทับอยู่",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

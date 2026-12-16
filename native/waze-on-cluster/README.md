@@ -356,6 +356,31 @@ unless **Keep HUD map over BMW's pop-ups** is ticked. **Own settings for
 this driver** gives the driver profile in use its own copy of these
 settings.
 
+**Why the HUD has no map.** The status line says it in `hud_why`, a short
+code, `""` while the HUD map shows: `off` (Show on, or the driver's
+settings, without the HUD), `disabled` (cluster-render disabled the hud
+target), `no_renderer`, `refused` (cluster-render refused the layer or
+has it in error), `no_phone_stream` (CarPlay's cluster stream is not
+live: no alternate-screen connection, no frames), `stream_lost` (it
+arrives, nothing is decoded: the render missed the stream's start, as
+when an install restarts it during a CarPlay session, or the decoder gave
+up), `no_picture` (nothing decoded yet, or for a moment the layer's first
+frame on its way: at the phone's first picture, at each step of the HUD's
+size), `blank`, `frozen`, `slot_stock`
+and `slot_foreign` (BMW's own content or another app holds the HUD's
+slot), `under_alert` (under an exclusive layer, as Cat Clusters' HUD
+probe's), `waiting`, `stalled` (no frames for `idle_ms`), or `shared`: the
+map shows, and another app's layers show on the HUD too (`hud_others`
+names them, from cluster-render's status text; a Cat Clusters HUD theme's
+dark pixels are clear glass over the map). `hud_reason` has the reason in
+English; for `stream_lost` it says which: `Stream lost: the stream arrives
+with nothing decoded since HH:MM:SS` (a start missed: it comes back when
+the phone reconnects, nothing on the head unit can ask the phone for a
+keyframe) or `Stream lost: the decoder gave up its sequence at ...`. Each
+change of the HUD's state or code is logged as a status line with a
+plain one: `hud: the map not shown: <why> (<reason>)` or `hud: the map
+shown`; the layer's first frame on its way only if it takes over a second.
+
 **Inside another app's scene.** An app that shows a scene file on a target
 with `layers` 1 can host the map there (cluster-render PROTOCOL.md
 "Hosting another target"), and so can an app that draws a target with
@@ -512,7 +537,7 @@ decoded throughout, one picture a second while the copy is shown (the HUD's
 rate with the HUD on), so the phone's map is back in the same pass when the
 copy ends. The copy's crop (below) is cut from the 1280x480 stream by the
 decoder's VPP and scaled to the map's 1088x480 (the default's map without a
-route, 264,58,854,364 of the stream; with one, 548,190,646,274), and the
+route, 264,118,854,362 of the stream; with one, 548,190,646,274), and the
 whole of it into the window (678x288 in Track, whose shape the map crops
 are made for). A window whose shape differs from it by
 more than 5 % gets it at its own shape, centred, with the theme's window
@@ -556,8 +581,12 @@ map crops made for the shape of Track's window (678x288, within 0.3 %):
   which (`route` or `free`).
 - `map_route` 822,284,968,412: Google Maps' 3D view with a route, its car
   at 1348,582 (54 % across, 72 % down).
-- `map_free` 396,88,1280,544: the same without a route, the car about
-  1038,361.
+- `map_free` 396,176,1280,544: the same without a route in Google's 3D
+  view, its car at 1034,590 (50 % across, 76 % down) with the street's name
+  under it, clear of the Search bubble, Google's logo and the buttons; on
+  the flat view the car is 34 % down. Up to 0.16.9 it was
+  396,88,1280,544, measured on the flat view, which cut the 3D view's car
+  at the window's bottom edge.
 - `map_cards` 158,12,1638,696 (**Map with Google's cards**): all but the
   dock and the buttons, Google's turn and arrival cards kept.
 - `full` 0,0,1920,720 (**Whole screen**, squeezed across by 11.7 % in
@@ -571,7 +600,8 @@ snapshot of the centre screen (Logs) is there to measure them. The
 **Reset**, shown while the copy is chosen) applies to whichever rect the
 crop comes to: `mirror_zoom` -5..5, each step up 0.9 of the rect (the map
 larger in the window), each step down 1/0.9, around the car for the
-route's crop and around the rect's centre otherwise; `mirror_dx` and
+route's crop (1348,582) and for the free map's (1034,590), around the
+rect's centre otherwise; `mirror_dx` and
 `mirror_dy` -10..10 steps of 32 and 24 px (up: `mirror_dy` below 0, the
 part copied higher on the screen); the result held inside the screen, its
 shape kept, every number even (`{"cmd":"mirror","zoom":"+1"|"-1"|"0"}`,
@@ -582,10 +612,16 @@ so: the numbers stay where the picture stopped, and the first step back
 moves it (for `map`, a step counts when it moves the route's or the free
 map's rect). The status says the rect in use,
 `mirror_rect` (`"X,Y,W,H"`), and `mirror_zoom`, `mirror_dx`, `mirror_dy`.
-A state file of a release before (its crop `dock_left`, the old default,
-`dock_right` or `full`, and no `mirror_crop_rev`) is moved to `map` once,
-with `mirror_crop_rev = 2` written and a log line; a crop chosen after that
-is kept, whatever it is. A new crop, zoom, shift or rate restarts the
+A state file of a release before 0.16.9 (its crop `dock_left`, the old
+default, `dock_right` or `full`, and no `mirror_crop_rev`) is moved to
+`map` once, with `mirror_crop_rev` written and a log line; a crop chosen
+after that is kept, whatever it is. A fine-tune of `map` or `map_free`
+from before `mirror_crop_rev = 3` was made for the free map's old place,
+so it is set back to 0 once, with `mirror_crop_rev = 3` written and a log
+line (`mirror: ...: the free map's part is 396,176,1280,544 now ...: zoom
+Z, shift DX,DY set back to 0, once`); a fine-tune of another crop is kept.
+`mirror_crop_rev` is written with the crop and with the fine-tune, so
+neither happens again. A new crop, zoom, shift or rate restarts the
 grabber (a new rect also the copy's producer, once the old grabber is
 gone): the copy stays in the window with its last picture until the new
 one's first.
@@ -888,4 +924,6 @@ it") and the snapshot of the centre screen and patchd's DLT markers
 turn fields ("The HUD's turn arrow", "Turn fields"). 2026-12-15, DrStranger:
 the copy's map crops, their choice by CarPlay's guiding and their fine-tune
 ("Choices" under "Copy of the centre screen"), the snapshot taken during the
-copy ("Logs").
+copy ("Logs"). 2026-12-16, DrStranger: the free map's crop on Google's 3D
+view and its one-time reset ("Choices"); why the HUD has no map ("Why the
+HUD has no map").

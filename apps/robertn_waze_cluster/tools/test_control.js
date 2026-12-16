@@ -9,6 +9,10 @@
 // 2026-12-15, DrStranger: the views no longer offered (a test view saved or running reads Update needed,
 // Patch sends view map); the copy's crops and fine-tune with a render that has it, and before it; a snapshot during the
 // copy; the HUD's turn arrow.
+// 2026-12-16, DrStranger: the copy's map_free in Google's 3D view (the fake's rect, its scale around the car); why the
+// HUD map is not shown (hud_why): the HUD map line for each code, the main page's line with Show on both; the phone's map
+// lost on the main page's line (the owner's morning: the copy chosen, this page on the screen), the HUD alone's line, the HUD
+// feed without its link while it or iDrive starts.
 'use strict';
 /**
  * Drives src/waze_cluster_control.js against tools/fakes.js.
@@ -91,7 +95,22 @@
  * line, in Russian too; with a render before it: no fine-tune, the crops
  * of before, nothing of it sent. The HUD's turn arrow: none from a render
  * without it; the checkbox one command a press to the render alone, its
- * line for each state the render says, in Russian too.
+ * line for each state the render says, in Russian too. Why the HUD map is
+ * not shown (the render's hud_why): the HUD map line for each code, the
+ * words of before from a render that does not say and for a code the app
+ * does not know, Off with the HUD out of Show on; the main page's line with
+ * Show on both, the reason in short at its end while the cluster's part
+ * works (the copy, the phone's map with the copy chosen, a theme's window,
+ * the phone's map), Working in the cluster's words' place where the line
+ * would not fit its row, nothing about the HUD while it shows, is off,
+ * from a render before hud_why, for an unknown code, during the copy's
+ * test, while the cluster's part does not work, with the cluster alone
+ * (whatever a status says); with the HUD alone, the HUD's reason where its
+ * words say more than its state's; the phone's map lost (the stream's
+ * reason): reconnect the phone, in short where it would not fit, with the
+ * copy chosen and this page on the screen too; the HUD feed without its
+ * link while it or iDrive starts: Starting or Waiting for iDrive to start,
+ * nothing at the end of the main page's line; Russian.
  * The Logs page's client (src/logs_control.js): the socket absent before the
  * logs service runs, Save logs sending one save and the list, the address
  * and the status following the service, its errors, and closing.
@@ -2130,6 +2149,359 @@ test('summary() with the copy chosen and the map in a Cat Clusters theme: the ph
     c.close();
 });
 
+/* ---- why the HUD map is not shown (the render's hud_why) ---- */
+
+/* The HUD map line's words for each hud_why, and the short ones the main page's line ends with (none for '' and off). */
+const HUD_WHY = {
+    '': 'Showing', off: 'Off', disabled: 'Disabled after errors', no_renderer: 'No link to Cluster renderer',
+    refused: 'Refused by Cluster renderer', no_phone_stream: 'The phone sends no cluster map',
+    stream_lost: "Phone's map lost — reconnect the phone", no_picture: 'Waiting for the first frame',
+    blank: 'The phone sends a blank map', frozen: 'Frozen', slot_stock: 'HUD taken by BMW', slot_foreign: 'HUD taken by another app',
+    under_alert: 'A HUD test runs over it', waiting: 'Waiting for its turn', stalled: 'The phone stopped sending frames',
+    shared: 'A Cat Clusters HUD theme draws over it'
+};
+const HUD_SHORT = Object.assign({}, HUD_WHY, { stream_lost: 'Reconnect the phone', slot_stock: 'Taken by BMW',
+    slot_foreign: 'Taken by another app', under_alert: 'Test running', shared: 'Cat Clusters theme over it' });
+delete HUD_SHORT[''];
+delete HUD_SHORT.off;
+
+test('the HUD map line says why the HUD map is not shown, for each hud_why the render says; the words of before from a render ' +
+    'that does not say and for a code the app does not know; Russian', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    const c = control();
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await until('both, a render before hud_why', () => c.shownOn() === 'both' && c.hudText() === 'HUD map: Showing' &&
+        c.renderStatus.hud_why === undefined);
+    /* a render before hud_why: the words of 0.7.6, by hud_state; nothing at the end of the main page's line */
+    for (const [hudState, text] of [['idle', 'Waiting for the phone'], ['starting', 'Starting…'], ['frozen', 'Frozen'], ['error', 'Error'],
+        ['disabled', 'Disabled after errors'], ['showing', 'Showing']]) {
+        render.hudState = hudState;
+        render.announce(render.state, render.reason);
+        await until(`no hud_why, ${hudState}`, () => c.renderStatus.hud_state === hudState && c.hudText() === `HUD map: ${text}`);
+        assert.strictEqual(c.summary(), hudState === 'showing' ? 'Cluster map: Working on the cluster and the HUD' : 'Cluster map: Working',
+            `no hud_why, ${hudState}: the main page's line as before`);
+    }
+    /* each code: its words, whatever hud_state says */
+    render.hudState = 'idle';
+    for (const why of Object.keys(HUD_WHY)) {
+        render.hudWhy = why;
+        render.hudReason = why ? `the render's words about ${why}` : '';
+        render.announce(render.state, render.reason);
+        await until(`hud_why "${why}"`, () => c.renderStatus.hud_why === why && c.hudText() === `HUD map: ${HUD_WHY[why]}`);
+    }
+    /* shared with the apps the render names (hud_others): the same words */
+    render.hudWhy = 'shared';
+    render.hudOthers = ['cat_clusters_hud'];
+    render.announce(render.state, render.reason);
+    await until('shared, the others named', () => JSON.stringify(c.renderStatus.hud_others) === '["cat_clusters_hud"]');
+    assert.strictEqual(c.hudText(), `HUD map: ${HUD_WHY.shared}`, 'hud_others changes nothing');
+    render.hudOthers = null;
+    /* a code the app does not know: by hud_state, as before */
+    render.hudWhy = 'something_new';
+    render.announce(render.state, render.reason);
+    await until('an unknown code', () => c.renderStatus.hud_why === 'something_new' && c.hudText() === 'HUD map: Waiting for the phone');
+    render.hudState = 'frozen';
+    render.announce(render.state, render.reason);
+    await until('an unknown code, frozen', () => c.hudText() === 'HUD map: Frozen');
+    /* the HUD off in Show on: Off, whatever the render said last */
+    render.hudState = 'idle';
+    render.hudWhy = 'stream_lost';
+    render.announce(render.state, render.reason);
+    await until('lost again', () => c.hudText() === "HUD map: Phone's map lost — reconnect the phone");
+    await sleep(450);
+    c.showOn('cluster');
+    await until('the cluster alone', () => c.renderStatus.hud === 0 && c.renderStatus.hud_why === 'off' && c.hudText() === 'HUD map: Off');
+    await sleep(450);
+    c.showOn('both');
+    await until('both again', () => c.renderStatus.hud === 1 && c.hudText() === "HUD map: Phone's map lost — reconnect the phone");
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        assert.strictEqual(c.hudText(), 'Карта на HUD: карта телефона потеряна — переподключите телефон');
+        for (const [why, text] of [['no_phone_stream', 'телефон не шлёт карту для приборов'], ['no_picture', 'ждём первый кадр'],
+            ['blank', 'телефон шлёт пустую карту'], ['frozen', 'изображение зависло'], ['stalled', 'телефон перестал слать кадры'],
+            ['slot_stock', 'HUD занят BMW'], ['slot_foreign', 'HUD занят другим приложением'], ['under_alert', 'поверх идёт проба HUD'],
+            ['shared', 'поверх рисует тема HUD Cat Clusters'], ['off', 'Выкл.'], ['disabled', 'отключена после ошибок'],
+            ['no_renderer', 'нет связи с Cluster renderer']]) {
+            render.hudWhy = why;
+            render.announce(render.state, render.reason);
+            await until(`${why} in Russian`, () => c.renderStatus.hud_why === why && c.hudText() === `Карта на HUD: ${text}`);
+        }
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    c.close();
+    assert.strictEqual(c.hudText(), 'HUD map: Unavailable', 'closed');
+});
+
+test('the main page\'s line with Show on both: why the HUD map is not shown at its end while the cluster\'s part works (the copy, ' +
+    'the phone\'s map, a theme\'s), the cluster\'s part as Working where the line would not fit a row; nothing about the HUD while it ' +
+    'shows or is off, from a render before hud_why, for a code the app does not know, while the cluster\'s part does not work, ' +
+    'with the cluster or the HUD alone; Russian', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.hudWhy = '';
+    const c = controlUp(() => 600);
+    const line = (what, text) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}`);
+    /* the render says why the HUD map is not shown (its hud_state with it), with the status's other fields as given */
+    const hud = (why, hudState, fields) => {
+        render.hudWhy = why;
+        render.hudState = hudState || (why === '' || why === 'shared' ? 'showing' : 'idle');
+        render._broadcast(Object.assign(render._status(), fields));
+    };
+    const mirror = (m) => {
+        render.mirror = m && Object.assign({ mode: 'carplay', crop: 'map', fps: 10, source: 'phone' }, m);
+        render.announce(render.state, render.reason);
+    };
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await line('both, the HUD map shown', 'Working on the cluster and the HUD');
+    /* each code, the phone's map on the cluster */
+    for (const why of Object.keys(HUD_SHORT)) {
+        hud(why);
+        await line(`hud_why "${why}"`, `Working · HUD: ${HUD_SHORT[why]}`);
+    }
+    hud('frozen', 'showing');
+    await line('the HUD map frozen, hud_state still showing: the cluster and the HUD fit', 'Working on the cluster and the HUD · HUD: Frozen');
+    hud('shared');
+    await line('shared: too wide with the cluster and the HUD', 'Working · HUD: Cat Clusters theme over it');
+    hud('');
+    await line('shown again', 'Working on the cluster and the HUD');
+    hud('something_new');
+    await line('a code the app does not know', 'Working');
+    /* CarPlay on the centre screen, the copy on the cluster, the phone's stream lost: the HUD's map lost (this page on the
+     * screen shuts the copy's gate: the owner's morning, in the next test) */
+    mirror({ state: 'showing', source: 'mirror', rate: 10 });
+    hud('stream_lost');
+    await line('the copy, the phone\'s map lost', 'Copy of the centre screen · HUD: Reconnect the phone');
+    assert.deepStrictEqual([c.renderStatus.source, c.renderStatus.hud_why, c.hudText()],
+        ['mirror', 'stream_lost', "HUD map: Phone's map lost — reconnect the phone"]);
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        assert.strictEqual(c.summary(), 'Карта на приборах: работает · HUD: переподключите телефон',
+            'Russian: the copy\'s words would not fit the row, Working in their place');
+        hud('no_picture');
+        await until('Russian, the copy fits', () => c.summary() === 'Карта на приборах: копия центрального экрана · HUD: ждём первый кадр');
+        hud('stream_lost');
+        await until('Russian, lost again', () => c.summary() === 'Карта на приборах: работает · HUD: переподключите телефон');
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    hud('off');
+    await line('the render says off', 'Copy of the centre screen');
+    hud('');
+    await line('the HUD map shown', 'Copy of the centre screen');
+    render.hudWhy = null;
+    render.hudState = 'idle';
+    render.announce(render.state, render.reason);
+    await until('a render before hud_why: as before', () => c.renderStatus.hud_why === undefined && c.summary() === 'Cluster map: Copy of the centre screen' &&
+        c.hudText() === 'HUD map: Waiting for the phone');
+    /* the copy's test: its own line, minutes and all, whatever the HUD (its reason on More) */
+    mirror({ mode: 'test', state: 'showing', source: 'mirror', test_min: 12 });
+    hud('under_alert');
+    await line('a test, the HUD under a probe', 'Copy of the centre screen (test, 12 min left)');
+    hud('no_phone_stream');
+    await until('a test, no phone stream', () => c.renderStatus.hud_why === 'no_phone_stream');
+    assert.deepStrictEqual([c.summary(), c.hudText()], ['Cluster map: Copy of the centre screen (test, 12 min left)',
+        'HUD map: The phone sends no cluster map'], 'a test: its own line, the HUD\'s reason on More');
+    hud('frozen');
+    mirror({ mode: 'test', state: 'showing', source: 'mirror', test_min: 5 });
+    await line('a test, the HUD frozen', 'Copy of the centre screen (test, 5 min left)');
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        hud('no_phone_stream');
+        mirror({ mode: 'test', state: 'showing', source: 'mirror', test_min: 12 });
+        await until('Russian, a test', () => c.summary() === 'Карта на приборах: копия центрального экрана (проверка, ещё 12 мин)');
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    hud('');
+    await line('a test, the HUD map shown', 'Copy of the centre screen (test, 12 min left)');
+    /* the copy chosen, the phone's map on the cluster, and why */
+    mirror({ state: 'waiting', why: 'other' });
+    hud('frozen');
+    await line('the phone\'s map, fits', "Phone's map — CarPlay is not on the screen · HUD: Frozen");
+    hud('slot_stock');
+    await line('the phone\'s map, too wide', 'Working · HUD: Taken by BMW');
+    /* a Cat Clusters theme's window */
+    render.mirror = null;
+    hud('slot_stock', null, { hosted: 1 });
+    await line('a theme, fits', 'Working inside the Cat Clusters theme · HUD: Taken by BMW');
+    hud('stream_lost', null, { hosted: 1 });
+    await until('a theme, the phone\'s map lost', () => c.hostedMap() && c.renderStatus.hud_why === 'stream_lost');
+    assert.strictEqual(c.summary(), 'Cluster map: Working · HUD: Reconnect the phone', 'a theme, too wide');
+    hud('stream_lost', null, { state: 'idle', reason: 'hidden by the app it is shown in', hosted: 1 });
+    await line('a theme hiding its window', 'Working · HUD: Reconnect the phone');
+    /* the cluster's part does not work: its own line alone */
+    render._set('frozen', 'sail', null, 'the phone\'s cluster stream froze');
+    await line('the cluster frozen', 'Picture frozen — reconnect the phone');
+    render._set('idle', 'sail', null, 'Stream lost: the stream arrives with nothing decoded since 00:19:58');
+    await line('the cluster\'s map lost', "Phone's map lost — reconnect the phone");
+    render._set('idle', 'sail', null, '');
+    await line('the cluster waiting', 'Waiting for the map — open it in CarPlay');
+    render._set('starting', 'sail', null, null);
+    await line('the cluster starting', 'Starting…');
+    /* the cluster alone: nothing about the HUD, whatever a status says */
+    mirror({ state: 'showing', source: 'mirror', rate: 10 });
+    await line('the copy, both', 'Copy of the centre screen · HUD: Reconnect the phone');
+    await sleep(450);
+    c.showOn('cluster');
+    await until('the cluster alone', () => c.renderStatus.hud === 0 && c.shownOn() === 'cluster');
+    await line('the cluster alone', 'Copy of the centre screen');
+    render._broadcast(Object.assign(render._status(), { hud_why: 'stream_lost', hud_reason: 'Stream lost' }));
+    await until('a status that says stream_lost', () => c.renderStatus.hud_why === 'stream_lost');
+    assert.deepStrictEqual([c.summary(), c.hudText()], ['Cluster map: Copy of the centre screen', 'HUD map: Off'], 'the cluster alone');
+    render.stream(true);
+    mirror({ mode: 'off', state: 'off' });
+    await line('the phone\'s map, the cluster alone', 'Working');
+    /* the HUD alone: its own lines, as before */
+    await sleep(450);
+    c.showOn('hud');
+    await until('the HUD alone', () => c.renderStatus.cluster === 0 && c.renderStatus.hud === 1 && patch.map.hud === 1);
+    hud('shared');
+    await line('the HUD alone, shared', 'Working · HUD: Cat Clusters theme over it');
+    assert.strictEqual(c.hudText(), 'HUD map: A Cat Clusters HUD theme draws over it');
+    c.close();
+});
+
+test('the owner\'s morning: an update installed during CarPlay lost the phone\'s map; this page on the centre screen shuts the ' +
+    'copy\'s gate, so the cluster shows the phone\'s map, lost too: the main page\'s line says reconnect the phone, as Cat Clusters ' +
+    'does, with the copy chosen or not, in a theme\'s window or not, on the cluster alone or with the HUD; Russian', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.hudWhy = '';
+    const c = controlUp(() => 600);
+    const line = (what, text) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}`);
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await line('both, the HUD map shown', 'Working on the cluster and the HUD');
+    const LOST = 'Stream lost: the stream arrives with nothing decoded since 00:19:58';
+    render.mirror = { mode: 'carplay', crop: 'map', fps: 10, source: 'phone', state: 'waiting', why: 'other' };
+    render.hudWhy = 'stream_lost';
+    render.hudState = 'idle';
+    render.hudReason = LOST;
+    render._set('idle', 'sail', null, LOST);
+    await line('the copy chosen, this page on the screen, the phone\'s map lost', "Phone's map lost — reconnect the phone");
+    assert.deepStrictEqual([c.renderStatus.source, c.renderStatus.mirror_state, c.renderStatus.mirror_screen, c.hudText()],
+        ['phone', 'waiting', 'other', "HUD map: Phone's map lost — reconnect the phone"], 'the status of that morning');
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        assert.deepStrictEqual([c.summary(), c.hudText()], ['Карта на приборах: карта телефона потеряна — переподключите телефон',
+            'Карта на HUD: карта телефона потеряна — переподключите телефон'], 'Russian: both lines say the same');
+        /* where the whole line would not fit a row: in short */
+        i18n.setHmiLanguage('NORWEGISCH');
+        assert.strictEqual(c.summary(), 'Kart i instrumentpanel: Koble til telefonen på nytt', 'Norwegian: too wide, in short');
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    render._broadcast(Object.assign(render._status(), { hosted: 1 }));
+    await until('in a theme\'s window', () => c.renderStatus.hosted === 1);
+    assert.strictEqual(c.summary(), "Cluster map: Phone's map lost — reconnect the phone", 'in a theme\'s window');
+    render.mirror = { mode: 'off', crop: 'map', fps: 10, state: 'off' };
+    render._set('idle', 'sail', null, 'Stream lost: the decoder gave up its sequence at 00:20:01 and waits for a keyframe');
+    await until('the copy not chosen', () => c.renderStatus.mirror === 'off');
+    assert.strictEqual(c.summary(), "Cluster map: Phone's map lost — reconnect the phone", 'the copy not chosen, the decoder gave up');
+    await sleep(450);
+    c.showOn('cluster');
+    await until('the cluster alone', () => c.renderStatus.hud === 0 && c.shownOn() === 'cluster');
+    await line('the cluster alone', "Phone's map lost — reconnect the phone");
+    /* not for another reason, nor while the map shows (its picture kept) */
+    render._set('idle', 'sail', null, 'waiting for the stream');
+    await line('another reason', 'Waiting for the map — open it in CarPlay');
+    render._set('showing', 'sail', 'map', LOST);
+    await line('the map showing with the stream\'s reason', 'Working');
+    c.close();
+});
+
+test('the main page\'s line with Show on the HUD alone: why the HUD map is not shown, where the HUD\'s own words say more than its ' +
+    'state\'s (the phone\'s map lost, BMW or another app holding the HUD, a probe over it, the first frame, frames stopped, a theme ' +
+    'over it); the state\'s lines otherwise and from a render before hud_why; Russian', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.cluster = 0; patch.map.cluster = 0;
+    render.hudWhy = '';
+    const c = controlUp(() => 600);
+    const line = (what, text) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}`);
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await until('the HUD alone', () => c.shownOn() === 'hud' && c.renderStatus.hud_state === 'showing');
+    render._set('off', 'sail', null, '');
+    await line('shown', 'Working on the HUD');
+    const hud = (why, hudState) => {
+        render.hudWhy = why;
+        render.hudState = hudState;
+        render._broadcast(render._status());
+    };
+    for (const [why, hudState, text] of [
+        ['stream_lost', 'idle', "Phone's map lost — reconnect the phone"], ['slot_stock', 'starting', 'HUD taken by BMW'],
+        ['slot_foreign', 'starting', 'HUD taken by another app'], ['under_alert', 'starting', 'A HUD test runs over it'],
+        ['no_picture', 'idle', 'Waiting for the first frame'], ['stalled', 'idle', 'The phone stopped sending frames'],
+        ['shared', 'showing', 'Working · HUD: Cat Clusters theme over it'], ['', 'showing', 'Working on the HUD'],
+        ['no_phone_stream', 'idle', 'Waiting for the map — open it in CarPlay'], ['blank', 'idle', 'Waiting for the map — open it in CarPlay'],
+        ['waiting', 'starting', 'Starting…'], ['frozen', 'frozen', 'Picture frozen — reconnect the phone'],
+        ['refused', 'error', 'Something is wrong — see More › Logs'], ['disabled', 'disabled', 'Something is wrong — see More › Logs'],
+        ['something_new', 'starting', 'Starting…'], ['constructor', 'starting', 'Starting…'], [null, 'starting', 'Starting…']]) {
+        hud(why, hudState);
+        await until(`HUD alone, ${why}, ${hudState}`, () => c.renderStatus.hud_state === hudState &&
+            c.renderStatus.hud_why === (why === null ? undefined : why));
+        assert.strictEqual(c.summary(), `Cluster map: ${text}`, `HUD alone, ${why}`);
+    }
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        hud('slot_stock', 'starting');
+        await until('Russian, BMW', () => c.summary() === 'Карта на приборах: HUD занят BMW');
+        hud('stream_lost', 'idle');
+        await until('Russian, lost', () => c.summary() === 'Карта на приборах: карта телефона потеряна — переподключите телефон');
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    c.close();
+});
+
+test('the HUD feed without its link to cluster-render while it or iDrive starts: Starting or Waiting for iDrive to start on ' +
+    'HUD map, nothing at the end of the main page\'s line; once started, its own words', async (render, patch) => {
+    render.hud = 1; patch.map.hud = 1;
+    render.hudWhy = '';
+    let up = 30;
+    const c = controlUp(() => up);
+    const line = (what, text) => until(`${what}: "${text}"`, () => c.summary() === `Cluster map: ${text}`);
+    c.open();
+    patch.announce('patched', 'high', null);
+    render.hudWhy = 'no_renderer';
+    render.hudState = 'starting';
+    render.hudReason = 'waiting for the cluster renderer';
+    render._set('starting', 'sail', null, 'waiting for the cluster renderer');
+    await line('iDrive starting, both feeds waiting', 'Waiting for iDrive to start');
+    assert.strictEqual(c.hudText(), 'HUD map: Starting…', 'the HUD feed starting');
+    render.hudState = 'error';
+    render.hudReason = 'cluster renderer not reachable';
+    render._set('error', 'sail', null, 'cluster renderer not reachable');
+    await until('iDrive starting, 15 s on', () => c.renderStatus.hud_state === 'error');
+    assert.strictEqual(c.summary(), 'Cluster map: Waiting for iDrive to start', 'iDrive starting, 15 s on');
+    assert.strictEqual(c.hudText(), 'HUD map: Waiting for iDrive to start', 'the HUD feed past its first seconds, iDrive starting');
+    try {
+        i18n.setHmiLanguage('RUSSISCH');
+        assert.strictEqual(c.hudText(), 'Карта на HUD: ждёт запуска iDrive', 'Russian');
+    } finally {
+        i18n.setHmiLanguage('ENGLISCH__UK');
+    }
+    render.stream(true);
+    await line('the cluster shown, the HUD\'s feed still without its link', 'Working');
+    up = 600;
+    render.hudState = 'starting';
+    render.hudReason = 'waiting for the cluster renderer';
+    render._broadcast(render._status());
+    await until('a reconnect, started', () => c.renderStatus.hud_state === 'starting' && c.hudText() === 'HUD map: Starting…');
+    assert.strictEqual(c.summary(), 'Cluster map: Working', 'a reconnect of the HUD\'s feed: nothing at the end');
+    render.hudState = 'error';
+    render.hudReason = 'cluster renderer not reachable';
+    render._broadcast(render._status());
+    await line('started, the HUD\'s feed without its link', 'Working · HUD: No link to Cluster renderer');
+    assert.strictEqual(c.hudText(), 'HUD map: No link to Cluster renderer', 'its own words');
+    c.close();
+});
+
 test('the copy as the render takes its commands: a second test starts again from 15 minutes, a test ended without CarPlay on the ' +
     'screen gives the phone\'s map, a mode ends a test; a choice or a test takes the copy out of failed, a crop or a frame rate only ' +
     'out of the grabber\'s own failures', async (render, patch) => {
@@ -2386,7 +2758,7 @@ test('the copy\'s crop with a render that has the fine-tune: the map alone (the 
     const c = control();
     c.open();
     await until('the map alone, no route', () => c.mirrorTuneSupported() === true &&
-        c.mirrorCropText() === 'Crop: Map only (auto), without a route' && c.renderStatus.mirror_rect === '396,88,1280,544');
+        c.mirrorCropText() === 'Crop: Map only (auto), without a route' && c.renderStatus.mirror_rect === '396,176,1280,544');
     render.guide(true);
     await until('with a route at once', () => c.mirrorCropText() === 'Crop: Map only (auto), with a route' &&
         c.renderStatus.mirror_rect === '822,284,968,412' && c.renderStatus.mirror_crop_now === 'route');
@@ -2451,7 +2823,7 @@ test('the copy\'s fine-tune: offered while the copy is chosen or tested with a r
     };
     await step(() => c.zoomMirror(1), 'Scale: +1, shift: None');
     assert.strictEqual(c.canResetMirrorTune(), true, 'Reset once something is to reset');
-    assert.strictEqual(c.renderStatus.mirror_rect, '460,116,1152,490', 'the render\'s rect: 0.9 of it around its centre');
+    assert.strictEqual(c.renderStatus.mirror_rect, '460,218,1152,490', 'the render\'s rect: 0.9 of it around the car (1034,590)');
     await step(() => c.shiftMirror('up'), 'Scale: +1, shift: up 1');
     await step(() => c.shiftMirror('up'), 'Scale: +1, shift: up 2');
     await step(() => c.shiftMirror('left'), 'Scale: +1, shift: up 2, left 1');

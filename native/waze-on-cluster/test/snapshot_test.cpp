@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 DrStranger
 // 2026-12-15, DrStranger: taken during the copy of the centre screen (the copy's grabber held, waited for, given
-// back), the copy's crop in its words.
+// back), the copy's crop in its words. 2026-12-16, DrStranger: the free map's part of Google's 3D view in them.
 /* Linux test (make test-x86) of the snapshot of the centre screen
  * (snapshot.h), with the stand-in test/data/fake_grabber.sh for
  * winston-grabber (FAKE_SNAPSHOT_*: --num-frames=1 among its arguments), in
@@ -438,7 +438,7 @@ int main()
 
         /* CarPlay leaves while the copy's grabber is held */
         SnapshotScreen on = screen(true, true, 50000), off = screen(true, false, 53000);
-        on.copy = off.copy = "free 396,88,1280,544";
+        on.copy = off.copy = "free 396,176,1280,544";
         tick(s, 50000, on, true);
         s.request(50000);
         tick(s, 52000, on, true);
@@ -454,7 +454,7 @@ int main()
         tick(s, 62300, on, false);
         ok("... the copy's grabber gone: taking", s.state() == Snapshot::State::Taking);
         ok("... ok, the free map's crop in the words", ended(s, 62400, on) && s.state() == Snapshot::State::Ok &&
-                                                            s.detail(70000).find("; copy free 396,88,1280,544") != std::string::npos);
+                                                            s.detail(70000).find("; copy free 396,176,1280,544") != std::string::npos);
     }
     {
         Snapshot s(cfg);

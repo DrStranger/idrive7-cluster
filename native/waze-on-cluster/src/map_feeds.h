@@ -6,6 +6,8 @@
 // feed (no copy to the HUD or into the phone's standby); the phone's VPP-made part as its standby; the copy
 // kept through its host's short gap (kHostGraceMs). 2026-12-15, DrStranger: the HUD's turn arrow over the
 // HUD map (set_hud_card, card_has_hud_map), whatever the cluster shows, its setting and state in the status.
+// 2026-12-16, DrStranger: why the HUD map is not shown (hud_why, hud_reason with the stream's detail,
+// hud_others from the renderer's status text: apps_shown_on).
 /* MapFeeds: the decoded map on the cluster, on the HUD, on both or on
  * neither, as the two settings say.
  *
@@ -39,7 +41,13 @@
  * The app's status is the cluster's (state off while it is off), with the
  * HUD's own state beside it (FeedStatus::hud_state): off, disabled as
  * cluster-render reports it, or its feed's state, and the source the
- * cluster shows (FeedStatus::source).
+ * cluster shows (FeedStatus::source). Why the HUD map is not shown, as a
+ * short code (FeedStatus::hud_why: off, disabled, the HUD feed's why, or
+ * shared while it is shown with another app's layers shown on the HUD,
+ * named in hud_others from the renderer's status text, which
+ * request_report() asks of each feed there is, the HUD's also without the
+ * cluster's), with its reason (hud_reason; a lost stream's with its
+ * detail, which tells a missed start from a decoder that gave up).
  *
  * Two sources (Source): the phone's map and the centre screen's copy (the
  * mirror, mirror.h), each its own producer. The cluster shows one of them
@@ -96,6 +104,14 @@ enum class Source { Phone, Mirror };
 /* Set in every id of the copy's frames (MapFeeds sets it), never in the
  * phone's (MapFeeds clears it): a producer's frame ids count from 1. */
 const uint64_t kMirrorIdBit = 1ull << 62;
+
+/* The apps other than self with a layer shown on target in the renderer's
+ * status text (MapFeed::report: "layer N <kind> of <app> on <target>, ...:
+ * shown"), each once, in their order there, ", " between; "" for none. The
+ * layer's target is the " on " its tail follows, not one in the app's name;
+ * a line that reads two ways is left out. */
+std::string apps_shown_on(const std::string &report, const std::string &target,
+                          const std::string &self = "waze-on-cluster");
 
 class MapFeeds {
 public:
@@ -204,7 +220,11 @@ public:
     void set_stream(bool live, bool frozen, Picture picture) { set_stream(Source::Phone, live, frozen, picture); }
     void set_stream(Source s, bool live, bool frozen, Picture picture);
 
-    FeedStatus status(const std::string &decode, const std::string &stream = std::string()) const;
+    /* stream_detail: the phone's stream's detail (VideoProducer::stream_detail),
+     * in hud_reason when the HUD's map is not shown for its loss. */
+    FeedStatus status(const std::string &decode, const std::string &stream = std::string(),
+                      const std::string &stream_detail = std::string()) const;
+    /* The renderer's status text of each feed there is (MapFeed::request_report). */
     void request_report();
     std::string report() const;
 

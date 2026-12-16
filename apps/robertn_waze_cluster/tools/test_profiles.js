@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen
 // (mirror) apart from the driver profiles.
+// 2026-12-16, DrStranger: a driver whose own settings keep the HUD off: HUD map Off and nothing about the HUD on the main
+// page's line, the other driver's reason back with its own.
 'use strict';
 /**
  * profile_sync against the fake patch daemon (which keeps the map settings
@@ -16,7 +18,9 @@
  * patchd before it; unticked, the shared ones back; a
  * tick patchd refuses (another profile in effect) tells the profile again;
  * a read or the head unit's event naming another profile greys the page
- * until patchd has it; the page's load (open, back in focus) shows the
+ * until patchd has it; a driver whose settings keep the HUD off reads HUD
+ * map Off with nothing about the HUD on the main page's line, while the
+ * other's, with both, says why the HUD map is not shown; the page's load (open, back in focus) shows the
  * stored settings of the profile it reads, after one round trip;
  * no profile (no proxy or field): patchd told none, the checkbox greyed;
  * reads with nothing to go by change nothing; a patchd before profiles: the
@@ -544,6 +548,42 @@ async function main() {
         await until('B in effect, its settings on the render', () => watched.settled() && watched.profile === 'driverB' && render.hud === 0 &&
             page.shownOn() === 'cluster');
         patch.profileDelayMs = 0;
+        watched.stop();
+        page.close();
+    });
+    await check('a driver whose settings keep the HUD off: HUD map Off, nothing about the HUD on the main page\'s line; the other ' +
+        'driver\'s both: why the HUD map is not shown, on its line and at the end of the main page\'s', async () => {
+        let notify = null;
+        const read = () => Promise.resolve(who);
+        read.watch = (cb) => { notify = cb; };
+        const watched = new ProfileSync({ control: page, readProfile: read, patchPath: PSOCK, renderPath: RSOCK, pollMs: 600000, log: quiet() });
+        page.setWriteTarget(() => watched.writeTarget(), (w) => watched.confirmWrite(w), () => watched.loading());
+        patch.shared = Object.assign({}, CLUSTER);
+        patch.own = { driverG: Object.assign({}, BOTH) };
+        patch.active = 'driverG';
+        patch.current = 'driverG';
+        patch.map = patch.own.driverG;
+        Object.assign(render, { cluster: 1, hud: 1, hudWhy: 'stream_lost', hudState: 'idle' });
+        render.stream(true);
+        patch.announce('patched', 'high', null);
+        who = 'driverG';
+        page.open();
+        watched.start();
+        const lost = () => page.hudText() === "HUD map: Phone's map lost — reconnect the phone" &&
+            page.summary() === 'Cluster map: Working · HUD: Reconnect the phone';
+        await until('G: both, the phone\'s map lost on the HUD', () => watched.settled() && page.shownOn() === 'both' && lost());
+        who = 'driverB';
+        notify('driverB');
+        await until('B: the cluster alone', () => watched.settled() && watched.profile === 'driverB' && render.hud === 0 &&
+            page.shownOn() === 'cluster' && page.renderStatus.hud_why === 'off');
+        assert.deepStrictEqual([page.hudText(), page.summary()], ['HUD map: Off', 'Cluster map: Working']);
+        who = 'driverG';
+        notify('driverG');
+        await until('G again: the reason back', () => watched.settled() && watched.profile === 'driverG' && render.hud === 1 &&
+            page.shownOn() === 'both' && lost());
+        Object.assign(render, { hudWhy: null, hudState: null });
+        render.stream(false);
+        patch.announce('original', null, null);
         watched.stop();
         page.close();
     });

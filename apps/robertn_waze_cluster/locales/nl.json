@@ -205,6 +205,24 @@
     "Ready, goes into the logs — {0}": "Klaar, gaat mee in de logs — {0}",
     "Not taken: {0}": "Mislukt: {0}",
     "Busy, try again later": "Bezet, probeer het later opnieuw",
-    "Busy, try again later — {0}": "Bezet, probeer het later opnieuw — {0}"
+    "Busy, try again later — {0}": "Bezet, probeer het later opnieuw — {0}",
+    "No link to Cluster renderer": "Geen verbinding met Cluster renderer",
+    "Refused by Cluster renderer": "Geweigerd door Cluster renderer",
+    "The phone sends no cluster map": "De telefoon stuurt geen kaart",
+    "Phone's map lost — reconnect the phone": "Kaart van de telefoon kwijt — verbind de telefoon opnieuw",
+    "Waiting for the first frame": "Wachten op het eerste beeld",
+    "The phone sends a blank map": "De telefoon stuurt een lege kaart",
+    "HUD taken by BMW": "HUD bezet door BMW",
+    "HUD taken by another app": "HUD bezet door een andere app",
+    "A HUD test runs over it": "Er loopt een HUD-test overheen",
+    "Waiting for its turn": "Wacht op zijn beurt",
+    "The phone stopped sending frames": "De telefoon stuurt geen beelden meer",
+    "A Cat Clusters HUD theme draws over it": "Een Cat Clusters-HUD-thema tekent eroverheen",
+    "Reconnect the phone": "Verbind de telefoon opnieuw",
+    "Taken by BMW": "Bezet door BMW",
+    "Taken by another app": "Bezet door een andere app",
+    "Test running": "Test loopt",
+    "Cat Clusters theme over it": "Cat Clusters-thema eroverheen",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

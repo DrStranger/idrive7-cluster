@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Siap, masuk ke log — {0}",
     "Not taken: {0}": "Gagal: {0}",
     "Busy, try again later": "Sibuk, coba lagi nanti",
-    "Busy, try again later — {0}": "Sibuk, coba lagi nanti — {0}"
+    "Busy, try again later — {0}": "Sibuk, coba lagi nanti — {0}",
+    "No link to Cluster renderer": "Tidak ada koneksi ke Cluster renderer",
+    "Refused by Cluster renderer": "Ditolak oleh Cluster renderer",
+    "The phone sends no cluster map": "Ponsel tidak mengirim peta",
+    "Phone's map lost — reconnect the phone": "Peta ponsel hilang — sambungkan ulang ponsel",
+    "Waiting for the first frame": "Menunggu bingkai pertama",
+    "The phone sends a blank map": "Ponsel mengirim peta kosong",
+    "HUD taken by BMW": "HUD dipakai BMW",
+    "HUD taken by another app": "HUD dipakai aplikasi lain",
+    "A HUD test runs over it": "Uji HUD berjalan di atasnya",
+    "Waiting for its turn": "Menunggu gilirannya",
+    "The phone stopped sending frames": "Ponsel berhenti mengirim bingkai",
+    "A Cat Clusters HUD theme draws over it": "Tema HUD Cat Clusters menggambar di atasnya",
+    "Reconnect the phone": "Sambungkan ulang ponsel",
+    "Taken by BMW": "Dipakai BMW",
+    "Taken by another app": "Dipakai aplikasi lain",
+    "Test running": "Uji berjalan",
+    "Cat Clusters theme over it": "Tema Cat Clusters di atasnya",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

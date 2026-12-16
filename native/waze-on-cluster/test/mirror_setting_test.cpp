@@ -3,11 +3,17 @@
 // 2026-12-15, DrStranger: the map crops (presets, map by the guiding, CropAuto's times), the fine-tune (zoom and
 // shift: anchors, limits, held inside the screen, kept), the one-time move of an earlier crop to map.
 // 2026-12-15, DrStranger: a step that moves neither rect (the screen's edge) not taken.
+// 2026-12-16, DrStranger: map_free on Google's 3D view (its car and street name inside, the logo, Search and the
+// buttons outside, at each zoom), its zoom around its car, the one-time reset of its fine-tune (mirror_crop_rev 3).
 /* Host test of the copy's settings (mirror_setting.h):
- * - the presets: map_route 822,284,968,412, map_free 396,88,1280,544,
+ * - the presets: map_route 822,284,968,412, map_free 396,176,1280,544,
  *   map_cards 158,12,1638,696, each even, inside the screen, within 0.3 %
  *   of Track's 678:288; map (the default) map_route while guiding, else
- *   map_free; map_route in a 1280x480 stream 548,190,646,274, no warning;
+ *   map_free; map_route in a 1280x480 stream 548,190,646,274, map_free
+ *   264,118,854,362, no warning; in Google's 3D view without a route the
+ *   car (991..1075 x 549..633) inside map_free at every zoom 0..+5, its
+ *   street name (935..1130 x 651..698) at 0 and +1, Google's logo, the
+ *   Search bubble and the buttons (x >= 1800) never;
  * - the other crops: dock_left in a 1280x480 stream is
  *   1280x480:86,0,1088,480 and 128,0,1632,720 in a 1920x720 one, stretched
  *   3.9 % in the window; dock_right 106,0,1088,480; full warned of once for
@@ -17,7 +23,8 @@
  *   guiding stops (not before), a switch held until 10 s after the last
  *   remake, flapping never switching;
  * - the fine-tune: zoom +1 the rect 0.9 times around the car for map_route
- *   (the car where it was in it), around the centre otherwise; -1 1/0.9
+ *   (the car where it was in it), around the free map's car (1034,590) for
+ *   map_free, around the centre otherwise; -1 1/0.9
  *   times; held to -5..5; shifts of 32 and 24 px held to -10..10; reset
  *   leaves the zoom; the rect held inside the screen with its shape (within
  *   0.3 %), every number even; zoom 0 and no shift: the preset as it is;
@@ -27,7 +34,13 @@
  *   step back moving the picture; "0" and "reset" always taken;
  * - an earlier version's crop (dock_left, dock_right, full, no
  *   mirror_crop_rev) moved to map exactly once, logged; a crop chosen after
- *   that kept; one's own and the new presets never moved;
+ *   that kept (full with mirror_crop_rev 2 too); one's own and the new
+ *   presets never moved;
+ * - a fine-tune of map or map_free kept before mirror_crop_rev 3 (the free
+ *   map's earlier place) set back to 0 once, logged once, mirror_crop_rev 3
+ *   written, its steps taken after it; with map_cards or full kept; a
+ *   state file with only the fine-tune reset once, mirror_crop_rev written
+ *   with any fine-tune so a later one is kept;
  * - the state file written and read back, keys not chosen following the
  *   configuration, values that do not read logged and the default, fps 5,
  *   10 or 15 only;
@@ -102,6 +115,18 @@ static bool sound(const ScreenRect &r)
     return (r.x | r.y | r.w | r.h) % 2 == 0 && r.w >= 16 && r.h >= 16 && r.x + r.w <= 1920 && r.y + r.h <= 720;
 }
 
+/* the box x0..x1 x y0..y1 (screen pixels, both ends in it) wholly inside r */
+static bool box_in(const ScreenRect &r, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    return x0 >= r.x && x1 < r.x + r.w && y0 >= r.y && y1 < r.y + r.h;
+}
+
+/* any pixel of the box x0..x1 x y0..y1 inside r */
+static bool box_meets(const ScreenRect &r, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    return x1 >= r.x && x0 < r.x + r.w && y1 >= r.y && y0 < r.y + r.h;
+}
+
 /* how far r's shape is from w:h, in percent */
 static double shape_off(const ScreenRect &r, double w, double h)
 {
@@ -125,7 +150,7 @@ int main()
                s.zoom() == 0 && s.dx() == 0 && s.dy() == 0);
         ScreenRect r;
         ok("map_route 822,284,968,412", MirrorSetting::crop_rect("map_route", false, &r) && rect_text(r) == "822,284,968,412");
-        ok("map_free 396,88,1280,544", MirrorSetting::crop_rect("map_free", true, &r) && rect_text(r) == "396,88,1280,544");
+        ok("map_free 396,176,1280,544", MirrorSetting::crop_rect("map_free", true, &r) && rect_text(r) == "396,176,1280,544");
         ok("map_cards 158,12,1638,696", MirrorSetting::crop_rect("map_cards", false, &r) && rect_text(r) == "158,12,1638,696");
         bool all = true;
         for (const char *name : {"map_route", "map_free", "map_cards", "full", "dock_left", "dock_right"}) {
@@ -141,24 +166,48 @@ int main()
            MirrorSetting::crop_rect("map_route", false, &r) && std::fabs((1348.0 - r.x) / r.w - 0.54) < 0.01 &&
                std::fabs((582.0 - r.y) / r.h - 0.72) < 0.01);
         ok("map: map_route while guiding, map_free otherwise",
-           rect_text(s.rect(true)) == "822,284,968,412" && rect_text(s.rect(false)) == "396,88,1280,544" &&
+           rect_text(s.rect(true)) == "822,284,968,412" && rect_text(s.rect(false)) == "396,176,1280,544" &&
                MirrorSetting::crop_rect("map", true, &r) && rect_text(r) == "822,284,968,412" &&
-               MirrorSetting::crop_rect("map", false, &r) && rect_text(r) == "396,88,1280,544");
+               MirrorSetting::crop_rect("map", false, &r) && rect_text(r) == "396,176,1280,544");
         ok("map's choice in words: route, free", std::string(s.crop_now(true)) == "route" && std::string(s.crop_now(false)) == "free");
-        ok("... the snapshot's words", s.context(true) == "route 822,284,968,412" && s.context(false) == "free 396,88,1280,544");
+        ok("... the snapshot's words", s.context(true) == "route 822,284,968,412" && s.context(false) == "free 396,176,1280,544");
         double off = 99;
         ok("map in 1280x480, guiding: 548,190,646,274, its shape the window's (no warning)",
            crop_text(s, 1280, 480, &off, true) == "1280x480:548,190,646,274" && std::fabs(off) < 1 &&
                warnings(&seq, "mirror: the crop") == 0);
-        ok("map in 1280x480, not guiding: 264,58,854,364, no warning",
-           crop_text(s, 1280, 480, &off, false) == "1280x480:264,58,854,364" && std::fabs(off) < 1 &&
+        ok("map in 1280x480, not guiding: 264,118,854,362, no warning",
+           crop_text(s, 1280, 480, &off, false) == "1280x480:264,118,854,362" && std::fabs(off) < 1 &&
                warnings(&seq, "mirror: the crop") == 0);
         ok("map_cards chosen: kept, no choice in words, its name for the snapshot",
            s.set_crop("map_cards") && s.crop() == "map_cards" && std::string(s.crop_now(true)).empty() &&
                s.context(true) == "map_cards 158,12,1638,696" && rect_text(s.rect(true)) == rect_text(s.rect(false)));
         ok("map_route and map_free chosen: as they are, guiding or not",
            s.set_crop("map_route") && rect_text(s.rect(false)) == "822,284,968,412" && s.set_crop("map_free") &&
-               rect_text(s.rect(true)) == "396,88,1280,544" && std::string(s.crop_now(true)).empty());
+               rect_text(s.rect(true)) == "396,176,1280,544" && std::string(s.crop_now(true)).empty());
+    }
+
+    /* map_free on Google's 3D view without a route (36.webp, 1920x720): the
+     * car and its street name in, the logo, Search and the buttons out */
+    {
+        const ScreenRect free0(396, 176, 1280, 544);
+        bool car_in = true, label_in = true, out = true;
+        std::string seen;
+        for (int z = 0; z <= 5; z++) {
+            const ScreenRect f = MirrorSetting::fine_tune(free0, MirrorSetting::kFreeCarX, MirrorSetting::kFreeCarY, z, 0, 0);
+            seen += (z ? " " : "") + rect_text(f);
+            car_in = car_in && box_in(f, 991, 549, 1075, 633);
+            if (z <= 1)
+                label_in = label_in && box_in(f, 935, 651, 1130, 698);
+            out = out && !box_meets(f, 159, 661, 392, 709) && !box_meets(f, 156, 12, 383, 119) && f.x + f.w <= 1800;
+        }
+        ok("the car (991..1075 x 549..633) inside map_free at zoom 0..+5 (" + seen + ")", car_in);
+        ok("... its street name (935..1130 x 651..698) at zoom 0 and +1", label_in);
+        ok("... Google's logo (159..392 x 661..709), the Search bubble (156..383 x 12..119) and the buttons (x >= 1800) "
+           "outside at every zoom",
+           out);
+        ok("... the car 50 % across and 76 % down at zoom 0", std::fabs((1033.0 - free0.x) / free0.w - 0.5) < 0.01 &&
+                                                                std::fabs((591.0 - free0.y) / free0.h - 0.76) < 0.01);
+        ok("... the free map's car 1034,590", MirrorSetting::kFreeCarX == 1034 && MirrorSetting::kFreeCarY == 590);
     }
 
     /* the other crops */
@@ -179,7 +228,7 @@ int main()
         crop_text(s, 1600, 600);
         ok("... once for another stream size", warnings(&seq, "squeezed") == 1);
         ok("the snapshot's words: the preset's name", s.context(false) == "full 0,0,1920,720");
-        ok("map again: no warning", s.set_crop("map") && crop_text(s, 1280, 480) == "1280x480:264,58,854,364" &&
+        ok("map again: no warning", s.set_crop("map") && crop_text(s, 1280, 480) == "1280x480:264,118,854,362" &&
                                          warnings(&seq, "mirror: the crop") == 0);
         ok("one's own X,Y,W,H, even, inside 1920x720", s.set_crop("200,40,1632,640") && s.crop() == "200,40,1632,640" &&
                                                            s.context(true) == "own 200,40,1632,640");
@@ -239,10 +288,14 @@ int main()
         ok("... around the car: where it was in it, within 2 px",
            std::fabs(1348 - (r1.x + (1348.0 - route0.x) / route0.w * r1.w)) <= 2 &&
                std::fabs(582 - (r1.y + (582.0 - route0.y) / route0.h * r1.h)) <= 2);
-        ok("... the free map's around its centre (" + rect_text(f1) + ")",
-           sound(f1) && std::fabs((double)f1.w / free0.w - 0.9) < 0.01 &&
-               std::fabs(f1.x + f1.w / 2.0 - (free0.x + free0.w / 2.0)) <= 2 &&
-               std::fabs(f1.y + f1.h / 2.0 - (free0.y + free0.h / 2.0)) <= 2 && shape_off(f1, free0.w, free0.h) < 0.3);
+        ok("... the free map's around its car 1034,590, within 2 px (" + rect_text(f1) + ")",
+           sound(f1) && rect_text(f1) == "462,218,1148,488" && std::fabs((double)f1.w / free0.w - 0.9) < 0.01 &&
+               std::fabs(1034 - (f1.x + (1034.0 - free0.x) / free0.w * f1.w)) <= 2 &&
+               std::fabs(590 - (f1.y + (590.0 - free0.y) / free0.h * f1.h)) <= 2 && shape_off(f1, free0.w, free0.h) < 0.3);
+        ok("... map_free chosen: around its car too", s.set_crop("map_free") && rect_text(s.rect(true)) == rect_text(f1));
+        ok("... map_cards chosen: around its centre", s.set_crop("map_cards") &&
+                                                         std::fabs(s.rect(true).x + s.rect(true).w / 2.0 - (158 + 1638 / 2.0)) <= 2 &&
+                                                         std::fabs(s.rect(true).y + s.rect(true).h / 2.0 - (12 + 696 / 2.0)) <= 2);
         ok("... map_route chosen: around the car too", s.set_crop("map_route") && rect_text(s.rect(false)) == rect_text(r1));
         s.set_crop("map");
         ok("zoom -1 twice: 1/0.9 times as large", s.set_zoom("-1") && s.set_zoom("-1") && s.zoom() == -1 &&
@@ -269,13 +322,14 @@ int main()
                s.rect(false).x == free0.x && s.rect(false).w == free0.w && s.rect(false).h == free0.h);
         ok("shift right twice: dx +2, 64 px to the right", s.set_shift("right") && s.set_shift("right") && s.dx() == 2 &&
                                                                s.rect(false).x == free0.x + 64);
-        ok("shift left and down", s.set_shift("left") && s.set_shift("down") && s.set_shift("down") && s.dx() == 1 &&
-                                      s.dy() == 1 && s.rect(false).x == free0.x + 32 && s.rect(false).y == free0.y + 24);
+        ok("shift left and down (dy 1: the free map's at the bottom already, the route's 24 px lower)",
+           s.set_shift("left") && s.set_shift("down") && s.set_shift("down") && s.dx() == 1 && s.dy() == 1 &&
+               s.rect(false).x == free0.x + 32 && s.rect(false).y == free0.y && s.rect(true).y == route0.y + 24);
         for (int i = 0; i < 15; i++)
             s.set_shift("down");
-        ok("shifts down held where both rects meet the bottom (dy 4: the free map's at 176, the route's since 1) (" +
+        ok("shifts down held where both rects meet the bottom (dy 1: the free map's at 0, the route's since 1) (" +
                rect_text(s.rect(false)) + ")",
-           s.dy() == 4 && sound(s.rect(false)) && s.rect(false).y + s.rect(false).h == 720 && s.rect(false).h == free0.h &&
+           s.dy() == 1 && sound(s.rect(false)) && s.rect(false).y + s.rect(false).h == 720 && s.rect(false).h == free0.h &&
                s.rect(true).y + s.rect(true).h == 720);
         for (int i = 0; i < 25; i++)
             s.set_shift("left");
@@ -285,7 +339,7 @@ int main()
         ok("reset: no shift, the zoom kept", s.set_shift("reset") && s.dx() == 0 && s.dy() == 0 && s.zoom() == 1 &&
                                                  s.rect(true) == r1);
         ok("kept in the state file",
-           slurp(path) == "mirror_crop = map\nmirror_crop_rev = 2\nmirror_zoom = 1\nmirror_dx = 0\nmirror_dy = 0\n");
+           slurp(path) == "mirror_crop = map\nmirror_crop_rev = 3\nmirror_zoom = 1\nmirror_dx = 0\nmirror_dy = 0\n");
         s.set_shift("up");
         s.set_crop("full");
         ok("full: the fine-tune too, held inside the screen (" + rect_text(s.rect(false)) + ")",
@@ -293,8 +347,8 @@ int main()
         s.set_zoom("0");
         ok("... zoom 0: the whole screen, a shift held to it", rect_text(s.rect(false)) == "0,0,1920,720");
         ok("ScreenRect fine-tuned alone: base as it is with nothing",
-           MirrorSetting::fine_tune(route0, true, 0, 0, 0) == route0 &&
-               rect_text(MirrorSetting::fine_tune(ScreenRect(0, 0, 1920, 720), false, -3, 4, -4)) == "0,0,1920,720");
+           MirrorSetting::fine_tune(route0, MirrorSetting::kCarX, MirrorSetting::kCarY, 0, 0, 0) == route0 &&
+               rect_text(MirrorSetting::fine_tune(ScreenRect(0, 0, 1920, 720), 960, 360, -3, 4, -4)) == "0,0,1920,720");
     }
     {
         MirrorSetting s("off", "map", 10, path, 15);
@@ -348,19 +402,19 @@ int main()
         s.set_zoom("0");
         for (int i = 0; i < 10; i++)
             s.set_shift("up");
-        ok("map_free up: held at -4 (y 0; 88 px over 24 px steps)", s.dy() == -4 && s.rect(false).y == 0);
-        ok("... the first step down moves it", s.set_shift("down") && s.dy() == -3 && s.rect(false).y == 16);
+        ok("map_free up: held at -8 (y 0; 176 px over 24 px steps)", s.dy() == -8 && s.rect(false).y == 0);
+        ok("... the first step down moves it", s.set_shift("down") && s.dy() == -7 && s.rect(false).y == 8);
     }
     unlink(path.c_str());
     {
         MirrorSetting s("off", "map", 10, path, 15);
-        for (int i = 0; i < 3; i++)
-            s.set_shift("down");
-        ok("map: a step that moves only one of its rects taken (dy 3: the route's at the bottom since 1, the free map's "
-           "still moving)",
-           s.dy() == 3 && s.rect(true).y + s.rect(true).h == 720 && s.rect(false).y == 88 + 72);
-        ok("... the step that moves neither not taken", s.set_shift("down") && s.dy() == 4 && s.set_shift("down") &&
-                                                            s.dy() == 4);
+        bool held = true;
+        ok("map: a step that moves only one of its rects taken (dy 1: the route's at the bottom, the free map's there "
+           "already)",
+           s.set_shift("down", &held) && !held && s.dy() == 1 && s.rect(true).y + s.rect(true).h == 720 &&
+               s.rect(false).y == 176);
+        ok("... the step that moves neither not taken", s.set_shift("down", &held) && held && s.dy() == 1 &&
+                                                            s.set_shift("down") && s.dy() == 1);
         ok("moves(): the same numbers move nothing; another zoom does",
            !s.moves(s.zoom(), s.dx(), s.dy()) && s.moves(1, s.dx(), s.dy()));
     }
@@ -370,7 +424,7 @@ int main()
         ok("fine-tune values that do not read: 0, each logged", s.zoom() == 0 && s.dx() == 0 && s.dy() == 0 &&
                                                                     warnings(&seq, "must be a whole number") == 3);
     }
-    std::ofstream(path) << "mirror_zoom = -5\nmirror_dx = 10\nmirror_dy = -10\n";
+    std::ofstream(path) << "mirror_crop_rev = 3\nmirror_zoom = -5\nmirror_dx = 10\nmirror_dy = -10\n";
     {
         MirrorSetting s("off", "map", 10, path, 15);
         ok("... the limits read", s.zoom() == -5 && s.dx() == 10 && s.dy() == -10 && sound(s.rect(true)));
@@ -381,16 +435,16 @@ int main()
         std::ofstream(path) << "mirror = carplay\nmirror_crop = " << was << "\nmirror_fps = 5\n";
         {
             MirrorSetting s("off", "dock_right", 10, path, 15);
-            ok(std::string("a state file with ") + was + " and no mirror_crop_rev: map, written with rev 2, logged",
+            ok(std::string("a state file with ") + was + " and no mirror_crop_rev: map, written with rev 3, logged",
                s.crop() == "map" && s.mode() == MirrorMode::CarPlay && s.fps() == 5 &&
-                   slurp(path) == "mirror = carplay\nmirror_crop = map\nmirror_crop_rev = 2\nmirror_fps = 5\n" &&
+                   slurp(path) == "mirror = carplay\nmirror_crop = map\nmirror_crop_rev = 3\nmirror_fps = 5\n" &&
                    warnings(&seq, std::string("the crop ") + was + " of an earlier version is map now") == 1);
         }
         {
             MirrorSetting s("off", "dock_right", 10, path, 15);
             ok("... once: not again at the next start", s.crop() == "map" && warnings(&seq, "of an earlier version") == 0);
             ok(std::string("... ") + was + " chosen after it: kept", s.set_crop(was) &&
-                                                                     slurp(path).find("mirror_crop_rev = 2\n") != std::string::npos);
+                                                                     slurp(path).find("mirror_crop_rev = 3\n") != std::string::npos);
         }
         {
             MirrorSetting s("off", "map", 10, path, 15);
@@ -411,6 +465,75 @@ int main()
     }
     unlink(path.c_str());
 
+    /* a fine-tune of the free map's earlier place (before mirror_crop_rev 3): 0, once */
+    const std::string reset_line = "the free map's part is 396,176,1280,544 now (Google's 3D view; was 396,88,1280,544)";
+    std::ofstream(path) << "mirror = carplay\nmirror_crop = map\nmirror_crop_rev = 2\nmirror_dy = 4\n";
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("map, rev 2, dy 4: the fine-tune 0, rev 3 written, logged once",
+           s.crop() == "map" && s.zoom() == 0 && s.dx() == 0 && s.dy() == 0 && s.mode() == MirrorMode::CarPlay &&
+               slurp(path) == "mirror = carplay\nmirror_crop = map\nmirror_crop_rev = 3\nmirror_zoom = 0\nmirror_dx = 0\n"
+                              "mirror_dy = 0\n" &&
+               warnings(&seq, reset_line + ": zoom 0, shift 0,4 set back to 0, once: mirror_crop_rev 3 written") == 1 &&
+               rect_text(s.rect(false)) == "396,176,1280,544");
+        bool held = true;
+        ok("... up (the app's Higher) taken after it: 24 px higher", s.set_shift("up", &held) && !held && s.dy() == -1 &&
+                                                            rect_text(s.rect(false)) == "396,152,1280,544");
+    }
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("... a second start: nothing logged, the step after it kept", s.dy() == -1 && warnings(&seq, "mirror: ") == 0 &&
+                                                                              slurp(path).find("mirror_crop_rev = 3\n") != std::string::npos);
+    }
+    std::ofstream(path) << "mirror_crop = map_free\nmirror_crop_rev = 2\nmirror_zoom = -1\nmirror_dx = 2\n";
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("map_free, rev 2, zoom -1, dx 2: 0 too, logged",
+           s.crop() == "map_free" && s.zoom() == 0 && s.dx() == 0 && s.dy() == 0 &&
+               warnings(&seq, reset_line + ": zoom -1, shift 2,0 set back to 0") == 1 &&
+               slurp(path) == "mirror_crop = map_free\nmirror_crop_rev = 3\nmirror_zoom = 0\nmirror_dx = 0\nmirror_dy = 0\n");
+    }
+    for (const char *kept : {"full", "map_cards", "map_route"}) {
+        const std::string text = std::string("mirror_crop = ") + kept + "\nmirror_crop_rev = 2\nmirror_zoom = 1\n";
+        std::ofstream(path) << text;
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok(std::string(kept) + ", rev 2, zoom 1: kept, the crop and the fine-tune, nothing written or logged",
+           s.crop() == kept && s.zoom() == 1 && slurp(path) == text && warnings(&seq, "mirror: ") == 0);
+    }
+    std::ofstream(path) << "mirror_crop = map\nmirror_crop_rev = 3\nmirror_dy = 4\n";
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("map, rev 3, dy 4: kept (chosen for this place)", s.dy() == 4 && warnings(&seq, "mirror: ") == 0);
+    }
+    std::ofstream(path) << "mirror_crop = map\nmirror_crop_rev = 2\n";
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("map, rev 2, no fine-tune: nothing to set back, nothing written or logged",
+           slurp(path) == "mirror_crop = map\nmirror_crop_rev = 2\n" && warnings(&seq, "mirror: ") == 0);
+    }
+    std::ofstream(path) << "mirror_zoom = 1\n";
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("only mirror_zoom = 1 (the configuration's map): 0, rev 3 written with it, logged",
+           s.crop() == "map" && s.zoom() == 0 &&
+               slurp(path) == "mirror_crop_rev = 3\nmirror_zoom = 0\nmirror_dx = 0\nmirror_dy = 0\n" &&
+               warnings(&seq, reset_line + ": zoom 1, shift 0,0") == 1);
+        ok("... a zoom chosen after it: written with rev 3", s.set_zoom("+1") && s.zoom() == 1 &&
+                                                                  slurp(path) == "mirror_crop_rev = 3\nmirror_zoom = 1\nmirror_dx = 0\n"
+                                                                                 "mirror_dy = 0\n");
+    }
+    {
+        MirrorSetting s("off", "map", 10, path, 15);
+        ok("... kept at the next start, nothing logged", s.zoom() == 1 && warnings(&seq, "mirror: ") == 0);
+    }
+    std::ofstream(path) << "mirror_dx = -2\n";
+    {
+        MirrorSetting s("off", "map_cards", 10, path, 15);
+        ok("only mirror_dx with the configuration's map_cards: kept", s.dx() == -2 && warnings(&seq, "mirror: ") == 0 &&
+                                                                          slurp(path) == "mirror_dx = -2\n");
+    }
+    unlink(path.c_str());
+
     /* the state file */
     unlink(path.c_str());
     {
@@ -425,7 +548,7 @@ int main()
         ok("a mode other than off or carplay: refused", !s.set_mode("always") && !s.set_mode("test") &&
                                                             s.mode() == MirrorMode::CarPlay);
         ok("crop chosen: saved, with this version's mark", s.set_crop("dock_right") &&
-                                     slurp(path) == "mirror = carplay\nmirror_crop = dock_right\nmirror_crop_rev = 2\nmirror_fps = 5\n");
+                                     slurp(path) == "mirror = carplay\nmirror_crop = dock_right\nmirror_crop_rev = 3\nmirror_fps = 5\n");
     }
     {
         MirrorSetting s("off", "full", 10, path, 15);

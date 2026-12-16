@@ -4,6 +4,8 @@
 // HUD's size (100 % on 480x240, 85 % on the others). 2026-12-14, DrStranger: the whole frame in a host
 // (whole_in_host) and MapFeeds' two sources, the phone's map and the centre screen's copy (cluster_sources).
 // 2026-12-15, DrStranger: the HUD's turn arrow (hud_turn_arrow, hud_arrow_with_copy, hud_arrow_refused).
+// 2026-12-16, DrStranger: why the HUD map is not shown (hud_why, hud_why_shared, hud_why_with_copy) and the
+// status logged at a change of the HUD's (status log).
 /* Host test of the map feed (map_feed.h) against the shared cluster renderer
  * (cluster-render, the CR tree) on fake display backends, over its socket:
  * - the map is a contending content layer on the map target, covering the
@@ -127,7 +129,21 @@
  *   not the copy's; the renderer refusing it (hud_arrow_refused): none,
  *   no_map, asked again with the next manoeuvre, a refusal of one dropped
  *   since not the HUD map's, on the F Series HUD (480x240) at 258,62,
- *   176x72, and made again for another HUD size in a later hello. */
+ *   176x72, and made again for another HUD size in a later hello;
+ * - why the HUD map is not shown (hud_why): each code from its condition
+ *   against a renderer whose events the test writes (shown "", off,
+ *   disabled, no_renderer, refused, no_phone_stream, stream_lost with the
+ *   stream's detail in hud_reason, no_picture, blank, frozen, slot_stock,
+ *   slot_foreign, under_alert, waiting with the layer's reason, stalled,
+ *   shared with hud_others from the renderer's status text, which the HUD's
+ *   feed asks for without a cluster feed); against the real renderer
+ *   (hud_why_shared) another app's layer shown on the HUD: shared, named,
+ *   gone again: ""; the copy on the cluster with the phone's stream lost
+ *   (hud_why_with_copy): the cluster showing the copy, the HUD stream_lost
+ *   with the detail of a start missed or of a decoder that gave up; the
+ *   status logged at a change of the HUD's state or why alone, at once,
+ *   with its plain line, and between shown and shared at most once in
+ *   kStreamMs; not for the HUD's reason alone. */
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -1205,6 +1221,10 @@ struct OldRenderer {
     /* layer_events: each video layer reported shown as it is made;
      * refuse_images: each image layer refused (an error event) */
     bool layer_events = false, refuse_images = false;
+    /* answer_status: a status request answered with status_text; accepting:
+     * a connection taken */
+    bool answer_status = false, accepting = true;
+    std::string status_text;
 
     OldRenderer()
     {
@@ -1223,9 +1243,16 @@ struct OldRenderer {
         close(lfd);
         unlink(path.c_str());
     }
+    /* An event to the client, its fields as JSON values (cr::json_quote'd). */
+    void send(const std::vector<std::pair<std::string, std::string>> &kv)
+    {
+        const std::string h = cr::encode(cr::kJson, cr::json_object(kv));
+        if (cfd < 0 || write(cfd, h.data(), h.size()) != (ssize_t)h.size())
+            std::printf("old renderer: event not written\n");
+    }
     void poll()
     {
-        if (cfd < 0)
+        if (cfd < 0 && accepting)
             cfd = accept4(lfd, nullptr, nullptr, SOCK_NONBLOCK);
         if (cfd < 0)
             return;
@@ -1257,6 +1284,8 @@ struct OldRenderer {
                 const std::string h = cr::encode(cr::kJson, cr::json_object(kv));
                 if (write(cfd, h.data(), h.size()) != (ssize_t)h.size())
                     std::printf("old renderer: hello not written\n");
+            } else if (answer_status && j["op"] == "status") {
+                send({{"ev", cr::json_quote("status")}, {"text", cr::json_quote(status_text)}});
             } else if ((layer_events || refuse_images) && j["op"] == "layer" && !j["kind"].empty()) {
                 std::string e;
                 if (j["kind"] == "image" && refuse_images)
@@ -3059,6 +3088,394 @@ static void hud_arrow_refused()
            feeds.hud_feed()->card_drawn());
 }
 
+/* Why the HUD map is not shown (FeedStatus::hud_why, hud_reason,
+ * hud_others), each code from its condition, the HUD alone (no cluster
+ * feed), against a renderer whose events the test writes. */
+static void hud_why()
+{
+    OldRenderer r;
+    r.targets = "map:1088x480,panel:1920x720,hud:480x240";
+    r.layer_events = true;
+    r.answer_status = true;
+    FeedConfig fc;
+    fc.socket = r.path;
+    MapFeeds feeds(fc, false, true, 10);
+    feeds.set_stream(true, false, Picture::Shown);
+    int64_t now = 100000;
+    auto run = [&] {
+        for (int i = 0; i < 100; i++) {
+            now += 5;
+            r.poll();
+            feeds.poll(now);
+            r.poll();
+        }
+    };
+    auto st = [&]() { return feeds.status("d"); };
+    run();
+    cr::Json j;
+    cr::parse_json(r.layer_op("video"), &j);
+    const std::string ref = j["ref"];
+    auto layer = [&](const char *state, const char *reason) {
+        r.send({{"ev", cr::json_quote("layer")}, {"ref", ref}, {"state", cr::json_quote(state)},
+                {"reason", cr::json_quote(reason)}});
+        run();
+    };
+    auto target = [&](const char *state, const char *holder, bool disabled) {
+        r.send({{"ev", cr::json_quote("target")}, {"target", cr::json_quote("hud")}, {"state", cr::json_quote(state)},
+                {"holder", cr::json_quote(holder)}, {"reason", cr::json_quote("")},
+                {"disabled", cr::json_quote(disabled ? "1" : "0")}});
+        run();
+    };
+    ok("hud why: the HUD map shown: \"\", no reason, no other app", !ref.empty() && st().hud_state == "showing" &&
+                                                                     st().hud_why.empty() && st().hud_reason.empty() &&
+                                                                     st().hud_others.empty());
+    const size_t asked = std::count_if(r.ops.begin(), r.ops.end(), [](const std::string &o) {
+        return o.find("\"op\":\"status\"") != std::string::npos;
+    });
+    r.status_text = "target hud: slot 0x373 scene 0x1000400 480x240: shown (ours)\n"
+                    "layer 3 video of waze-on-cluster on hud, content z 0, yield 0: shown\n"
+                    "layer 6 image of cat_clusters_hud on hud, overlay z 10: shown\n"
+                    "layer 7 effect of cat_clusters_hud on hud, content z 2: shown - over the map\n"
+                    "layer 8 effect of cat_clusters on panel, content z 0: shown\n"
+                    "layer 9 image of other_hud on hud, content z 1: hidden\n";
+    feeds.request_report();
+    run();
+    ok("hud why: no cluster feed: the HUD's feed asks the renderer for its status text",
+       std::count_if(r.ops.begin(), r.ops.end(), [](const std::string &o) {
+           return o.find("\"op\":\"status\"") != std::string::npos;
+       }) == (long)asked + 1);
+    ok("hud why: another app's layers shown on the HUD (a Cat Clusters HUD theme): shared, named once",
+       st().hud_state == "showing" && st().hud_why == "shared" && st().hud_others == "cat_clusters_hud");
+    feeds.set_stream(true, false, Picture::Blank);
+    ok("hud why: ... the map not shown meanwhile: its own why, the other app still named",
+       st().hud_why == "blank" && st().hud_others == "cat_clusters_hud");
+    feeds.set_stream(true, false, Picture::Shown);
+    r.status_text = "layer 3 video of waze-on-cluster on hud, content z 0: shown\n"
+                    "layer 6 image of cat_clusters_hud on hud, overlay z 10: hidden\n";
+    feeds.request_report();
+    run();
+    ok("hud why: that app's layers hidden again: \"\", no other app", st().hud_why.empty() && st().hud_others.empty());
+    target("waiting", "stock", false);
+    layer("waiting", "");
+    ok("hud why: the slot held by BMW's own content: slot_stock", st().hud_state == "starting" &&
+                                                                   st().hud_why == "slot_stock" &&
+                                                                   st().hud_reason == "the stock map holds the slot");
+    target("waiting", "foreign", false);
+    ok("hud why: held by another app: slot_foreign", st().hud_why == "slot_foreign");
+    target("waiting", "", false);
+    layer("waiting", "the slot is locked");
+    ok("hud why: waiting for another reason: waiting, the layer's reason",
+       st().hud_why == "waiting" && st().hud_reason == "the slot is locked");
+    layer("suspended", "under an exclusive layer");
+    ok("hud why: under an exclusive layer (Cat Clusters' HUD probe): under_alert", st().hud_why == "under_alert");
+    layer("stalled", "");
+    ok("hud why: the layer stalled: stalled", st().hud_state == "idle" && st().hud_why == "stalled");
+    layer("error", "the display refused the scene");
+    ok("hud why: the layer in error: refused, its reason",
+       st().hud_why == "refused" && st().hud_reason == "the display refused the scene");
+    target("shown", "", true);
+    layer("shown", "");
+    ok("hud why: the hud target disabled by cluster-render: disabled", st().hud_state == "disabled" &&
+                                                                        st().hud_why == "disabled" &&
+                                                                        !st().hud_reason.empty());
+    target("shown", "", false);
+    ok("hud why: enabled and shown again: \"\"", st().hud_state == "showing" && st().hud_why.empty());
+    feeds.set_stream(true, false, Picture::Blank);
+    ok("hud why: the phone's picture blank: blank, waiting for the phone's map",
+       st().hud_state == "idle" && st().hud_why == "blank" && st().hud_reason == MapFeed::kWaiting);
+    feeds.set_stream(true, false, Picture::None);
+    ok("hud why: live, nothing decoded yet: no_picture", st().hud_why == "no_picture" && st().hud_reason.empty());
+    const FeedStatus lost = feeds.status("d", "Stream lost", "the stream arrives with nothing decoded since 10:53:34");
+    ok("hud why: live, nothing decoded, the stream lost (a start missed): stream_lost, the detail in its reason",
+       lost.hud_why == "stream_lost" &&
+           lost.hud_reason == "Stream lost: the stream arrives with nothing decoded since 10:53:34");
+    const FeedStatus gave_up =
+        feeds.status("d", "Stream lost", "the decoder gave up its sequence at 00:18:02 and waits for a keyframe");
+    ok("hud why: ... the decoder gave up its sequence: stream_lost, told apart by the detail",
+       gave_up.hud_why == "stream_lost" &&
+           gave_up.hud_reason == "Stream lost: the decoder gave up its sequence at 00:18:02 and waits for a keyframe");
+    ok("hud why: ... no detail: the reason alone", feeds.status("d", "Stream lost").hud_reason == "Stream lost");
+    feeds.set_stream(true, true, Picture::Shown);
+    ok("hud why: frozen: frozen", st().hud_state == "frozen" && st().hud_why == "frozen");
+    feeds.set_stream(false, false, Picture::None);
+    ok("hud why: the phone's stream not live (no alternate screen, no frames): no_phone_stream",
+       st().hud_state == "idle" && st().hud_why == "no_phone_stream");
+    feeds.set_stream(true, false, Picture::Shown);
+    ok("hud why: live again: \"\"", st().hud_why.empty());
+    r.accepting = false;
+    r.hang_up();
+    run();
+    ok("hud why: the renderer gone: no_renderer", st().hud_why == "no_renderer" &&
+                                                   st().hud_reason == "waiting for the cluster renderer" &&
+                                                   st().hud_others.empty());
+    r.accepting = true;
+    run();
+    run();
+    j = cr::Json();
+    cr::parse_json(r.layer_op("video"), &j);
+    ok("hud why: the renderer back: \"\"", st().hud_state == "showing" && st().hud_why.empty());
+    r.send({{"ev", cr::json_quote("error")}, {"op", cr::json_quote("layer")}, {"ref", j["ref"]},
+            {"reason", cr::json_quote("too many layers")}});
+    run();
+    ok("hud why: the renderer refused the HUD's layer: refused, its reason",
+       st().hud_state == "error" && st().hud_why == "refused" && st().hud_reason == "too many layers");
+    feeds.set_hud(false);
+    ok("hud why: the HUD off (Show on, a driver profile): off, no reason", st().hud_state == "off" &&
+                                                                            st().hud_why == "off" &&
+                                                                            st().hud_reason.empty());
+    MapFeeds both(fc, true, false, 10);
+    ok("hud why: the cluster alone: off", both.status("d").hud_why == "off");
+
+    /* the renderer's status text, line by line */
+    ok("apps_shown_on: each app once, in order, ours and other targets' and hidden ones left out",
+       apps_shown_on("layer 1 video of waze-on-cluster on hud, content z 0: shown\n"
+                     "layer 2 image of b_app on hud, overlay z 3, guide_hold 0, yield 0: shown - why\n"
+                     "layer 3 image of a_app on hud, content z 1: shown\n"
+                     "layer 4 image of b_app on hud, content z 2: shown\n"
+                     "layer 5 image of c_app on hudx, content z 2: shown\n"
+                     "layer 6 image of d_app on panel, content z 2: shown\n"
+                     "layer 7 image of e_app on hud, content z 2: waiting\n"
+                     "layer 8 image of f_app on hud, content z 2: shownx\n"
+                     "scene 9 of g_app hud: shown\n"
+                     "  layer 10 image of h_app on hud, content z 2: shown\n",
+                     "hud") == "b_app, a_app" &&
+           apps_shown_on("", "hud").empty() && apps_shown_on("layer 1 image of x on hud, content z 0: shown", "hud") == "x");
+    /* an app's own name (the client's, any text) that holds " on hud, ":
+     * the layer's target is the one its tail follows */
+    const std::string odd = "layer 3 image of x on hud, y on map, content z 0: shown\n"
+                            "layer 5 video of waze-on-cluster on hud, content z 0: shown\n";
+    ok("apps_shown_on: an app named \"x on hud, y\" with a layer on the cluster: not on the HUD, named whole on map",
+       apps_shown_on(odd, "hud").empty() && apps_shown_on(odd, "map") == "x on hud, y" &&
+           apps_shown_on(odd, "panel").empty());
+    ok("apps_shown_on: a name that reads as a whole tail (\"x on hud, overlay z 1: shown\"): the tail at the end counts",
+       apps_shown_on("layer 3 image of x on hud, overlay z 1: shown on panel, content z 0: shown", "hud").empty() &&
+           apps_shown_on("layer 3 image of x on hud, overlay z 1: shown on panel, content z 0: shown", "panel") ==
+               "x on hud, overlay z 1: shown");
+    ok("apps_shown_on: a line that reads two ways (the name or the reason as a tail too): left out",
+       apps_shown_on("layer 3 image of x on hud, overlay z 1: shown - on panel, content z 0: shown", "hud").empty() &&
+           apps_shown_on("layer 3 image of x on hud, overlay z 1: shown - on panel, content z 0: shown", "panel").empty() &&
+           apps_shown_on("layer 3 image of a on panel, content z 0: error - b on hud, overlay z 1: shown", "hud").empty());
+    ok("apps_shown_on: \" on \" in a name, a negative z, the baseline's Cat Clusters theme: named",
+       apps_shown_on("layer 4 image of maps on top on hud, ambient z -2: shown\n"
+                     "layer 6 image of cat_clusters_hud on hud, overlay z 10: shown\n",
+                     "hud") == "maps on top, cat_clusters_hud");
+}
+
+/* The same against the real renderer: another app's effect layer shown on
+ * the HUD beside the map, as a Cat Clusters HUD theme: shared, named; gone
+ * again: "". */
+static void hud_why_shared()
+{
+    const std::vector<uint8_t> f = phone_atlas(6);
+    Rig b(false, 6000, false, true, true);
+    b.feed.reset();
+    FeedConfig fc;
+    fc.socket = b.path;
+    fc.video.level_bits = 0;
+    MapFeeds feeds(fc, false, true, 10);
+    feeds.set_stream(true, false, Picture::Shown);
+    cr::Client theme("cat_clusters_hud", b.path);
+    std::vector<uint8_t> spare;
+    const auto pump = [&](int64_t ms) {
+        for (int64_t t = 0; t < ms; t += 5) {
+            b.now += 5;
+            if (t % 65 == 0) {
+                spare.assign(f.begin(), f.end());
+                feeds.offer(&spare, (uint64_t)b.now, b.now);
+            }
+            if (t % 500 == 0)
+                feeds.request_report();
+            for (int round = 0, waits = 0; round < 400; round++) {
+                std::vector<pollfd> fds;
+                const size_t first = b.svc->poll_fds(&fds);
+                const int n = ::poll(fds.data(), fds.size(), 0);
+                b.port.tick(b.now);
+                b.svc->after_poll(fds, first, b.now);
+                const bool pending = (feeds.hud_feed() && feeds.hud_feed()->wants_write()) || theme.wants_write();
+                const bool wait = scaling(feeds, b.now) && waits < 2000;
+                if (wait) {
+                    usleep(1000);
+                    waits++;
+                    round--;
+                }
+                feeds.poll(b.now);
+                theme.poll(b.now);
+                if (round > 0 && n <= 0 && !pending && !wait)
+                    break;
+            }
+        }
+    };
+    pump(2000);
+    ok("hud why, renderer: the HUD map alone: shown, \"\"",
+       feeds.status("d").hud_state == "showing" && feeds.status("d").hud_why.empty() &&
+           feeds.hud_feed()->report().find("of waze-on-cluster on hud") != std::string::npos);
+    cr::LayerOptions lo;
+    lo.target = "hud";
+    lo.klass = "overlay";
+    lo.z = 10;
+    const uint32_t fx = theme.effect(lo, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0});
+    pump(1500);
+    ok("hud why, renderer: a Cat Clusters HUD theme's layer shown on the HUD: shared, named",
+       feeds.status("d").hud_state == "showing" && feeds.status("d").hud_why == "shared" &&
+           feeds.status("d").hud_others == "cat_clusters_hud");
+    theme.drop(fx);
+    pump(1500);
+    ok("hud why, renderer: its layer gone: \"\" again", feeds.status("d").hud_why.empty() &&
+                                                         feeds.status("d").hud_others.empty());
+    /* a client whose name holds " on hud, " (the renderer keeps any name),
+     * its layer on the cluster's map: the HUD map still alone */
+    cr::Client odd("x on hud, y", b.path);
+    const auto pump_odd = [&](int64_t ms) {
+        for (int64_t t = 0; t < ms; t += 250) {
+            pump(250);
+            for (int i = 0; i < 20; i++) {
+                odd.poll(b.now);
+                std::vector<pollfd> fds;
+                const size_t first = b.svc->poll_fds(&fds);
+                ::poll(fds.data(), fds.size(), 0);
+                b.svc->after_poll(fds, first, b.now);
+            }
+        }
+    };
+    lo.target = "map";
+    lo.z = 0;
+    lo.klass = "content";
+    const uint32_t ox = odd.effect(lo, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0});
+    pump_odd(2000);
+    const std::string rep = feeds.hud_feed()->report();
+    ok("hud why, renderer: an app named \"x on hud, y\" shows a layer on the map: the HUD map alone, \"\"",
+       ox && rep.find("of x on hud, y on map, content z 0: shown") != std::string::npos &&
+           feeds.status("d").hud_state == "showing" && feeds.status("d").hud_why.empty() &&
+           feeds.status("d").hud_others.empty());
+}
+
+/* The owner's night: the copy on the cluster, in a theme's window, while
+ * the phone's stream is lost (woc started in the middle of it, the
+ * phone's only keyframe missed): the cluster shows the copy, the HUD says
+ * why it has no map. */
+static void hud_why_with_copy()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), c1 = copy_atlas(1);
+    Two t(false, true, false);
+    t.pump(2500, &p1, &c1);
+    t.feeds->set_cluster_source(Source::Mirror, t.b.now);
+    t.pump(1500, &p1, &c1);
+    ok("hud why, the copy on the cluster: the HUD the phone's, shown: \"\"",
+       t.st().state == "showing" && t.st().source == "mirror" && t.st().hud_state == "showing" && t.st().hud_why.empty());
+    t.feeds->set_stream(Source::Phone, true, false, Picture::None);
+    t.pump(500, nullptr, &c1);
+    const FeedStatus s = t.feeds->status("decode", "Stream lost", "the stream arrives with nothing decoded since 00:17:55");
+    ok("hud why: the copy showing on the cluster, the phone's stream lost: the HUD stream_lost with its detail, the "
+       "cluster's line without the phone's reason",
+       s.state == "showing" && s.source == "mirror" && s.reason.empty() && s.hud_state == "idle" &&
+           s.hud_why == "stream_lost" && s.hud_reason == "Stream lost: the stream arrives with nothing decoded since 00:17:55");
+    StatusLog sl;
+    std::string line;
+    FeedStatus before = t.st();
+    before.hud_why = "";
+    before.hud_state = "showing";
+    sl.due(before, t.b.now, &line);
+    ok("hud why: that change of the HUD's alone is logged, with its plain line",
+       sl.due(s, t.b.now + 100, &line) &&
+           line == "hud: the map not shown: stream_lost (Stream lost: the stream arrives with nothing decoded since 00:17:55)");
+    t.feeds->set_stream(Source::Phone, true, false, Picture::Shown);
+    t.pump(2500, &p1, &c1);
+    ok("hud why: the phone's stream back (a new CarPlay session): the HUD shown again, the copy still on the cluster",
+       t.st().hud_why.empty() && t.st().hud_state == "showing" && t.st().source == "mirror");
+}
+
+/* The HUD's layer settling: the phone's first picture (the layer hidden,
+ * then asked to show) and each step of the HUD's size (the layer made
+ * again) are reported, in the pass that does it, as no_picture, not as
+ * stalled, and logged only if they last; a stall of a layer once shown is
+ * still stalled. */
+static void hud_why_settling()
+{
+    const std::vector<uint8_t> p1 = phone_atlas(1), c1 = copy_atlas(1);
+    Two t(false, true, false);
+    t.pump(1500, &p1, &c1);
+    StatusLog sl;
+    std::string line;
+    int lines = 0;
+    const auto logged = [&](const FeedStatus &s) {
+        const bool due = sl.due(s, t.b.now, &line);
+        lines += due;
+        return due;
+    };
+    ok("hud settling: the HUD map shown, logged", t.st().hud_why.empty() && logged(t.st()) &&
+                                                      line == "hud: the map shown");
+    t.feeds->set_stream(Source::Phone, true, false, Picture::None);
+    t.pump(1000, nullptr, &c1);
+    FeedStatus s = t.st();
+    ok("hud settling: the phone live, no picture: no_picture, not settling, logged",
+       s.hud_why == "no_picture" && !s.hud_settling && logged(s) && line == "hud: the map not shown: no_picture");
+    t.feeds->set_stream(Source::Phone, true, false, Picture::Shown);
+    s = t.st();
+    ok("hud settling: the phone's first picture, the same pass: no_picture settling, not stalled",
+       s.hud_state == "idle" && s.hud_why == "no_picture" && s.hud_settling && !logged(s));
+    int ms = 0;
+    for (; ms < 300 && !t.st().hud_why.empty(); ms += 5)
+        t.pump(5, &p1, &c1);
+    s = t.st();
+    ok("hud settling: then shown, logged once", s.hud_why.empty() && !s.hud_settling && ms < 300 && logged(s) &&
+                                                   line == "hud: the map shown");
+    lines = 0;
+    bool stalled = false, held = true;
+    for (unsigned pct : {60u, 65u, 70u, 75u}) {
+        t.feeds->set_hud_width(pct);
+        s = t.st();
+        held = held && s.hud_why == "no_picture" && s.hud_settling;
+        logged(s);   /* as main.cpp: the status in the pass that remade the layer */
+        for (int i = 0; i < 60; i++) {
+            t.pump(5, &p1, &c1);
+            s = t.st();
+            stalled = stalled || s.hud_why == "stalled";
+            logged(s);
+        }
+    }
+    ok("hud settling: each step of the HUD's size: no_picture settling in its pass, never stalled, nothing logged",
+       held && !stalled && lines == 0 && t.st().hud_why.empty() && t.st().hud_width_pct == 75);
+    t.pump(8000, nullptr, &c1);
+    s = t.st();
+    ok("hud settling: no frames for the layer once shown: stalled, logged at once",
+       s.hud_why == "stalled" && !s.hud_settling && logged(s) && line == "hud: the map not shown: stalled");
+
+    StatusLog hl;
+    FeedStatus hs;
+    hs.state = "showing";
+    hs.target = "map";
+    hs.hud_state = "showing";
+    hs.hud_why = "";
+    const int64_t t0 = 1000000;
+    hl.due(hs, t0, &line);
+    hs.hud_state = "idle";
+    hs.hud_why = "no_picture";
+    hs.hud_settling = true;
+    ok("status log: the HUD's layer settling: waits kSettleMs, then logged",
+       !hl.due(hs, t0 + 100, &line) && !hl.due(hs, t0 + 1000, &line) && hl.due(hs, t0 + 1100, &line) &&
+           line == "hud: the map not shown: no_picture");
+    hs.hud_state = "showing";
+    hs.hud_why = "";
+    hs.hud_settling = false;
+    hl.due(hs, t0 + 1200, &line);
+    hs.hud_state = "idle";
+    hs.hud_why = "no_picture";
+    hs.hud_settling = true;
+    hl.due(hs, t0 + 2000, &line);
+    hs.hud_settling = false;
+    ok("status log: settling, then the same why not settling: logged at once",
+       hl.due(hs, t0 + 2100, &line) && line == "hud: the map not shown: no_picture");
+    hs.hud_state = "showing";
+    hs.hud_why = "";
+    hl.due(hs, t0 + 2200, &line);
+    hs.hud_state = "idle";
+    hs.hud_why = "no_picture";
+    hs.hud_settling = true;
+    hs.state = "idle";
+    ok("status log: settling with a change of the cluster's state: logged at once",
+       hl.due(hs, t0 + 2300, &line) && line == "hud: the map not shown: no_picture");
+}
+
 int main()
 {
     signal(SIGPIPE, SIG_IGN);
@@ -3083,6 +3500,10 @@ int main()
     hud_turn_arrow();
     hud_arrow_with_copy();
     hud_arrow_refused();
+    hud_why();
+    hud_why_shared();
+    hud_why_with_copy();
+    hud_why_settling();
     Rig r;
     r.pump(100);
     const crs::Layer *l = r.map_layer();
@@ -3348,6 +3769,62 @@ int main()
     ok("status log: a reason of the feed's own alone, at once", sl.due(a, t + 11300));
     a.target = "panel";
     ok("status log: a target alone", sl.due(a, t + 11400));
+    std::string hud_line = "x";
+    ok("status log: the HUD off throughout: no HUD line", !sl.due(a, t + 11500, &hud_line) && hud_line.empty());
+
+    /* the HUD's state and why */
+    StatusLog hl;
+    FeedStatus hs;
+    hs.state = "showing";
+    hs.target = "map";
+    hs.hud_state = "showing";
+    hs.hud_why = "";
+    ok("status log: the first status with the HUD's map shown: its plain line",
+       hl.due(hs, t, &hud_line) && hud_line == "hud: the map shown");
+    ok("status log: the same again: nothing", !hl.due(hs, t + 100, &hud_line) && hud_line.empty());
+    hs.hud_state = "idle";
+    hs.hud_why = "stream_lost";
+    hs.hud_reason = "Stream lost: the stream arrives with nothing decoded since 10:53:34";
+    ok("status log: a change of the HUD's alone (the cluster as it was): at once, with its plain line",
+       hl.due(hs, t + 200, &hud_line) &&
+           hud_line == "hud: the map not shown: stream_lost (Stream lost: the stream arrives with nothing decoded since "
+                       "10:53:34)");
+    hs.hud_reason = "Stream lost: the decoder gave up its sequence at 10:54:00 and waits for a keyframe";
+    ok("status log: the HUD's reason alone: not logged", !hl.due(hs, t + 300, &hud_line) && hud_line.empty());
+    hs.hud_why = "no_phone_stream";
+    hs.hud_reason.clear();
+    ok("status log: the HUD's why alone, its state the same: logged at once",
+       hl.due(hs, t + 400, &hud_line) && hud_line == "hud: the map not shown: no_phone_stream");
+    hs.hud_state = "starting";
+    hs.hud_why = "no_phone_stream";
+    ok("status log: the HUD's state alone: logged", hl.due(hs, t + 500, &hud_line) &&
+                                                       hud_line == "hud: the map not shown: no_phone_stream");
+    hs.hud_state = "showing";
+    hs.hud_why = "";
+    ok("status log: the HUD's map shown again", hl.due(hs, t + 600, &hud_line) && hud_line == "hud: the map shown");
+    hs.hud_why = "shared";
+    hs.hud_others = "cat_clusters_hud";
+    ok("status log: shown, then shared: logged (the first such change)",
+       hl.due(hs, t + 700, &hud_line) &&
+           hud_line == "hud: the map shown, with layers of cat_clusters_hud on the HUD too (shared)");
+    hs.hud_why = "";
+    hs.hud_others.clear();
+    ok("status log: shared, then shown alone within 10 s: waits", !hl.due(hs, t + 5000, &hud_line) && hud_line.empty());
+    ok("status log: ... logged 10 s after the last such line",
+       !hl.due(hs, t + 10600, &hud_line) && hl.due(hs, t + 10700, &hud_line) && hud_line == "hud: the map shown");
+    hs.hud_why = "shared";
+    hs.hud_others = "cat_clusters_hud";
+    ok("status log: shared again at once: waits", !hl.due(hs, t + 10800, &hud_line));
+    hs.hud_state = "idle";
+    hs.hud_why = "stalled";
+    ok("status log: a change to not shown is not held by it", hl.due(hs, t + 10900, &hud_line) &&
+                                                                  hud_line == "hud: the map not shown: stalled");
+    hs.state = "idle";
+    ok("status log: the cluster's state alone: logged, no HUD line", hl.due(hs, t + 11000, &hud_line) && hud_line.empty());
+    hs.hud_state = "off";
+    hs.hud_why = "off";
+    ok("status log: the HUD off: logged, its line", hl.due(hs, t + 11100, &hud_line) &&
+                                                       hud_line == "hud: the map not shown: off");
 
     guide_hold();
     show_off();

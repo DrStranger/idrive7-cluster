@@ -3,6 +3,8 @@
 // 2026-12-15, DrStranger: the map-only crops and map's choice, the fine-tune (zoom, shift), the one-time move of
 // an earlier version's crop to map (mirror_crop_rev), the shape measured against Track's window.
 // 2026-12-15, DrStranger: a zoom or shift step that moves neither rect (the screen's edge) is not taken.
+// 2026-12-16, DrStranger: map_free 396,176,1280,544 (Google's 3D view), its zoom around its car, a fine-tune of
+// its old place set back to 0 once (mirror_crop_rev 3, written with the fine-tune too).
 #include "mirror_setting.h"
 
 #include <fcntl.h>
@@ -28,11 +30,15 @@ const uint32_t MirrorSetting::kViewW;
 const uint32_t MirrorSetting::kViewH;
 const uint32_t MirrorSetting::kCarX;
 const uint32_t MirrorSetting::kCarY;
+const uint32_t MirrorSetting::kFreeCarX;
+const uint32_t MirrorSetting::kFreeCarY;
 const int MirrorSetting::kZoomMax;
 const int MirrorSetting::kShiftMax;
 const uint32_t MirrorSetting::kStepX;
 const uint32_t MirrorSetting::kStepY;
 const int MirrorSetting::kCropRev;
+const int MirrorSetting::kCropMapRev;
+const int MirrorSetting::kCropFreeRev;
 const unsigned MirrorSetting::kDefaultFps;
 const int64_t CropAuto::kFreeAfterMs;
 const int64_t CropAuto::kGapMs;
@@ -58,8 +64,10 @@ const char kCropWords[] = "map, map_route, map_free, map_cards, full, dock_left,
 
 typedef ScreenRect Rect;
 
-/* The presets, in 1920x720 screen pixels (mirror_setting.h). */
-const Rect kMapRoute(822, 284, 968, 412), kMapFree(396, 88, 1280, 544), kMapCards(158, 12, 1638, 696);
+/* The presets, in 1920x720 screen pixels (mirror_setting.h). map_free
+ * before mirror_crop_rev 3: kMapFreeWas (Google's flat view). */
+const Rect kMapRoute(822, 284, 968, 412), kMapFree(396, 176, 1280, 544), kMapCards(158, 12, 1638, 696);
+const Rect kMapFreeWas(396, 88, 1280, 544);
 
 bool known_mode(const std::string &value, MirrorMode *out)
 {
@@ -244,15 +252,28 @@ MirrorSetting::MirrorSetting(const std::string &conf_mode, const std::string &co
         }
     }
 
+    const int rev = crop_rev_;   /* as read: save() below writes kCropRev */
     /* an earlier version's crop (its default dock_left, dock_right or full,
      * no mirror_crop_rev): map, once */
-    if (crop_saved_ && crop_rev_ < kCropRev && (crop_ == "dock_left" || crop_ == "dock_right" || crop_ == "full")) {
+    if (crop_saved_ && rev < kCropMapRev && (crop_ == "dock_left" || crop_ == "dock_right" || crop_ == "full")) {
         const std::string was = crop_;
         crop_ = "map";
         save();
         log_info("mirror: %s: the crop %s of an earlier version is map now (only the map, the route's part while "
                  "CarPlay guides), once: %s %d written; a crop chosen from now on is kept",
                  path_.c_str(), was.c_str(), kCropRevKey, kCropRev);
+    }
+    /* a fine-tune of the free map's earlier place (Google's flat view):
+     * moved with it, so back to 0, once */
+    if (rev < kCropFreeRev && (crop_ == "map" || crop_ == "map_free") && (zoom_ != 0 || dx_ != 0 || dy_ != 0)) {
+        const int z = zoom_, x = dx_, y = dy_;
+        zoom_ = dx_ = dy_ = 0;
+        tune_saved_ = true;
+        save();
+        log_info("mirror: %s: the free map's part is %s now (Google's 3D view; was %s): zoom %d, shift %d,%d set back "
+                 "to 0, once: %s %d written",
+                 path_.c_str(), screen_rect_text(kMapFree).c_str(), screen_rect_text(kMapFreeWas).c_str(), z, x, y,
+                 kCropRevKey, kCropRev);
     }
 }
 
@@ -261,9 +282,11 @@ void MirrorSetting::save()
     std::string text;
     if (mode_saved_)
         text += std::string(kModeKey) + " = " + mirror_mode_name(mode_) + "\n";
-    if (crop_saved_) {
-        /* the crop with this version's mark: never moved to map again */
+    if (crop_saved_)
         text += std::string(kCropKey) + " = " + crop_ + "\n";
+    if (crop_saved_ || tune_saved_) {
+        /* this version's mark with the crop or the fine-tune: neither moved
+         * nor set back again */
         text += std::string(kCropRevKey) + " = " + std::to_string(kCropRev) + "\n";
         crop_rev_ = kCropRev;
     }
@@ -385,7 +408,7 @@ bool MirrorSetting::crop_rect(const std::string &value, bool route, ScreenRect *
     return known_crop(value, out, nullptr, route);
 }
 
-ScreenRect MirrorSetting::fine_tune(const ScreenRect &base, bool car, int zoom, int dx, int dy)
+ScreenRect MirrorSetting::fine_tune(const ScreenRect &base, uint32_t anchor_x, uint32_t anchor_y, int zoom, int dx, int dy)
 {
     if (!base.w || !base.h)
         return base;
@@ -396,8 +419,8 @@ ScreenRect MirrorSetting::fine_tune(const ScreenRect &base, bool car, int zoom, 
         return base;
     const double aspect = (double)base.w / base.h;
     /* the anchor, and where it is in the rect: kept there */
-    const bool at_car = car && kCarX >= base.x && kCarX < base.x + base.w && kCarY >= base.y && kCarY < base.y + base.h;
-    const double ax = at_car ? kCarX : base.x + base.w / 2.0, ay = at_car ? kCarY : base.y + base.h / 2.0;
+    const bool inside = anchor_x >= base.x && anchor_x < base.x + base.w && anchor_y >= base.y && anchor_y < base.y + base.h;
+    const double ax = inside ? anchor_x : base.x + base.w / 2.0, ay = inside ? anchor_y : base.y + base.h / 2.0;
     const double fx = (ax - base.x) / base.w, fy = (ay - base.y) / base.h;
     /* the size: scaled, at most the screen, at least 16x16, its shape kept:
      * of the even widths within 8 px of it, the one whose even height gives
@@ -450,8 +473,16 @@ ScreenRect MirrorSetting::tuned(bool route, int zoom, int dx, int dy) const
     Rect r;
     if (!known_crop(crop_, &r, nullptr, route))
         known_crop(kDefaultCrop, &r, nullptr, route);
-    const bool car = crop_ == "map_route" || (crop_ == "map" && route);
-    return fine_tune(r, car, zoom, dx, dy);
+    /* the anchor: the route's car, the free map's car, else the centre */
+    uint32_t ax = r.x + r.w / 2, ay = r.y + r.h / 2;
+    if (crop_ == "map_route" || (crop_ == "map" && route)) {
+        ax = kCarX;
+        ay = kCarY;
+    } else if (crop_ == "map_free" || crop_ == "map") {
+        ax = kFreeCarX;
+        ay = kFreeCarY;
+    }
+    return fine_tune(r, ax, ay, zoom, dx, dy);
 }
 
 ScreenRect MirrorSetting::rect(bool route) const

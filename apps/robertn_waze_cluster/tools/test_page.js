@@ -10,6 +10,7 @@
 // 2026-12-15, DrStranger: Test variant stays gone (a test view left in effect: Update needed, Patch puts
 // map back); the copy's fine-tune and crops with a render that
 // has it; the HUD's turn arrow; a snapshot during the copy.
+// 2026-12-16, DrStranger: why the HUD map is not shown, on the HUD map row and at the end of the map's line, no new row.
 'use strict';
 /**
  * Runs the app's source modules (mgu-app.json, the entry first) against
@@ -47,7 +48,10 @@
  * for a render on neither; the HUD off by default, its size slider and
  * position buttons greyed (a greyed slider turned goes back), the slider a
  * 5 % step a turn, Disabled after errors with the slider and position
- * buttons greyed; Keep HUD map over BMW's pop-ups, a checkbox under HUD map;
+ * buttons greyed; with both, why the HUD map is not shown (the render's
+ * hud_why) on the HUD map row and at the end of the map's line, the rows
+ * shown as before, and the words of before again from a render that does not
+ * say; Keep HUD map over BMW's pop-ups, a checkbox under HUD map;
  * Own settings for this driver, greyed while no driver profile is detected,
  * a switch of profile moving the render to that profile's settings; hiding
  * the page closes both sockets; a page opened again reads the render's
@@ -1154,6 +1158,32 @@ async function main() {
             showOn.shown() === 'Show on: Cluster and HUD (experimental)' && hudRows().every((e) => e === false) && byName.wocHudCentre.enabled === false &&
             hudShown(true));
         render.hudState = null;
+        /* why the HUD map is not shown, from a render that says it: on the HUD map row and at the end of the map's line,
+         * no row more or less */
+        render.announce(render.state, render.reason);
+        await until('the HUD map shown again', () => byName.wocHud.text === 'HUD map: Showing' &&
+            byName.wocMap.text === 'Cluster map: Working on the cluster and the HUD');
+        const rowsBefore = [shownRows(MAIN), shownRows(MORE)];
+        render.hudWhy = 'stream_lost';
+        render.hudReason = 'Stream lost: the stream arrives with nothing decoded since 00:19:58';
+        render.hudState = 'idle';
+        render.announce(render.state, render.reason);
+        await until('the phone\'s map lost on the HUD', () => byName.wocHud.text === "HUD map: Phone's map lost — reconnect the phone" &&
+            byName.wocMap.text === 'Cluster map: Working · HUD: Reconnect the phone');
+        assert.deepStrictEqual([shownRows(MAIN), shownRows(MORE)], rowsBefore, 'the same rows as before');
+        render.hudWhy = 'slot_stock';
+        render.announce(render.state, render.reason);
+        await until('the HUD taken by BMW', () => byName.wocHud.text === 'HUD map: HUD taken by BMW' &&
+            byName.wocMap.text === 'Cluster map: Working · HUD: Taken by BMW');
+        render.hudWhy = null;
+        render.hudReason = '';
+        render.announce(render.state, render.reason);
+        await until('a render that does not say: as before', () => byName.wocHud.text === 'HUD map: Waiting for the phone' &&
+            byName.wocMap.text === 'Cluster map: Working');
+        assert.deepStrictEqual([shownRows(MAIN), shownRows(MORE)], rowsBefore, 'the same rows as before');
+        render.hudState = null;
+        render.announce(render.state, render.reason);
+        await until('the HUD map shown', () => byName.wocHud.text === 'HUD map: Showing');
         await sleep(450);
         render.received.length = 0;
         showOn.pick(2);
@@ -1213,7 +1243,7 @@ async function main() {
             'Off for neither, the HUD\'s rows and the turn box greyed then; the HUD\'s rows only while Show on includes the HUD; ' +
             'the HUD: off by default with its size and position greyed; ' +
             'the size slider, Position and Keep HUD map over BMW\'s pop-ups change it, the checkbox greyed for a render without it; ' +
-            'Disabled after errors greys them');
+            'Disabled after errors greys them; why the HUD map is not shown on its row and at the end of the map\'s line, no new row');
 
         /* ---- own settings per driver profile ---- */
         sessionUser = 'a1b2c3d4-0000-4000-8000-000000000001';

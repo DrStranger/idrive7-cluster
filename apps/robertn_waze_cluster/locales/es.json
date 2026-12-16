@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Lista, irá a los registros — {0}",
     "Not taken: {0}": "Falló: {0}",
     "Busy, try again later": "Ocupado, inténtalo más tarde",
-    "Busy, try again later — {0}": "Ocupado, inténtalo más tarde — {0}"
+    "Busy, try again later — {0}": "Ocupado, inténtalo más tarde — {0}",
+    "No link to Cluster renderer": "Sin conexión con Cluster renderer",
+    "Refused by Cluster renderer": "Rechazado por Cluster renderer",
+    "The phone sends no cluster map": "El teléfono no envía mapa",
+    "Phone's map lost — reconnect the phone": "Mapa del teléfono perdido — vuelve a conectarlo",
+    "Waiting for the first frame": "Esperando el primer fotograma",
+    "The phone sends a blank map": "El teléfono envía un mapa vacío",
+    "HUD taken by BMW": "HUD ocupado por BMW",
+    "HUD taken by another app": "HUD ocupado por otra app",
+    "A HUD test runs over it": "Una prueba del HUD va por encima",
+    "Waiting for its turn": "Esperando su turno",
+    "The phone stopped sending frames": "El teléfono dejó de enviar imágenes",
+    "A Cat Clusters HUD theme draws over it": "Un tema HUD de Cat Clusters dibuja encima",
+    "Reconnect the phone": "Vuelve a conectar el teléfono",
+    "Taken by BMW": "Ocupado por BMW",
+    "Taken by another app": "Ocupado por otra app",
+    "Test running": "Prueba en curso",
+    "Cat Clusters theme over it": "Tema de Cat Clusters encima",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

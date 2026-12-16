@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Kész, bekerül a naplókba — {0}",
     "Not taken: {0}": "Nem sikerült: {0}",
     "Busy, try again later": "Foglalt, próbálja később",
-    "Busy, try again later — {0}": "Foglalt, próbálja később — {0}"
+    "Busy, try again later — {0}": "Foglalt, próbálja később — {0}",
+    "No link to Cluster renderer": "A Cluster renderer nem elérhető",
+    "Refused by Cluster renderer": "A Cluster renderer elutasította",
+    "The phone sends no cluster map": "A telefon nem küld térképet",
+    "Phone's map lost — reconnect the phone": "A telefon térképe elveszett — csatlakoztassa újra",
+    "Waiting for the first frame": "Várakozás az első képkockára",
+    "The phone sends a blank map": "A telefon üres térképet küld",
+    "HUD taken by BMW": "A HUD-ot a BMW foglalja",
+    "HUD taken by another app": "A HUD-ot egy másik alkalmazás foglalja",
+    "A HUD test runs over it": "HUD-teszt fut fölötte",
+    "Waiting for its turn": "Sorára vár",
+    "The phone stopped sending frames": "A telefon nem küld több képet",
+    "A Cat Clusters HUD theme draws over it": "Egy Cat Clusters HUD-téma rajzol fölé",
+    "Reconnect the phone": "Csatlakoztassa újra a telefont",
+    "Taken by BMW": "A BMW foglalja",
+    "Taken by another app": "Másik alkalmazás foglalja",
+    "Test running": "Teszt fut",
+    "Cat Clusters theme over it": "Cat Clusters-téma fölötte",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

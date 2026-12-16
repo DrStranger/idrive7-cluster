@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Hotovo, půjde do protokolů — {0}",
     "Not taken: {0}": "Nepodařil se: {0}",
     "Busy, try again later": "Obsazeno, zkuste to později",
-    "Busy, try again later — {0}": "Obsazeno, zkuste to později — {0}"
+    "Busy, try again later — {0}": "Obsazeno, zkuste to později — {0}",
+    "No link to Cluster renderer": "Žádné spojení s Cluster renderer",
+    "Refused by Cluster renderer": "Odmítnuto Cluster rendererem",
+    "The phone sends no cluster map": "Telefon neposílá mapu",
+    "Phone's map lost — reconnect the phone": "Mapa telefonu ztracena — znovu připojte telefon",
+    "Waiting for the first frame": "Čeká se na první snímek",
+    "The phone sends a blank map": "Telefon posílá prázdnou mapu",
+    "HUD taken by BMW": "HUD obsadilo BMW",
+    "HUD taken by another app": "HUD obsadila jiná aplikace",
+    "A HUD test runs over it": "Přes ni běží test HUD",
+    "Waiting for its turn": "Čeká, až na ni přijde řada",
+    "The phone stopped sending frames": "Telefon přestal posílat snímky",
+    "A Cat Clusters HUD theme draws over it": "Přes ni kreslí motiv HUD Cat Clusters",
+    "Reconnect the phone": "Znovu připojte telefon",
+    "Taken by BMW": "Obsadilo BMW",
+    "Taken by another app": "Obsadila jiná aplikace",
+    "Test running": "Běží test",
+    "Cat Clusters theme over it": "Přes ni motiv Cat Clusters",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

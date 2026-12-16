@@ -19,6 +19,10 @@
 // with the auto crop's choice) and the fine-tune (mirrorTune*(): Larger, Smaller, Higher, Lower, Reset
 // and the scale and shift line); the HUD's turn arrow (hudTurnCard(), its line); a snapshot during
 // the copy is taken (the render pauses the copy for it), no longer refused for it.
+// 2026-12-16, DrStranger: the HUD map line says why the HUD map is not shown (the render's hud_why), the words of
+// before with a render that does not say, or while the HUD's feed starts; the main page's line ends with it in short while
+// Show on is both and the cluster's part works (not during the copy's test), says it with the HUD alone, and says the
+// phone's map is lost (reconnect the phone) when the render's reason is the stream's "Stream lost".
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
  * sockets. No OAP runtime: the app opens both while one of its pages is
@@ -70,6 +74,11 @@
  *                    "failed"|"busy" and "snapshot_detail", the render's short words about it)
  *                   (the HUD's turn arrow, only from a render that has it: "hud_turn_card" 0|1, the setting, and
  *                    "hud_card" "on"|"off"|"no_route"|"no_map": shown, turned off, no manoeuvre, no live map on the HUD)
+ *                   (why the HUD map is not shown, only from a render that says it: "hud_why" '' (shown), "off",
+ *                    "disabled", "no_renderer", "refused", "no_phone_stream", "stream_lost", "no_picture", "blank",
+ *                    "frozen", "slot_stock", "slot_foreign", "under_alert", "waiting", "stalled" or "shared" (shown,
+ *                    another app's layers on the HUD too); "hud_reason", the render's own words about it; "hud_others",
+ *                    the apps with layers shown on the HUD, only when there are any)
  *                   {"ev":"log"}, {"ev":"slots"}   ignored here
  *
  *   Patch daemon socket (PATCH_PATH; root helper, group tm_oap_app)
@@ -177,10 +186,19 @@ const HUD_MOVE_PX = 10, HUD_MOVE_MAX = 400, HUD_ASKED_MS = 300;
 const STORED_MS = 1000;
 const MOVES = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
 /* The render's reasons summary() reads: an app (a Cat Clusters theme) that hosts the
- * map hides it, and the render's own link to cluster-render, down for a while or not yet. */
+ * map hides it, and the render's own link to cluster-render, down for a while or not yet;
+ * the phone's stream with nothing decoded (stream_health.cpp: the render restarted in the
+ * middle of it, as an install during a CarPlay session does, or its decoder gave up). */
 const HOST_HIDDEN = 'hidden by the app it is shown in';
 const RENDERER_DOWN = 'cluster renderer not reachable';
 const RENDERER_WAIT = 'waiting for the cluster renderer';
+const STREAM_LOST = /^Stream lost/;
+/* On the HUD alone, the main page's line for the render's hud_why where the HUD's own words say more than its
+ * state's: 'lost' the phone's map lost, 'shared' Working with the theme over it, true the HUD map line's words.
+ * The others keep the state's line: no_phone_stream and blank (open the map in CarPlay), waiting (Starting), frozen,
+ * no_renderer, refused, disabled. */
+const HUD_ALONE = { stream_lost: 'lost', shared: 'shared', no_picture: true, stalled: true, slot_stock: true, slot_foreign: true,
+    under_alert: true };
 /* For this long after the head unit starts, a render not yet reachable is still starting. */
 const BOOT_WAIT_S = 180;
 /* The copy of the centre screen (the render's mirror): the cluster's choices in their order on the main page
@@ -248,6 +266,9 @@ function rowWidth(text) {
     }
     return n;
 }
+
+/* The main page's line, one row of the HMI that does not scroll: about 71 characters show (rowWidth). */
+const SUMMARY_CHARS = 71;
 
 /* One newline-delimited-JSON stream socket, reconnecting while open.
  * link: 'down' | 'up' | 'absent' (ENOENT) | 'refused' (ECONNREFUSED) | 'failed'.
@@ -807,6 +828,8 @@ class WazeClusterControl extends EventEmitter {
         return t('HUD map: {0}', this._hudState());
     }
 
+    /* The HUD map line: unavailable, off, or as the render says it: why the HUD map is not shown (hud_why);
+     * with a render that does not say, or a code the app does not know, by the HUD feed's state as before. */
     _hudState() {
         const on = this.hudOn();
         if (this.render.link !== 'up' || on === null) {
@@ -814,6 +837,13 @@ class WazeClusterControl extends EventEmitter {
         }
         if (!on) {
             return t('Off');
+        }
+        if (this._hudStarting()) {
+            return this.renderStatus.hud_state === 'starting' ? t('Starting…') : t('Waiting for iDrive to start');
+        }
+        const why = this._hudWhyText(this.renderStatus.hud_why);
+        if (why !== null) {
+            return why;
         }
         if (this.hudDisabled()) {
             return t('Disabled after errors');
@@ -832,6 +862,66 @@ class WazeClusterControl extends EventEmitter {
         default:
             return t('Waiting for the phone');
         }
+    }
+
+    /* True while the HUD's feed has no link to cluster-render yet (hud_why no_renderer) in its first seconds
+     * (hud_state starting) or while iDrive starts (BOOT_WAIT_S): cluster-render not up yet, no reason to name. */
+    _hudStarting() {
+        const rs = this.renderStatus;
+        return !!rs && rs.hud_why === 'no_renderer' && (rs.hud_state === 'starting' || this._uptime() < BOOT_WAIT_S);
+    }
+
+    /* The HUD map line's words for the render's hud_why ('' while the map shows), null for none or a code the
+     * app does not know. */
+    _hudWhyText(why) {
+        const words = {
+            '': t('Showing'),
+            off: t('Off'),
+            disabled: t('Disabled after errors'),
+            no_renderer: t('No link to Cluster renderer'),
+            refused: t('Refused by Cluster renderer'),
+            no_phone_stream: t('The phone sends no cluster map'),
+            stream_lost: t("Phone's map lost — reconnect the phone"),
+            no_picture: t('Waiting for the first frame'),
+            blank: t('The phone sends a blank map'),
+            frozen: t('Frozen'),
+            slot_stock: t('HUD taken by BMW'),
+            slot_foreign: t('HUD taken by another app'),
+            under_alert: t('A HUD test runs over it'),
+            waiting: t('Waiting for its turn'),
+            stalled: t('The phone stopped sending frames'),
+            shared: t('A Cat Clusters HUD theme draws over it')
+        };
+        return typeof why === 'string' && Object.prototype.hasOwnProperty.call(words, why) ? words[why] : null;
+    }
+
+    /* Why the HUD map is not shown in short, for the end of the main page's line (no "HUD" twice there); null
+     * while it shows or is off, and for none or a code the app does not know. */
+    _hudWhyShort(why) {
+        const short = {
+            stream_lost: t('Reconnect the phone'),
+            slot_stock: t('Taken by BMW'),
+            slot_foreign: t('Taken by another app'),
+            under_alert: t('Test running'),
+            shared: t('Cat Clusters theme over it')
+        };
+        if (why === '' || why === 'off') {
+            return null;
+        }
+        return Object.prototype.hasOwnProperty.call(short, why) ? short[why] : this._hudWhyText(why);
+    }
+
+    /* The main page's line while the cluster's part works (text): with Show on both and the HUD map not shown,
+     * why, in short, at its end; the cluster's part as Working where the whole line would not fit its row. Not
+     * while the HUD's feed starts (_hudStarting). */
+    _withHud(text) {
+        const rs = this.renderStatus;
+        const hud = this.shownOn() === 'both' && rs && !this._hudStarting() ? this._hudWhyShort(rs.hud_why) : null;
+        if (!hud) {
+            return text;
+        }
+        const line = t('{0} · HUD: {1}', text, hud);
+        return rowWidth(t('Cluster map: {0}', line)) <= SUMMARY_CHARS ? line : t('{0} · HUD: {1}', t('Working'), hud);
     }
 
     /* ---- the HUD map's size ---- */
@@ -1158,14 +1248,19 @@ class WazeClusterControl extends EventEmitter {
      * there or under way (while Android Auto's is not in effect); Show on
      * Off; the render not reachable; the phone's map shown while the copy is
      * chosen, and why the copy is not; the map hosted, shown, starting,
-     * frozen or wrong; else waiting for the phone's map. */
+     * frozen or wrong; the phone's map lost (reconnect the phone); on the HUD
+     * alone why the HUD map is not shown (HUD_ALONE); else waiting for the
+     * phone's map. Where the cluster's part works (the copy but for its test,
+     * the phone's map, a theme's), why the HUD map is not shown at its end
+     * while Show on is both (_withHud). */
     _summary() {
         if (this.restartNeeded()) {
             return t('Restart iDrive to finish');
         }
         if (this._mirrorOnCluster()) {
+            /* the copy's test keeps its own line, minutes and all: the HUD's reason is on More */
             return this.mirrorTesting() ? t('Copy of the centre screen (test, {0} min left)', this._mirrorTestMin())
-                : t('Copy of the centre screen');
+                : this._withHud(t('Copy of the centre screen'));
         }
         const cp = this._carplay().kind, viaAa = this._inEffect.androidAuto;
         if (!viaAa && cp === 'unsupported') {
@@ -1216,15 +1311,33 @@ class WazeClusterControl extends EventEmitter {
          * map, and a theme's window that hides it, keep their own lines below */
         const phone = on !== 'hud' && rs.state === 'showing' ? this._mirrorPhoneText() : '';
         if (phone) {
-            return phone;
+            return this._withHud(phone);
         }
         if (on !== 'hud' && this.hostedMap() && (rs.state === 'showing' || rs.reason === HOST_HIDDEN)) {
-            return t('Working inside the Cat Clusters theme');
+            return this._withHud(t('Working inside the Cat Clusters theme'));
+        }
+        /* the phone's map lost (its stream with nothing decoded): only reconnecting the phone brings it back, on the
+         * cluster and the HUD alike; so while the copy is chosen and this page, not CarPlay, is on the centre screen */
+        if (on !== 'hud' && rs.state === 'idle' && STREAM_LOST.test(rs.reason || '')) {
+            return this._phoneLost();
+        }
+        /* on the HUD alone this line is the HUD's: why its map is not shown, where the render says it and the HUD's
+         * own words say more than its state's (the others keep the state's lines below) */
+        const hudWhy = on === 'hud' && !this._hudStarting() && typeof rs.hud_why === 'string' &&
+            Object.prototype.hasOwnProperty.call(HUD_ALONE, rs.hud_why) ? HUD_ALONE[rs.hud_why] : undefined;
+        if (hudWhy === 'lost') {
+            return this._phoneLost();
+        }
+        if (hudWhy === 'shared') {
+            return t('{0} · HUD: {1}', t('Working'), this._hudWhyShort('shared'));
+        }
+        if (hudWhy) {
+            return this._hudWhyText(rs.hud_why);
         }
         switch (on === 'hud' ? rs.hud_state : rs.state) {
         case 'showing':
             return on === 'hud' ? t('Working on the HUD')
-                : on === 'both' && rs.hud_state === 'showing' ? t('Working on the cluster and the HUD') : t('Working');
+                : this._withHud(on === 'both' && rs.hud_state === 'showing' ? t('Working on the cluster and the HUD') : t('Working'));
         case 'starting':
             return t('Starting…');
         case 'frozen':
@@ -1237,6 +1350,12 @@ class WazeClusterControl extends EventEmitter {
         default:
             return cp === 'broken' ? t('Something is wrong — see More › Logs') : t('Waiting for the map — open it in CarPlay');
         }
+    }
+
+    /* The phone's map lost: reconnect the phone; in short where the whole line would not fit its row. */
+    _phoneLost() {
+        const lost = t("Phone's map lost — reconnect the phone");
+        return rowWidth(t('Cluster map: {0}', lost)) <= SUMMARY_CHARS ? lost : t('Reconnect the phone');
     }
 
     /* The More page's line for checks: the render's own words, frame rate and all. */

@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Έτοιμο, θα μπει στα αρχεία καταγραφής — {0}",
     "Not taken: {0}": "Απέτυχε: {0}",
     "Busy, try again later": "Απασχολημένο, δοκιμάστε αργότερα",
-    "Busy, try again later — {0}": "Απασχολημένο, δοκιμάστε αργότερα — {0}"
+    "Busy, try again later — {0}": "Απασχολημένο, δοκιμάστε αργότερα — {0}",
+    "No link to Cluster renderer": "Το Cluster renderer δεν απαντά",
+    "Refused by Cluster renderer": "Το Cluster renderer την απέρριψε",
+    "The phone sends no cluster map": "Το τηλέφωνο δεν στέλνει χάρτη",
+    "Phone's map lost — reconnect the phone": "Ο χάρτης του τηλεφώνου χάθηκε — συνδέστε το ξανά",
+    "Waiting for the first frame": "Αναμονή για το πρώτο καρέ",
+    "The phone sends a blank map": "Το τηλέφωνο στέλνει κενό χάρτη",
+    "HUD taken by BMW": "Το HUD το έχει η BMW",
+    "HUD taken by another app": "Το HUD το έχει άλλη εφαρμογή",
+    "A HUD test runs over it": "Από πάνω τρέχει δοκιμή HUD",
+    "Waiting for its turn": "Περιμένει τη σειρά του",
+    "The phone stopped sending frames": "Δεν έρχονται καρέ από το τηλέφωνο",
+    "A Cat Clusters HUD theme draws over it": "Από πάνω σχεδιάζει θέμα HUD του Cat Clusters",
+    "Reconnect the phone": "Συνδέστε ξανά το τηλέφωνο",
+    "Taken by BMW": "Το έχει η BMW",
+    "Taken by another app": "Το έχει άλλη εφαρμογή",
+    "Test running": "Δοκιμή σε εξέλιξη",
+    "Cat Clusters theme over it": "Από πάνω θέμα Cat Clusters",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

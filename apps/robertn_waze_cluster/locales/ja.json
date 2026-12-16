@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "完了、ログに含まれます — {0}",
     "Not taken: {0}": "失敗：{0}",
     "Busy, try again later": "使用中です。後でもう一度お試しください",
-    "Busy, try again later — {0}": "使用中です。後でもう一度お試しください — {0}"
+    "Busy, try again later — {0}": "使用中です。後でもう一度お試しください — {0}",
+    "No link to Cluster renderer": "Cluster renderer に接続できません",
+    "Refused by Cluster renderer": "Cluster renderer に拒否されました",
+    "The phone sends no cluster map": "スマートフォンから地図が来ません",
+    "Phone's map lost — reconnect the phone": "スマートフォンの地図が失われました — 再接続してください",
+    "Waiting for the first frame": "最初のフレームを待っています",
+    "The phone sends a blank map": "スマートフォンの地図が空です",
+    "HUD taken by BMW": "HUD は BMW が使用中",
+    "HUD taken by another app": "HUD は別のアプリが使用中",
+    "A HUD test runs over it": "HUD のテストが上で実行中",
+    "Waiting for its turn": "順番待ち",
+    "The phone stopped sending frames": "フレームが届かなくなりました",
+    "A Cat Clusters HUD theme draws over it": "Cat Clusters の HUD テーマが上に描画中",
+    "Reconnect the phone": "スマートフォンを再接続してください",
+    "Taken by BMW": "BMW が使用中",
+    "Taken by another app": "別のアプリが使用中",
+    "Test running": "テスト中",
+    "Cat Clusters theme over it": "Cat Clusters のテーマが上に",
+    "{0} · HUD: {1}": "{0} · HUD：{1}"
   }
 }

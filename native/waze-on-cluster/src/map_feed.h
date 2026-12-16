@@ -9,6 +9,8 @@
 // another shape (whole_place). 2026-12-15, DrStranger: the turn card over the HUD map too, at its own place
 // in the HUD's pixels (set_card, the HUD's turn arrow), card_can_show, hello_size; the HUD arrow's setting
 // and state in the status (hud_turn_card, hud_card); a late refusal of a card's dropped layer (drop_card).
+// 2026-12-16, DrStranger: why the map is not shown as a short code (FeedStatus::why, the HUD's in hud_why,
+// hud_reason, hud_others), and the status logged at a change of the HUD's state or code too (StatusLog).
 /* MapFeed: the decoded map as a video layer of the shared cluster renderer
  * (cluster-render, its PROTOCOL.md), and what the app is told about it.
  *
@@ -46,7 +48,9 @@
  * renderer starts, showing with the frames handed over a second, error when
  * the renderer refused the layer or stays unreachable. Showing, and idle
  * while the stream is live, carry the stream's own reason (stream_health.h:
- * the stream lost) when it has one, in place of kWaiting.
+ * the stream lost) when it has one, in place of kWaiting. FeedStatus::why
+ * says in a short code why the map is not shown ("" while it is): see its
+ * field; MapFeeds exports the HUD feed's as hud_why.
  *
  * Hosted: while a scene on another target hosts the feed's target
  * (cluster-render PROTOCOL.md "host"), the layer is there instead, where its
@@ -192,6 +196,23 @@ struct FeedStatus {
     std::string page;
     std::string reason;
     bool stream_reason = false;   /* the reason is the stream's (MapFeed::status) */
+    /* Why the feed's map is not shown, a short code (MapFeed::status): ""
+     * shown; no_renderer (not connected to the renderer), refused (the
+     * renderer refused the layer, or reports it in error), no_phone_stream
+     * (the stream not live), stream_lost (live, no picture, the stream
+     * lost), no_picture (live, nothing decoded yet; or the layer's first
+     * frame on its way, settling), blank (its picture blank), frozen,
+     * host_hidden (hidden by its host), slot_stock and
+     * slot_foreign (the layer waits, the slot held by the stock content or
+     * another app), under_alert (suspended under an exclusive layer),
+     * waiting (waits for another reason, in reason), stalled (no frames for
+     * idle_ms). */
+    std::string why;
+    /* The layer just made (its first frame not shown yet), or just asked to
+     * show and the renderer not answered: why no_picture, for a moment
+     * (MapFeed::status); hud_settling the HUD feed's (MapFeeds::status). */
+    bool settling = false;
+    bool hud_settling = false;
     unsigned upload_cap_kb = 0;   /* 0 until the renderer reports it */
     std::string upload_reason;
     bool guide_hold = true;
@@ -200,6 +221,13 @@ struct FeedStatus {
     bool cluster = true;           /* the cluster setting (MapFeeds) */
     bool hud = false;              /* the HUD setting (MapFeeds) */
     std::string hud_state = "off";   /* off, disabled, or the HUD feed's state */
+    /* Why the HUD map is not shown (MapFeeds::status): off (the setting),
+     * disabled (cluster-render disabled the hud target), the HUD feed's why,
+     * or shared ("": shown, and another app's layers are shown on the HUD
+     * too, hud_others); "" while it is shown alone. */
+    std::string hud_why = "off";
+    std::string hud_reason;          /* the HUD feed's reason; for stream_lost "Stream lost: " and its detail */
+    std::string hud_others;          /* the apps with layers shown on the HUD beside ours, ", " between */
     unsigned hud_width_pct = 0;   /* the HUD map's size setting (0: the default), held to hud_max_pct */
     unsigned hud_max_pct = 0;     /* the widest on the HUD the renderer has (0: not known yet) */
     int hud_offset_x = 0, hud_offset_y = 0;   /* and where it is moved to from the centre */
@@ -211,22 +239,35 @@ struct FeedStatus {
     std::string hud_card = "off";  /* and where it is: on, off, no_route, no_map (MapFeeds::status) */
 };
 
-/* Whether a status is worth a log line: its state, reason or target differs
- * from the last one logged. The page (the frame rate, the bytes captured)
- * and the upload cap change every second and do not count. A change of the
- * reason alone to or from the stream's waits until kStreamMs after the last
- * such line, so a flaky link's losses, which have lines of their own, do not
- * fill the log; a change of state or target is logged at once. Called
- * with every status, so a change that waited is logged when due. */
+/* Whether a status is worth a log line: its state, reason or target, or
+ * the HUD's state or why (hud_state, hud_why), differs from the last one
+ * logged. The page (the frame rate, the bytes captured) and the upload cap
+ * change every second and do not count. A change of the reason alone to or
+ * from the stream's waits until kStreamMs after the last such line, so a
+ * flaky link's losses, which have lines of their own, do not fill the log;
+ * so does the HUD's change between shown alone and shown with another
+ * app's layers (shared), which follows that app's layers; a change of state
+ * or target, the cluster's or the HUD's, is logged at once, but for the
+ * HUD's alone to a layer settling (hud_settling: just made, as at each step
+ * of the HUD's size, or just asked to show), which waits kSettleMs and is
+ * not logged if the layer is shown by then. Called with every status, so a
+ * change that waited is logged when due. */
 class StatusLog {
 public:
     static const int64_t kStreamMs = 10000;
-    bool due(const FeedStatus &s, int64_t now_ms);
+    static const int64_t kSettleMs = 1000;
+    /* *hud_line (when not null): hud_words(s) when due and the HUD's state or
+     * why changed (also the first time, unless the HUD is off), else empty. */
+    bool due(const FeedStatus &s, int64_t now_ms, std::string *hud_line = nullptr);
+    /* The HUD in a plain line: "hud: the map shown", "hud: the map shown,
+     * with layers of <apps> on the HUD too (shared)", or "hud: the map not
+     * shown: <why> (<reason>)". */
+    static std::string hud_words(const FeedStatus &s);
 
 private:
-    std::string state_, reason_;
+    std::string state_, reason_, hud_state_, hud_why_;
     bool stream_ = false, logged_ = false;
-    int64_t stream_ms_ = 0;
+    int64_t stream_ms_ = 0, shared_ms_ = 0, settle_ms_ = -1;
 };
 
 class MapFeed {
@@ -481,6 +522,7 @@ private:
     const char *stream_line_ = nullptr;   /* the stream's state as last logged */
     const char *stream_name_ = "CarPlay's cluster stream";
     std::string layer_state_ = "stalled", layer_reason_;
+    bool layer_shown_ = false;   /* the renderer has said the layer shown since it was made */
     std::string target_state_, holder_;
     /* the HUD map's offset as quad() last placed it; as asked until then */
     mutable int placed_x_ = 0, placed_y_ = 0;

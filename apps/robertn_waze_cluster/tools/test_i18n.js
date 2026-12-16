@@ -6,6 +6,9 @@
 // screen no wider than a row either.
 // 2026-12-15, DrStranger: Test variant's hint gone; the copy's crops and fine-tune of a render that has
 // it, and the HUD's turn arrow's rows, no wider than a row.
+// 2026-12-16, DrStranger: the HUD map line for each reason the render gives for it, and the main page's line with that
+// reason at its end, no wider than a row either; so are the main page's line with the phone's map lost and with the HUD
+// alone, and HUD map while the HUD's feed starts.
 'use strict';
 /**
  * Offline check of the app's languages (src/i18n.js, locales/*.json and
@@ -25,7 +28,11 @@
  * every row of the copy's fine-tune (its line at the render's ends, its
  * buttons), of the HUD's turn arrow (its checkbox and its line for each
  * state) and of the snapshot of the centre screen (its button, note and
- * line, with the render's short words), as the app writes them.
+ * line, with the render's short words), as the app writes them; so do
+ * the HUD map line for each reason the render gives why the HUD map is not
+ * shown (hud_why), and the main page's line with Show on both and that
+ * reason at its end, for each way the cluster's part works, which says the
+ * reason in every language.
  *
  *   node tools/test_i18n.js
  */
@@ -192,7 +199,7 @@ const WHY = {
 // a render before the fine-tune (no mirror_zoom) with its crops, and one with it with its own
 const TUNE = [{ crops: ['dock_left', 'dock_right', 'full', '128,0,1632,720'] }].concat(['map', 'map_cards', 'full', 'map_route'].map((crop) => ({
     crops: [crop], mirror_zoom: 0, mirror_dx: 0, mirror_dy: 0, mirror_rect: '822,284,968,412', mirror_crop_now: crop === 'map' ? 'route' : '' })),
-[{ crops: ['map'], mirror_zoom: 0, mirror_dx: 0, mirror_dy: 0, mirror_rect: '396,88,1280,544', mirror_crop_now: 'free' }]);
+[{ crops: ['map'], mirror_zoom: 0, mirror_dx: 0, mirror_dy: 0, mirror_rect: '396,176,1280,544', mirror_crop_now: 'free' }]);
 const copyLines = () => {
     const lines = new Set();
     ['carplay', 'test'].forEach((mode) => Object.keys(WHY).forEach((state) => WHY[state].forEach((why) => ['phone', 'mirror'].forEach((source) =>
@@ -237,7 +244,7 @@ const testRows = () => {
     const rows = new Set(['Snapshot of the centre screen', 'Everything on the screen goes into the snapshot', 'Larger', 'Smaller', 'Higher', 'Lower',
         'Reset', 'Turn arrow on the HUD'].map((w) => i18n.t(w)));
     const status = { ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 1, hud_state: 'showing',
-        mirror: 'carplay', mirror_state: 'showing', source: 'mirror', mirror_crop: 'map', mirror_crop_now: 'free', mirror_rect: '396,88,1280,544' };
+        mirror: 'carplay', mirror_state: 'showing', source: 'mirror', mirror_crop: 'map', mirror_crop_now: 'free', mirror_rect: '396,176,1280,544' };
     tests._onRender(Object.assign({}, status));
     rows.add(tests.mirrorTuneText());
     [-5, 0, 5].forEach((zoom) => SHIFTS.forEach(([dx, dy]) => {
@@ -264,6 +271,115 @@ const tooWideRows = [];
 i18n.setHmiLanguage('ENGLISCH__UK');
 tests.close();
 eq(tooWideRows, [], 'every row of the fine-tune, the HUD arrow and the snapshot fits a row');
+
+/* ---- why the HUD map is not shown: the HUD map line and the main page's line fit a row ---- */
+// the HUD map line for each hud_why the render says (src/map_feed.cpp), at most 71; the main page's line with Show on both
+// for each of them while the cluster's part works (the phone's map shown, alone or with the HUD's, the copy chosen and the
+// phone's map shown with why, the copy and its test, a Cat Clusters theme's window shown or hidden), with the HUD's reason
+// at its end for every code but '' and off (not the line of a render before hud_why with the same hud_state) and then at
+// most 71, the row the app fits it to (SUMMARY_CHARS); for '' and off the line of before, at most 71 or the main page's
+// widest line before the copy in that language
+const HUD_WHYS = ['', 'off', 'disabled', 'no_renderer', 'refused', 'no_phone_stream', 'stream_lost', 'no_picture', 'blank', 'frozen',
+    'slot_stock', 'slot_foreign', 'under_alert', 'waiting', 'stalled', 'shared'];
+const COPY = { mirror_screen: 'carplay', mirror_fps: 15, mirror_rate: 15, mirror_test_min: 15, mirror_retry_s: 60, mirror_detail: '' };
+const CLUSTER_WORKS = [{}, { hud_state: 'showing' }, { hosted: 1 }, { state: 'idle', reason: 'hidden by the app it is shown in', hosted: 1 }]
+    .concat([['showing', ''], ['starting', ''], ['retrying', 'exited'], ['failed', 'too_many']].concat(WHY.waiting.map((why) => ['waiting', why]))
+        .map(([state, why]) => Object.assign({ source: 'phone', mirror: 'carplay', mirror_state: state, mirror_why: why }, COPY)))
+    .concat(['carplay', 'test'].map((mode) => Object.assign({ source: 'mirror', mirror: mode, mirror_state: 'showing', mirror_why: '' }, COPY)));
+const hudCtl = new WazeClusterControl({ renderPath: '/nonexistent/r', patchPath: '/nonexistent/p', pendingPath: '/nonexistent/x', uptime: () => 600 });
+hudCtl.render.link = 'up';
+hudCtl.patch.link = 'up';
+hudCtl._onPatch({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', view: 'map', view_applied: 'map' });
+/* the render's status with Show on both: why the HUD map is not shown (none: a render before hud_why) and how the cluster's part works */
+const hudState = (why) => (why === '' || why === 'shared' ? 'showing' : 'idle');
+const hudSays = (why, works, state) => {
+    const said = why === null ? {} : { hud_why: why, hud_reason: '' };
+    hudCtl._onRender(Object.assign({ ev: 'status', state: 'showing', target: 'sail', page: 'map', reason: '', cluster: 1, hud: 1,
+        hud_state: state || hudState(why) }, said, works));
+};
+const tooWideHud = [], noHud = [];
+let hudLines = 0;
+[{ code: 'en', hmiLanguages: ['ENGLISCH__UK'] }].concat(all).forEach((l) => {
+    i18n.setHmiLanguage(l.hmiLanguages[0]);
+    const before = Math.max(...BEFORE.map((w) => width(i18n.t('Cluster map: {0}', Array.isArray(w) ? i18n.t(w[0], i18n.t(w[1])) : i18n.t(w)))));
+    const most = Math.max(ROW_WIDTH, before);
+    const rows = new Set();
+    HUD_WHYS.forEach((why) => {
+        hudSays(why, {});
+        rows.add(hudCtl.hudText());
+    });
+    eq(rows.size, HUD_WHYS.length, `${l.code}: a HUD map line of its own for each hud_why`);
+    rows.forEach((r) => {
+        hudLines += 1;
+        if (width(r) > ROW_WIDTH) tooWideHud.push(`${l.code}: ${width(r)} "${r}"`);
+    });
+    CLUSTER_WORKS.forEach((works) => {
+        HUD_WHYS.forEach((why) => {
+            hudSays(null, works, hudState(why));
+            const asBefore = hudCtl.summary();
+            hudSays(why, works);
+            const line = hudCtl.summary();
+            hudLines += 1;
+            /* the copy's test keeps its own line */
+            const named = why !== '' && why !== 'off' && works.mirror !== 'test';
+            const at = named ? ROW_WIDTH : most;
+            if (width(line) > at) tooWideHud.push(`${l.code} (at most ${at}): ${width(line)} "${line}"`);
+            if (named === (line === asBefore)) noHud.push(`${l.code} ${why} ${JSON.stringify(works)}: "${line}"`);
+        });
+    });
+});
+i18n.setHmiLanguage('ENGLISCH__UK');
+hudCtl.close();
+eq(hudLines, (all.length + 1) * HUD_WHYS.length * (1 + CLUSTER_WORKS.length), `the HUD's lines (${hudLines})`);
+eq(tooWideHud, [], 'every HUD map line and every main page\'s line with the HUD\'s reason fits a row');
+eq(noHud, [], 'the main page\'s line names the HUD\'s reason for every code but \'\' and off, in every language');
+
+/* ---- the phone's map lost, the HUD alone, the HUD's feed starting: the main page's line and HUD map fit a row ---- */
+// the main page's line with the phone's map lost (the cluster idle, its reason the stream's), with Show on both and the
+// cluster alone: at most 71, in short where the whole would not fit; with Show on the HUD alone, for each hud_why: at most 71,
+// or the main page's widest line before the copy where it is one of those; HUD map while the HUD's feed starts: at most 71
+const lostCtl = new WazeClusterControl({ renderPath: '/nonexistent/r', patchPath: '/nonexistent/p', pendingPath: '/nonexistent/x',
+    uptime: () => 600 });
+lostCtl.render.link = 'up';
+lostCtl.patch.link = 'up';
+lostCtl._onPatch({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', view: 'map', view_applied: 'map' });
+const tooWideLost = [], notLost = [];
+[{ code: 'en', hmiLanguages: ['ENGLISCH__UK'] }].concat(all).forEach((l) => {
+    i18n.setHmiLanguage(l.hmiLanguages[0]);
+    const before = BEFORE.map((w) => i18n.t('Cluster map: {0}', Array.isArray(w) ? i18n.t(w[0], i18n.t(w[1])) : i18n.t(w)));
+    const lost = [i18n.t('Cluster map: {0}', i18n.t("Phone's map lost — reconnect the phone")),
+        i18n.t('Cluster map: {0}', i18n.t('Reconnect the phone'))];
+    [[1, 1], [1, 0]].forEach(([cluster, hudOn]) => [{}, { hosted: 1 }, { source: 'phone', mirror: 'carplay', mirror_state: 'waiting',
+        mirror_why: 'other', mirror_screen: 'other' }].forEach((more) => {
+        lostCtl._onRender(Object.assign({ ev: 'status', state: 'idle', target: 'sail', page: '', cluster, hud: hudOn,
+            reason: 'Stream lost: the stream arrives with nothing decoded since 00:19:58', hud_state: hudOn ? 'idle' : 'off',
+            hud_why: hudOn ? 'stream_lost' : 'off', hud_reason: '' }, more));
+        const line = lostCtl.summary();
+        if (lost.indexOf(line) < 0) notLost.push(`${l.code} ${cluster}${hudOn} ${JSON.stringify(more)}: "${line}"`);
+        if (width(line) > ROW_WIDTH) tooWideLost.push(`${l.code}: ${width(line)} "${line}"`);
+        if (line === lost[1] && width(lost[0]) <= ROW_WIDTH) notLost.push(`${l.code}: in short though the whole fits: "${line}"`);
+    }));
+    HUD_WHYS.concat(['something_new']).forEach((why) => ['idle', 'starting', 'showing', 'frozen', 'error'].forEach((hudState) => {
+        lostCtl._onRender({ ev: 'status', state: 'off', target: 'sail', page: '', reason: '', cluster: 0, hud: 1, hud_state: hudState,
+            hud_why: why, hud_reason: '' });
+        const line = lostCtl.summary();
+        if (width(line) > ROW_WIDTH && before.indexOf(line) < 0) tooWideLost.push(`${l.code} HUD alone ${why} ${hudState}: ${width(line)} "${line}"`);
+    }));
+    ['starting', 'error'].forEach((hudState) => {
+        const early = new WazeClusterControl({ renderPath: '/nonexistent/r', patchPath: '/nonexistent/p', pendingPath: '/nonexistent/x',
+            uptime: () => 30 });
+        early.render.link = 'up';
+        early._onRender({ ev: 'status', state: 'starting', target: 'sail', page: '', reason: 'waiting for the cluster renderer', cluster: 1,
+            hud: 1, hud_state: hudState, hud_why: 'no_renderer', hud_reason: '' });
+        const row = early.hudText();
+        if (width(row) > ROW_WIDTH) tooWideLost.push(`${l.code} HUD map, starting: ${width(row)} "${row}"`);
+        early.close();
+    });
+});
+i18n.setHmiLanguage('ENGLISCH__UK');
+lostCtl.close();
+eq(notLost, [], 'the main page\'s line says the phone\'s map is lost, whole where it fits, in every language');
+eq(tooWideLost, [], 'the lost map\'s line, the HUD alone\'s lines and HUD map while its feed starts fit a row');
 
 console.log(`i18n: ${all.length} locales, ${used.size} words, ${checks} checks pass`);
 assert(!untranslated.length, `every locale needs a translation of every word:\n  ${untranslated.join('\n  ')}`);

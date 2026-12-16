@@ -7,7 +7,9 @@
 // 2026-12-14, DrStranger: forget_picture and newest_part for a switch of sources; the whole frame kept to its
 // shape in a host's rect of another shape (whole_place). 2026-12-15, DrStranger: the turn card over the HUD
 // map too, at its own place in the HUD's pixels (the HUD's turn arrow: sync_card, card_can_show, hello_size);
-// a refusal of a card's layer dropped since never taken for the map's (drop_card).
+// a refusal of a card's layer dropped since never taken for the map's (drop_card). 2026-12-16, DrStranger: why the
+// map is not shown as a short code in each status (FeedStatus::why); the status logged at a change of the HUD's
+// state or code too, with a plain line of the HUD (StatusLog::hud_words).
 #include "map_feed.h"
 
 #include <poll.h>
@@ -120,6 +122,7 @@ MapFeed::MapFeed(const FeedConfig &cfg)
         const bool changed = state != layer_state_;
         layer_state_ = state;
         layer_reason_ = reason;
+        layer_shown_ = layer_shown_ || state == "shown";
         if (changed)
             sync_card();   /* the card follows the video's state */
     };
@@ -183,6 +186,7 @@ void MapFeed::make_layer()
     show_due_ = false;
     refused_.clear();
     layer_state_ = "stalled";
+    layer_shown_ = false;
     layer_reason_.clear();
     target_state_.clear();
     holder_.clear();
@@ -1034,23 +1038,68 @@ void MapFeed::request_report()
     }
 }
 
-bool StatusLog::due(const FeedStatus &s, int64_t now_ms)
+namespace {
+
+/* The HUD map shown, alone or with another app's layers. */
+bool hud_shown(const std::string &why)
 {
+    return why.empty() || why == "shared";
+}
+
+}  // namespace
+
+bool StatusLog::due(const FeedStatus &s, int64_t now_ms, std::string *hud_line)
+{
+    if (hud_line)
+        hud_line->clear();
     const std::string state = s.state + '\n' + s.target;
-    if (logged_ && state == state_) {
-        if (s.reason == reason_)
-            return false;
-        if (s.stream_reason || stream_) {
-            if (now_ms - stream_ms_ < kStreamMs)
-                return false;
+    const bool hud_changed = s.hud_state != hud_state_ || s.hud_why != hud_why_;
+    bool due = !logged_ || state != state_;
+    /* the HUD's layer settling since settle_ms_ */
+    if (!s.hud_settling)
+        settle_ms_ = -1;
+    else if (settle_ms_ < 0)
+        settle_ms_ = now_ms;
+    if (!due && s.reason != reason_) {
+        if (!(s.stream_reason || stream_)) {
+            due = true;
+        } else if (now_ms - stream_ms_ >= kStreamMs) {
             stream_ms_ = now_ms;
+            due = true;
         }
     }
+    if (!due && hud_changed) {
+        /* settling: logged only if it lasts; shown alone or shared: as the
+         * other app's layers come and go */
+        if (s.hud_settling) {
+            due = now_ms - settle_ms_ >= kSettleMs;
+        } else if (!(hud_shown(s.hud_why) && hud_shown(hud_why_) && s.hud_state == hud_state_)) {
+            due = true;
+        } else if (now_ms - shared_ms_ >= kStreamMs) {
+            shared_ms_ = now_ms;
+            due = true;
+        }
+    }
+    if (!due)
+        return false;
+    if (hud_line && (logged_ ? hud_changed : s.hud_why != "off"))
+        *hud_line = hud_words(s);
     state_ = state;
     reason_ = s.reason;
     stream_ = s.stream_reason;
+    hud_state_ = s.hud_state;
+    hud_why_ = s.hud_why;
     logged_ = true;
     return true;
+}
+
+std::string StatusLog::hud_words(const FeedStatus &s)
+{
+    if (s.hud_why.empty())
+        return "hud: the map shown";
+    if (s.hud_why == "shared")
+        return "hud: the map shown, with layers of " + s.hud_others + " on the HUD too (shared)";
+    return "hud: the map not shown: " + s.hud_why + (s.hud_reason.empty() ? std::string() : " (" + s.hud_reason + ")");
 }
 
 FeedStatus MapFeed::status(const std::string &decode, const std::string &stream) const
@@ -1077,28 +1126,36 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
         std::snprintf(cap, sizeof cap, ", upload cap %u KB/s", cap_kb_);
     if (!refused_.empty()) {
         s.state = "error";
+        s.why = "refused";
         s.reason = refused_;
         s.page = decode;
     } else if (!client_.connected()) {
         s.state = down_long_ ? "error" : "starting";
+        s.why = "no_renderer";
         s.reason = down_long_ ? "cluster renderer not reachable" : "waiting for the cluster renderer";
         s.page = decode;
     } else if (frozen_ && live_) {
         s.state = "frozen";
+        s.why = "frozen";
         s.reason = "the phone's cluster stream froze";
         s.page = decode;
     } else if (!live_) {
         s.state = "idle";
+        s.why = "no_phone_stream";
         s.page = decode;
     } else if (picture_ != Picture::Shown) {
         s.state = "idle";   /* the layer hidden: the stock map shows */
         s.page = decode;
         s.reason = stream;
         s.stream_reason = !stream.empty();
+        /* the stream lost (a start missed, the decoder gave up), else no
+         * picture yet or a blank one */
+        s.why = !stream.empty() ? "stream_lost" : picture_ == Picture::Blank ? "blank" : "no_picture";
         if (stream.empty() && picture_ == Picture::Blank)
             s.reason = kWaiting;
     } else if (hosted() && !host_.shown) {
         s.state = "idle";   /* no layer: nothing sent */
+        s.why = "host_hidden";
         s.page = decode;
         s.reason = kHostHidden;
     } else if (layer_state_ == "shown") {
@@ -1111,16 +1168,22 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
     } else if (layer_state_ == "waiting" || layer_state_ == "suspended") {
         s.state = "starting";
         s.page = decode;
-        if (layer_state_ == "suspended")
+        if (layer_state_ == "suspended") {
+            s.why = "under_alert";
             s.reason = "under an alert on the cluster";
-        else if (holder_ == "stock")
+        } else if (holder_ == "stock") {
+            s.why = "slot_stock";
             s.reason = "the stock map holds the slot";
-        else if (holder_ == "foreign")
+        } else if (holder_ == "foreign") {
+            s.why = "slot_foreign";
             s.reason = "another app holds the slot";
-        else
+        } else {
+            s.why = "waiting";
             s.reason = layer_reason_;
+        }
     } else if (layer_state_ == "error") {
         s.state = "error";
+        s.why = "refused";
         s.reason = layer_reason_;
         s.page = decode;
     } else {
@@ -1128,6 +1191,13 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
         s.page = decode;
         s.reason = stream;
         s.stream_reason = !stream.empty();
+        /* the layer just made, not shown yet (its first frame on its way: as
+         * after each step of the HUD's size), or hidden and just asked to
+         * show (the phone's first picture): settling, not the phone's frames
+         * stopped */
+        s.settling = layer_ && (layer_state_ == "hidden" ? lo_.visible || show_due_
+                                                         : layer_state_ == "stalled" && !layer_shown_);
+        s.why = s.settling ? "no_picture" : "stalled";
     }
     return s;
 }

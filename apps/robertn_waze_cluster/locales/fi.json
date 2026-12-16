@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Valmis, menee lokeihin — {0}",
     "Not taken: {0}": "Epäonnistui: {0}",
     "Busy, try again later": "Varattu, yritä myöhemmin uudelleen",
-    "Busy, try again later — {0}": "Varattu, yritä myöhemmin uudelleen — {0}"
+    "Busy, try again later — {0}": "Varattu, yritä myöhemmin uudelleen — {0}",
+    "No link to Cluster renderer": "Ei yhteyttä Cluster rendereriin",
+    "Refused by Cluster renderer": "Cluster renderer hylkäsi sen",
+    "The phone sends no cluster map": "Puhelin ei lähetä karttaa",
+    "Phone's map lost — reconnect the phone": "Puhelimen kartta menetetty — yhdistä puhelin uudelleen",
+    "Waiting for the first frame": "Odotetaan ensimmäistä kuvaa",
+    "The phone sends a blank map": "Puhelin lähettää tyhjää karttaa",
+    "HUD taken by BMW": "BMW varaa HUD:n",
+    "HUD taken by another app": "Toinen sovellus varaa HUD:n",
+    "A HUD test runs over it": "HUD-testi käynnissä päällä",
+    "Waiting for its turn": "Odottaa vuoroaan",
+    "The phone stopped sending frames": "Puhelin lakkasi lähettämästä kuvia",
+    "A Cat Clusters HUD theme draws over it": "Cat Clusters -HUD-teema piirtää päälle",
+    "Reconnect the phone": "Yhdistä puhelin uudelleen",
+    "Taken by BMW": "BMW:n varaama",
+    "Taken by another app": "Toisen sovelluksen varaama",
+    "Test running": "Testi käynnissä",
+    "Cat Clusters theme over it": "Cat Clusters -teema päällä",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

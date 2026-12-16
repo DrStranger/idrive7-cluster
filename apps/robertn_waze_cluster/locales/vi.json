@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Xong, sẽ có trong nhật ký — {0}",
     "Not taken: {0}": "Không chụp được: {0}",
     "Busy, try again later": "Đang bận, hãy thử lại sau",
-    "Busy, try again later — {0}": "Đang bận, hãy thử lại sau — {0}"
+    "Busy, try again later — {0}": "Đang bận, hãy thử lại sau — {0}",
+    "No link to Cluster renderer": "Mất kết nối Cluster renderer",
+    "Refused by Cluster renderer": "Cluster renderer từ chối",
+    "The phone sends no cluster map": "Điện thoại không gửi bản đồ",
+    "Phone's map lost — reconnect the phone": "Mất bản đồ của điện thoại — kết nối lại điện thoại",
+    "Waiting for the first frame": "Đang chờ khung hình đầu",
+    "The phone sends a blank map": "Điện thoại gửi bản đồ trống",
+    "HUD taken by BMW": "BMW đang dùng HUD",
+    "HUD taken by another app": "Ứng dụng khác đang dùng HUD",
+    "A HUD test runs over it": "Đang có bài thử HUD phía trên",
+    "Waiting for its turn": "Đang chờ đến lượt",
+    "The phone stopped sending frames": "Điện thoại ngừng gửi hình",
+    "A Cat Clusters HUD theme draws over it": "Giao diện HUD của Cat Clusters vẽ đè lên",
+    "Reconnect the phone": "Kết nối lại điện thoại",
+    "Taken by BMW": "BMW đang dùng",
+    "Taken by another app": "Ứng dụng khác đang dùng",
+    "Test running": "Đang thử",
+    "Cat Clusters theme over it": "Cat Clusters vẽ đè lên",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

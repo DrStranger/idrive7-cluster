@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "מוכן, ייכנס ליומנים — {0}",
     "Not taken: {0}": "לא צולם: {0}",
     "Busy, try again later": "תפוס, נסה שוב מאוחר יותר",
-    "Busy, try again later — {0}": "תפוס, נסה שוב מאוחר יותר — {0}"
+    "Busy, try again later — {0}": "תפוס, נסה שוב מאוחר יותר — {0}",
+    "No link to Cluster renderer": "אין חיבור ל-Cluster renderer",
+    "Refused by Cluster renderer": "Cluster renderer דחה אותה",
+    "The phone sends no cluster map": "הטלפון לא שולח מפה",
+    "Phone's map lost — reconnect the phone": "המפה של הטלפון אבדה — חבר מחדש את הטלפון",
+    "Waiting for the first frame": "ממתין לפריים הראשון",
+    "The phone sends a blank map": "הטלפון שולח מפה ריקה",
+    "HUD taken by BMW": "ה-HUD תפוס על ידי BMW",
+    "HUD taken by another app": "ה-HUD תפוס על ידי אפליקציה אחרת",
+    "A HUD test runs over it": "בדיקת HUD רצה מעליה",
+    "Waiting for its turn": "ממתינה לתורה",
+    "The phone stopped sending frames": "הטלפון הפסיק לשלוח פריימים",
+    "A Cat Clusters HUD theme draws over it": "ערכת נושא HUD של Cat Clusters מציירת מעליה",
+    "Reconnect the phone": "חבר מחדש את הטלפון",
+    "Taken by BMW": "תפוס על ידי BMW",
+    "Taken by another app": "תפוס על ידי אפליקציה אחרת",
+    "Test running": "בדיקה פועלת",
+    "Cat Clusters theme over it": "ערכת נושא של Cat Clusters מעליה",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

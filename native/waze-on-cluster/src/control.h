@@ -6,7 +6,8 @@
 // command (snapshot) and status fields (snapshot, snapshot_detail). 2026-12-15, DrStranger: the HUD's turn
 // arrow (turn_card's hud, hud_turn_card, hud_card) and the turn fields (turn*) in the status. 2026-12-15,
 // DrStranger: the copy's map crops, zoom and shift, its status fields mirror_crop_now, mirror_rect, mirror_zoom,
-// mirror_dx and mirror_dy; the snapshot taken during the copy.
+// mirror_dx and mirror_dy; the snapshot taken during the copy. 2026-12-16, DrStranger: why the HUD map is not
+// shown in the status (hud_why, hud_reason, hud_others: hud_why_fields); the free map's zoom around its car.
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -29,7 +30,8 @@
  *                  "dock_right"|"X,Y,W,H"}  the part of the 1920x720 screen copied (mirror_setting.h;
  *                  map: map_route while CarPlay guides, else map_free)
  *                  {"cmd":"mirror","zoom":"+1"|"-1"|"0"}  the crop 0.9 times (+1: the map larger) or
- *                  1/0.9 times as large, -5..5 steps, around the car (map_route) or its centre; 0: none
+ *                  1/0.9 times as large, -5..5 steps, around the car (map_route, map_free) or its
+ *                  centre; 0: none
  *                  {"cmd":"mirror","shift":"up"|"down"|"left"|"right"|"reset"}  the crop moved a step
  *                  (24 or 32 px of the screen; up: the part copied higher), -10..10 each; reset: none
  *                  (the zoom kept)
@@ -45,6 +47,9 @@
  *                  it waits: the wait starts again
  *   tool -> owner  {"ev":"status",...,"hide_bmw_guidance":0|1,"guide_disabled":0|1,
  *                   "cluster":0|1,"hud":0|1,"hud_state":"off"|"disabled"|"idle"|"starting"|"showing"|...,
+ *                   "hud_why":""|"off"|"disabled"|"no_renderer"|"refused"|"no_phone_stream"|
+ *                   "stream_lost"|"no_picture"|"blank"|"frozen"|"slot_stock"|"slot_foreign"|
+ *                   "under_alert"|"waiting"|"stalled"|"shared","hud_reason":...,["hud_others":...,]
  *                   "hud_width_pct":...,["hud_max_pct":...,]"hud_x":...,"hud_y":...,
  *                   "hud_width_asked":...,"hud_x_asked":...,"hud_y_asked":...,"hud_keep_shown":0|1,
  *                   "turn_card":"off"|"bottom"|"top",["turn_card_blocked":...,]
@@ -61,7 +66,13 @@
  *                   "mirror_fps":5|10|15,"mirror_rate":...,
  *                   "mirror_test_min":...,"mirror_retry_s":...,"mirror_detail":...],
  *                   "snapshot":"none"|"waiting"|"taking"|"ok"|"failed"|"busy","snapshot_detail":...}
- *                  (hud_turn_card: the HUD's turn arrow's setting; hud_card: where it is, drawn
+ *                  (hud_why: why the HUD map is not shown, "" while it is (map_feed.h
+ *                  FeedStatus::why; shared: shown, with another app's layers shown on the HUD
+ *                  too); hud_reason: its reason in English, for stream_lost "Stream lost: " and
+ *                  what the stream is ("the stream arrives with nothing decoded since HH:MM:SS",
+ *                  a start missed; "the decoder gave up its sequence at ..."); hud_others: those
+ *                  other apps, only while there are any;
+ *                  hud_turn_card: the HUD's turn arrow's setting; hud_card: where it is, drawn
  *                  over the HUD map (on), off by the setting, no manoeuvre over a HUD map that
  *                  would take it (no_route), or no HUD map shown and live for it (no_map);
  *                  turn*: the navigation's next manoeuvre, in every line (turn_status.h);
@@ -101,6 +112,9 @@ namespace woc {
 /* A flat JSON object of string and number values, as the protocol uses. */
 bool parse_flat_json(const std::string &line, std::map<std::string, std::string> *out);
 std::string json_escape(const std::string &s);
+/* The status line's ,"hud_why":...,"hud_reason":...[,"hud_others":...]
+ * (hud_others only when not empty). */
+std::string hud_why_fields(const std::string &why, const std::string &reason, const std::string &others);
 
 /* content and a newline in the file name beside fifo_path, in the render's
  * own RuntimeDirectory, by rename, mode 0644: status.json and probe.txt,

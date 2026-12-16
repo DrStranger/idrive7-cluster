@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "Gata, intră în jurnale — {0}",
     "Not taken: {0}": "Nereușită: {0}",
     "Busy, try again later": "Ocupat, încercați mai târziu",
-    "Busy, try again later — {0}": "Ocupat, încercați mai târziu — {0}"
+    "Busy, try again later — {0}": "Ocupat, încercați mai târziu — {0}",
+    "No link to Cluster renderer": "Nicio legătură cu Cluster renderer",
+    "Refused by Cluster renderer": "Refuzată de Cluster renderer",
+    "The phone sends no cluster map": "Telefonul nu trimite harta",
+    "Phone's map lost — reconnect the phone": "Harta telefonului pierdută — reconectați telefonul",
+    "Waiting for the first frame": "Se așteaptă primul cadru",
+    "The phone sends a blank map": "Telefonul trimite o hartă goală",
+    "HUD taken by BMW": "HUD ocupat de BMW",
+    "HUD taken by another app": "HUD ocupat de altă aplicație",
+    "A HUD test runs over it": "Un test HUD rulează deasupra",
+    "Waiting for its turn": "Își așteaptă rândul",
+    "The phone stopped sending frames": "Telefonul nu mai trimite cadre",
+    "A Cat Clusters HUD theme draws over it": "O temă HUD Cat Clusters desenează deasupra",
+    "Reconnect the phone": "Reconectați telefonul",
+    "Taken by BMW": "Ocupat de BMW",
+    "Taken by another app": "Ocupat de altă aplicație",
+    "Test running": "Test în curs",
+    "Cat Clusters theme over it": "Temă Cat Clusters deasupra",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

@@ -203,6 +203,24 @@
     "Ready, goes into the logs — {0}": "جاهزة، ستُضاف إلى السجلات — {0}",
     "Not taken: {0}": "لم تُلتقط: {0}",
     "Busy, try again later": "مشغول، حاول لاحقًا",
-    "Busy, try again later — {0}": "مشغول، حاول لاحقًا — {0}"
+    "Busy, try again later — {0}": "مشغول، حاول لاحقًا — {0}",
+    "No link to Cluster renderer": "لا اتصال بـ Cluster renderer",
+    "Refused by Cluster renderer": "رفضها Cluster renderer",
+    "The phone sends no cluster map": "الهاتف لا يرسل خريطة",
+    "Phone's map lost — reconnect the phone": "فقدت خريطة الهاتف — أعد توصيل الهاتف",
+    "Waiting for the first frame": "بانتظار الإطار الأول",
+    "The phone sends a blank map": "الهاتف يرسل خريطة فارغة",
+    "HUD taken by BMW": "HUD مشغول بواسطة BMW",
+    "HUD taken by another app": "HUD مشغول بتطبيق آخر",
+    "A HUD test runs over it": "يجري اختبار HUD فوقها",
+    "Waiting for its turn": "بانتظار دوره",
+    "The phone stopped sending frames": "توقف الهاتف عن إرسال الإطارات",
+    "A Cat Clusters HUD theme draws over it": "سمة HUD من Cat Clusters ترسم فوقها",
+    "Reconnect the phone": "أعد توصيل الهاتف",
+    "Taken by BMW": "مشغول بواسطة BMW",
+    "Taken by another app": "مشغول بتطبيق آخر",
+    "Test running": "يجري اختبار",
+    "Cat Clusters theme over it": "سمة Cat Clusters فوقها",
+    "{0} · HUD: {1}": "{0} · HUD: {1}"
   }
 }

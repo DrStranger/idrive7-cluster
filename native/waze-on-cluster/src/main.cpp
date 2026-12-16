@@ -10,6 +10,8 @@
 // navigation read while the map is hosted too.
 // 2026-12-15, DrStranger: the copy's crop told whether CarPlay guides (Mirror::tick; the navigation read while
 // the copy is on too), the snapshot taken during the copy (its grabber held while the snapshot is due or taken).
+// 2026-12-16, DrStranger: why the HUD map is not shown in the status line (hud_why, hud_reason with the phone's
+// stream's detail, hud_others), the status logged at each change of the HUD's, with a plain line of it.
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -105,6 +107,8 @@ std::string status_line(const FeedStatus &s, const char *turn_card, const char *
            ",\"guide_disabled\":" + (s.guide_disabled ? "1" : "0") +
            ",\"cluster\":" + (s.cluster ? "1" : "0") +
            ",\"hud\":" + (s.hud ? "1" : "0") + ",\"hud_state\":" + json_escape(s.hud_state) +
+           /* why the HUD map is not shown ("" while it is), its reason, other apps on the HUD */
+           hud_why_fields(s.hud_why, s.hud_reason, s.hud_others) +
            ",\"hud_width_pct\":" + std::to_string(s.hud_width_pct) +
            /* only once the HUD's size is known */
            (s.hud_max_pct ? ",\"hud_max_pct\":" + std::to_string(s.hud_max_pct) : std::string()) +
@@ -615,7 +619,8 @@ int serve(Config cfg)
         const bool status_due = last_status_report < 0 || now - last_status_report >= 500 ||
                                 control_ev || renderer_ev || stream_changed || status_write_due;
         if (status_due) {
-            const FeedStatus fs = feed.status(producer.decode_status(), producer.stream_reason());
+            const FeedStatus fs =
+                feed.status(producer.decode_status(), producer.stream_reason(), producer.stream_detail());
             active = live || control.owner_fd() >= 0 || fs.state != "idle" ||
                      (fs.hud_state != "off" && fs.hud_state != "idle") || (mirror && mirror->busy()) ||
                      snapshot.busy();
@@ -626,10 +631,15 @@ int serve(Config cfg)
                                  mirror ? mirror->status_fields(now, fs.source) : std::string(),
                                  snapshot.status_fields(now), server.turn_fields(guided ? guidance.source() : -1, now));
             /* The frame rate changes the status every second; the log keeps
-             * to its state, reason and target, so the app's last lines are not
-             * all status. */
-            if (status_log.due(fs, now))
+             * to its state, reason and target, and the HUD's state and why,
+             * so the app's last lines are not all status; a change of the
+             * HUD's with a plain line of it. */
+            std::string hud_line;
+            if (status_log.due(fs, now, &hud_line)) {
                 log_info("status %s", status.c_str());
+                if (!hud_line.empty())
+                    log_info("%s", hud_line.c_str());
+            }
             server.report(status);
             last_status_report = now;
         } else {

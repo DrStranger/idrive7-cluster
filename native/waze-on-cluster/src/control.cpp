@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
+// Changes in the fork (GPLv3 section 5a): 2026-12-16, DrStranger: the status's fields of why the HUD map is not
+// shown (hud_why_fields).
 #include "control.h"
 
 #include <cerrno>
@@ -104,6 +106,12 @@ std::string json_escape(const std::string &s)
         else o.push_back(c);
     }
     return o + "\"";
+}
+
+std::string hud_why_fields(const std::string &why, const std::string &reason, const std::string &others)
+{
+    return ",\"hud_why\":" + json_escape(why) + ",\"hud_reason\":" + json_escape(reason) +
+           (others.empty() ? std::string() : ",\"hud_others\":" + json_escape(others));
 }
 
 Control::~Control()

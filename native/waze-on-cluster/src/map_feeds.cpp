@@ -6,11 +6,14 @@
 // source (the phone's map or the centre screen's copy), each one's standby, the HUD the phone's only.
 // 2026-12-14, DrStranger: the source left forgotten by the cluster's feed at a switch; the phone's VPP-made
 // part as its standby; the copy kept through its host's short gap. 2026-12-15, DrStranger: the HUD's turn
-// arrow over the HUD map (send_hud_card, follow_hud_card), its setting and state in the status.
+// arrow over the HUD map (send_hud_card, follow_hud_card), its setting and state in the status. 2026-12-16,
+// DrStranger: why the HUD map is not shown in the status (hud_why, hud_reason, hud_others: shared, from the
+// renderer's status text, apps_shown_on).
 #include "map_feeds.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 #include "log.h"
 
@@ -27,6 +30,98 @@ const char *stream_name(Source s)
 }
 
 }  // namespace
+
+namespace {
+
+/* Whether line from at reads as the tail the renderer prints after a
+ * layer's " on " (cluster-render server.cpp, status): "<target>, <class> z
+ * <z>[, guide_hold 0][, yield 0]: <state>[ - <reason>]", the target one word,
+ * the state lower-case letters; the target and the state to *target, *state. */
+bool layer_tail(const std::string &line, size_t at, std::string *target, std::string *state)
+{
+    const size_t comma = line.find(", ", at);
+    if (comma == std::string::npos || comma == at || line.find(' ', at) < comma)
+        return false;
+    size_t p = comma + 2;
+    bool klass = false;
+    for (const char *k : {"ambient", "content", "overlay", "alert"}) {
+        const size_t n = std::strlen(k);
+        if (line.compare(p, n, k) == 0 && line.compare(p + n, 3, " z ") == 0) {
+            p += n + 3;
+            klass = true;
+            break;
+        }
+    }
+    if (!klass)
+        return false;
+    if (p < line.size() && line[p] == '-')
+        p++;
+    const size_t digits = p;
+    while (p < line.size() && line[p] >= '0' && line[p] <= '9')
+        p++;
+    if (p == digits)
+        return false;
+    for (const char *o : {", guide_hold 0", ", yield 0"})
+        if (line.compare(p, std::strlen(o), o) == 0)
+            p += std::strlen(o);
+    if (line.compare(p, 2, ": ") != 0)
+        return false;
+    const size_t from = p + 2;
+    for (p = from; p < line.size() && line[p] >= 'a' && line[p] <= 'z';)
+        p++;
+    if (p == from || (p < line.size() && line.compare(p, 3, " - ") != 0))
+        return false;
+    *target = line.substr(at, comma - at);
+    *state = line.substr(from, p - from);
+    return true;
+}
+
+}  // namespace
+
+std::string apps_shown_on(const std::string &report, const std::string &target, const std::string &self)
+{
+    std::vector<std::string> apps;
+    size_t at = 0;
+    while (at < report.size()) {
+        size_t end = report.find('\n', at);
+        if (end == std::string::npos)
+            end = report.size();
+        const std::string line = report.substr(at, end - at);
+        at = end + 1;
+        /* "layer N <kind> of <app> on <target>, <class> z <z>...: <state>[ - <reason>]";
+         * the app's name is the client's own and can hold " on <target>, "
+         * itself, so the layer's target is the one " on " that the tail
+         * follows; with none, or more than one (the app's name, or the
+         * reason, reads as a tail too), the line is left out */
+        if (line.compare(0, 6, "layer ") != 0)
+            continue;
+        const size_t of = line.find(" of ");
+        if (of == std::string::npos)
+            continue;
+        size_t on = std::string::npos, found = 0;
+        std::string on_target, state;
+        for (size_t t = line.find(" on ", of + 4); t != std::string::npos; t = line.find(" on ", t + 1)) {
+            std::string tt, ts;
+            if (t > of + 4 && layer_tail(line, t + 4, &tt, &ts)) {
+                on = t;
+                on_target = tt;
+                state = ts;
+                found++;
+            }
+        }
+        if (found != 1 || on_target != target || state != "shown")
+            continue;
+        const std::string app = line.substr(of + 4, on - of - 4);
+        if (app == self)
+            continue;
+        if (std::find(apps.begin(), apps.end(), app) == apps.end())
+            apps.push_back(app);
+    }
+    std::string text;
+    for (const std::string &a : apps)
+        text += (text.empty() ? "" : ", ") + a;
+    return text;
+}
 
 MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps)
     : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud)
@@ -554,7 +649,7 @@ void MapFeeds::set_stream(Source s, bool live, bool frozen, Picture picture)
         send_hud_card();   /* the HUD's arrow with the HUD's map */
 }
 
-FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream) const
+FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream, const std::string &stream_detail) const
 {
     FeedStatus s;
     if (cluster_) {
@@ -578,9 +673,22 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     s.hud = hud_on_;
     if (!hud_) {
         s.hud_state = "off";
+        s.hud_why = "off";
     } else {
         const FeedStatus h = hud_->status(decode, stream);
         s.hud_state = h.disabled ? "disabled" : h.state;
+        /* why the HUD map is not shown, and in words */
+        s.hud_why = h.disabled ? "disabled" : h.why;
+        s.hud_settling = !h.disabled && h.settling;
+        s.hud_reason = h.disabled ? "the cluster renderer disabled the hud target" : h.reason;
+        if (s.hud_why == "stream_lost" && !stream_detail.empty())
+            s.hud_reason = h.reason + ": " + stream_detail;
+        /* other apps' layers shown on the HUD (a Cat Clusters HUD theme):
+         * from the renderer's status text, asked for while active */
+        if (hud_->connected())
+            s.hud_others = apps_shown_on(hud_->report(), hud_->target());
+        if (s.hud_why.empty() && !s.hud_others.empty())
+            s.hud_why = "shared";
         if (!cluster_) {
             s.upload_cap_kb = h.upload_cap_kb;
             s.upload_reason = h.upload_reason;

@@ -9,6 +9,8 @@
 // map_cards; zoom and shift; the auto crop following CarPlay's guidance), a snapshot during the copy
 // taken with the copy paused, the HUD's turn arrow (turn_card hud, hud_turn_card, hud_card) and the
 // status's turn fields.
+// 2026-12-16, DrStranger: the copy's map_free 396,176,1280,544 (Google's 3D view), its fine-tune's scale around the
+// car there (1034,590); why the HUD map is not shown (hud_why, hud_reason, hud_others).
 'use strict';
 /**
  * Stand-ins for the two native waze-on-cluster sockets, for tests and desk
@@ -44,9 +46,10 @@
  * "down", "left", "right" (-10..10 steps each way, up and left below 0) or
  * "reset" (the shift alone), a crop's failures let go as a crop's; its status
  * says mirror_zoom, mirror_dx, mirror_dy, mirror_rect (the crop's rect with
- * the fine-tune: each +1 is 0.9 of the rect around the car (1348,582) for
- * map_route, its centre otherwise; 32 and 24 px a step; held inside the
- * screen, even) and mirror_crop_now (route or free for map, else ''). guide(on)
+ * the fine-tune: each +1 is 0.9 of the rect around the car, (1348,582) for
+ * map_route and (1034,590) for map_free, its centre otherwise; 32 and 24 px a
+ * step; held inside the screen, even) and mirror_crop_now (route or free for
+ * map, else ''). guide(on)
  * is CarPlay guiding or not: map's route at once, free `mirrorMs.free` after
  * the guidance stops, at least `mirrorMs.remake` between two changes.
  * `snapshot` null is a render without the snapshot of the centre screen (no
@@ -68,6 +71,10 @@
  * status's turn fields (turn, turn_exit_deg, turn_dist, turn_src,
  * turn_age_ms) from the last maneuver command; turn_card's hud "0" or "1"
  * sets it.
+ * `hudWhy` null is a render that does not say why the HUD map is not shown;
+ * a code one that does, said as hud_why while the HUD is on ('off' while it
+ * is not), with `hudReason` as hud_reason ('' while off) and `hudOthers` as
+ * hud_others while the HUD is on and it lists any.
  *
  * FakePatch speaks the patch daemon protocol: on connect the log backlog and
  * the current state; apply -> busy, then patched with the asked panel;
@@ -120,18 +127,19 @@ const RENDER_PAGE = 'map';
 const RENDER_FPS = '30 updates/s';
 
 /* The copy's crops of the 1920x720 centre screen as the render of this release has them (mirror_setting.cpp), and
- * where the car is in the route's view. */
-const CROPS = { map_route: [822, 284, 968, 412], map_free: [396, 88, 1280, 544], map_cards: [158, 12, 1638, 696],
+ * where the car is in the route's view and, without a route, in Google's 3D view. */
+const CROPS = { map_route: [822, 284, 968, 412], map_free: [396, 176, 1280, 544], map_cards: [158, 12, 1638, 696],
     full: [0, 0, 1920, 720], dock_left: [128, 0, 1632, 720], dock_right: [160, 0, 1632, 720] };
 const CAR = [1348, 582];
+const FREE_CAR = [1034, 590];
 
 /* The copy's rect with its fine-tune, as the render resolves it: map to the route's view or the map around the car,
- * 0.9 of the rect a scale step around the car (the route's view) or its centre, 32 and 24 px a shift step, held
- * inside the screen at the same aspect, even. */
+ * 0.9 of the rect a scale step around the car (the route's view, the map around it) or its centre, 32 and 24 px a
+ * shift step, held inside the screen at the same aspect, even. */
 function mirrorRect(m) {
     const name = m.crop === 'map' ? (m.now === 'route' ? 'map_route' : 'map_free') : m.crop;
     const base = CROPS[name] || String(name).split(',').map(Number);
-    const anchor = name === 'map_route' ? CAR : [base[0] + base[2] / 2, base[1] + base[3] / 2];
+    const anchor = name === 'map_route' ? CAR : name === 'map_free' ? FREE_CAR : [base[0] + base[2] / 2, base[1] + base[3] / 2];
     const k = Math.min(Math.pow(0.9, m.zoom || 0), 1920 / base[2], 720 / base[3]);
     const even = (v) => 2 * Math.round(v / 2);
     const w = even(base[2] * k), h = even(base[3] * k);
@@ -243,6 +251,9 @@ class FakeRender extends LineServer {
         this.copyHeld = false;     /* the copy's grabber paused for a snapshot */
         this.copyHolds = 0;
         this.hudTurn = null;       /* the HUD's turn arrow: 0 | 1; null: a render without it */
+        this.hudWhy = null;        /* why the HUD map is not shown, while the HUD is on ('' shown); null: a render that does not say */
+        this.hudReason = '';       /* the render's words about it */
+        this.hudOthers = null;     /* the other apps with layers shown on the HUD */
         this.maneuver = null;      /* the last maneuver command with a kind other than none, and when */
         this.guiding = false;      /* CarPlay guides (the copy's auto crop) */
         this.mirrorMs = { free: 5000, remake: 10000 };
@@ -277,6 +288,10 @@ class FakeRender extends LineServer {
             if (this.hudMax) s.hud_max_pct = this.hudMax;
             if (this.asked) Object.assign(s, { hud_width_asked: this.asked.w, hud_x_asked: this.asked.x, hud_y_asked: this.asked.y });
             if (this.hudKeep !== null) s.hud_keep_shown = this.hudKeep;
+            if (this.hudWhy !== null) {
+                Object.assign(s, { hud_why: this.hud ? this.hudWhy : 'off', hud_reason: this.hud ? this.hudReason || '' : '' });
+                if (this.hud && Array.isArray(this.hudOthers) && this.hudOthers.length) s.hud_others = this.hudOthers.slice();
+            }
         }
         /* turnCard null: a tool without the turn card */
         if (this.turnCard !== null && this.turnCard !== undefined) s.turn_card = this.turnCard;

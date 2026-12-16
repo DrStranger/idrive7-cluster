@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+The copy of the centre screen frames Google Maps' 3D view without a route:
+`map_free` is 396,176,1280,544 now (264,118,854,362 of the 1280x480
+stream), its car about 50 % across and 76 % down with the street's name
+under it, clear of the Search bubble, Google's logo and the buttons; the
+old 396,88,1280,544 was measured on the flat view and cut the 3D car off
+at the bottom of Track's window. Its zoom goes around that car (1034,590),
+as the route's goes around its own, so the car stays in the window up to
++5. A fine-tune kept with `map` or `map_free` was made for the old place,
+so it is set back to 0 once, at the first start, with a log line and
+`mirror_crop_rev = 3` written; a crop chosen before (`full` included) and
+the fine-tune of another crop are kept. `mirror_crop_rev` is written with
+the fine-tune too, so the reset never comes again.
+
+Why the HUD has no map, in the status line: `hud_why` (`""` while it
+shows; `off`, `disabled`, `no_renderer`, `refused`, `no_phone_stream`,
+`stream_lost`, `no_picture`, `blank`, `frozen`, `slot_stock`,
+`slot_foreign`, `under_alert`, `waiting`, `stalled`, or `shared` while
+another app's layers show on the HUD too, named in `hud_others`) and
+`hud_reason`, which for a lost stream says whether the render missed the
+stream's start (it comes back only when the phone reconnects, as after an
+install during a CarPlay session) or the decoder gave up. Each change of
+the HUD's state or code is logged, with a plain `hud: the map not shown:
+<why> (<reason>)` or `hud: the map shown` line; the HUD layer's first
+frame on its way (`no_picture` for a moment, at the phone's first picture
+and at each step of the HUD's size) only if it takes over a second.
+
 ## 0.16.9
 
 CarPlay's patch in three views, for a test in the car: with the patch,
