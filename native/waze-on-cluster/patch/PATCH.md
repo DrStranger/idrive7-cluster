@@ -885,11 +885,14 @@ A change that puts back the bytes CarPlay is running moves the kept link
 back to `<target>`; nothing is pending.
 
 **`reboot`.** `patchd` takes `{"cmd":"reboot"}` only while a change,
-CarPlay's or Android Auto's, is pending and no other operation runs, one
-request at a time, and at most once every 10 minutes. The time of each
-request is written to `/var/opt/waze-on-cluster/reboots.json` before the
-command runs, so a restarted `patchd` keeps the limit; a reboot command that
-fails takes out only its own time. It answers with `reboot-reply` and runs
+CarPlay's or Android Auto's, is pending as the status says it (an
+activation marker, or a plan armed in memory that carplay or aapd does not
+run yet, as after a CarPlay restart that came back without it) and no
+other operation runs, one request at a time, and at most once every 10
+minutes. The time of each request is written to
+`/var/opt/waze-on-cluster/reboots.json` before the command runs, so a
+restarted `patchd` keeps the limit; a reboot command that fails takes out
+only its own time. It answers with `reboot-reply` and runs
 `/usr/bin/nsm_control --requestRestart 7 --normal`, the Node State Manager's
 restart the HMI's own restart sends, never a CarPlay or aapd stop or
 restart. A command that exits non-zero, runs longer than 30 s or prints
@@ -901,8 +904,81 @@ time; a unit that stayed up keeps it. Every status carries `restart`:
 possibleAt}`, `possibleAt` while the limit holds; a failed restart changes
 no patch state.
 
+**`carplay-restart`.** An app may ask `patchd` to restart CarPlay alone,
+so the map comes back when waze-on-cluster lost the phone's stream (the
+render restarted in the middle of a CarPlay session, as an install does,
+and gets no picture until the phone reconnects):
+`{"cmd":"carplay-restart","confirm":1,"lever":"P"|null,"speed_kmh":0,"call":0|1|null,"by":…}`.
+`patchd` has no SOME/IP and so sees neither the gear lever, the speed nor
+a call: it takes the asker's word for them and refuses where that word is
+"not P", "moving" or "a call". `confirm` 1 says the owner confirmed it in a
+dialog; `lever` null and `call` null say the asker cannot tell; `by` (a
+short lowercase name) is only for the log. Every refusal is a
+`carplay-restart-reply` with `ok: false`, a `code` and a `reason`, to its
+asker only, and kills or starts nothing. In order: `confirm`, `lever`,
+`moving`, `call`; `busy` (another operation, a head-unit restart, `patchd`
+stopping); `unsupported` (the head unit); `pending` (a change waits for
+the next head-unit start: `reboot` it instead; a marker from an earlier
+boot is removed and does not count); `boot-limit` (5 this boot already:
+the head unit sleeps with the car switched off and wakes in the same boot,
+so only a head-unit restart starts the count again); `limit` (within 2
+minutes of the last one taken, the head unit's sleeps counted, with
+`possibleAt`); then, `busy` from here on: `blocked` (what `restartBlocked`
+says above: recmgr's list or the drop-in); `not-patched` (carplay does not
+run the enabled patch, by its memory and its `WOC_PATCH_ID`, or does not
+run at all); `not-armed` (carplay's next start is not armed with it: it
+would come up without the map); `lock` (the remount lock stayed held 3 s:
+an install's hook or boot recovery runs); `pending` again under the lock;
+`record` (the restart could not be recorded). One taken is written to
+`/dev/shm/waze-on-cluster/carplay-restarts.json` (`{boot, mono, up, wall,
+last}`: this boot's id; each restart's monotonic time and its time since
+the boot with the sleeps in it (`/proc/uptime`), which a change of the
+car's clock moves neither, and its wall time; how the last one ended)
+before the kill, and counts whatever it comes to; a restarted
+`patchd` keeps the count, another boot starts from none. `patchd` answers
+`{"ok":true,"state":"restarting"}`, logs who asked and what it said, and
+restarts CarPlay as an apply does: DLT follow first, `InvocationID` to
+`carplay-killed`, SIGKILL, `systemctl start`, `is-active` (the remount lock
+held until then), then the new carplay's memory. It changes nothing of the
+patch (no plan, arm, disarm or pending marker) and never runs `systemctl
+stop` or `restart`. Every client gets the end: `{"ok":true,"state":"done",
+"ms"}`, or `{"ok":false,"state":"failed","code":"error"|"stock","reason"}`
+(the restart failed; carplay came up without the plan). A killed carplay
+still there after the 10 s wait (stuck in the kernel, reaped late) is not
+started: the end says so, and `carplay-killed` is taken back, so boot
+recovery starts carplay when that end comes, as after any end `patchd` did
+not make (where recmgr loaded its entry, which a restart here needs
+anyway); until then, and with nothing running at all, a request is
+refused `not-patched` ("does not run at all"). A SIGTERM waits for it.
+Every status, and the logs reply, carries `carplay_restart`:
+`{possible, blocked, state: idle|restarting|done|failed, code, reason, at,
+possibleAt, left}` (`possible`: `restartBlocked`, recmgr's list read at
+each status and systemd's drop-in as it last answered; null until systemd
+answers: it is read 2 s after the start, a read that failed (no "not
+loaded") is tried again a minute on, and a status without an answer asks
+again, at most once a minute and never waiting for it; every client gets
+the status an answer changes; `blocked` why not; `at` when the last was
+taken; `possibleAt` while the spacing holds and one is left; `left` how
+many more this boot). The socket is open to every app of the group, as
+for `apply`, `revert` and `reboot`, so any app can restart CarPlay with
+`confirm` 1: at most once every 2 minutes, 5 times a boot, never the head
+unit. On the road the centre screen's CarPlay and its guidance are gone
+for about 20 s, and a call through CarPlay loses the car's audio or drops
+(not tried): the app says so and asks only in P or standing still.
+Without `restartBlocked`'s yes there is no kill at all. A restart that
+fails leaves CarPlay down until something else starts it: a start systemd
+fails ends the unit failed, which boot recovery (or the unit's
+`OnFailure=`) takes up; a killed process that lingers is boot recovery's
+to start once it ends; `patchd` starts nothing more itself. While CarPlay
+is down its status reads the plan armed for its next start as pending
+(`apply`, carplay `deferred`), so `reboot` takes the head-unit restart
+that starts it with the plan.
+
 **Busy and refusals.** Every status carries `busy` (`carplay`, `aa`,
-`restart` or null) while an operation runs. A command `patchd` does not
+`restart`, `carplay-restart` or null) while an operation runs; during a
+`carplay-restart` `state` stays the patch's (not `busy`), and `apply`,
+`revert`, Android Auto's commands, `reboot` and another `carplay-restart`
+are refused. A command `patchd` does not
 take (another operation runs, the 10 s spacing between density and card
 changes or between CarPlay view changes, a value off the steps, a view
 that is none) gets `{"ev":"refused","cmd","reason"}`, to
@@ -2457,4 +2533,6 @@ Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: CarPlay's
 views ("Views"), `plan --showui` and `--mapurl`, the session's commands
 among `patchd`'s DLT markers and its follow ahead of its own carplay
 restart; `map` saved again after boot recovery turned a view's plan off or
-a view change failed.
+a view change failed. 2026-12-16, DrStranger: `carplay-restart` (CarPlay
+restarted alone at an app's confirmed request, its limit and its status;
+"Activation").
