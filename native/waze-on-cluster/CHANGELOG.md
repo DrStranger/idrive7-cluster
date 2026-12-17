@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.17.0
+
 patchd restarts CarPlay alone when an app asks (`carplay-restart`), so a
 phone's map the render lost comes back without a head-unit restart, as when
 waze-on-cluster restarted during a CarPlay session and the HUD reads
