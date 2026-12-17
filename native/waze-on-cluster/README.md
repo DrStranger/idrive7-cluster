@@ -96,6 +96,15 @@ unit**.
 **Never `systemctl stop` or `restart` carplay or aapd**: CarPlay dumps core
 on SIGTERM, which restarts the head unit.
 
+**Restarting CarPlay alone.** An app may ask `patchd` to restart CarPlay by
+itself (`carplay-restart`), so a phone's map the render lost comes back
+without a head-unit restart: only with the owner's confirmation (the car in
+P; a call through CarPlay may drop), at most once every 2 minutes and 5
+times a boot (the head unit only sleeps while the car is switched off, so
+the count runs on until the head unit restarts), only while CarPlay runs
+the patch, and only where `patchd` may restart CarPlay at all, as for an
+apply (PATCH.md "Activation").
+
 **Boot recovery.** If a patch keeps the head unit restarting, the boot step
 stops arming CarPlay's patch in memory (and restores the original aapd)
 before CarPlay (or aapd) starts: after three failed starts for a patch not
@@ -926,4 +935,5 @@ the copy's map crops, their choice by CarPlay's guiding and their fine-tune
 ("Choices" under "Copy of the centre screen"), the snapshot taken during the
 copy ("Logs"). 2026-12-16, DrStranger: the free map's crop on Google's 3D
 view and its one-time reset ("Choices"); why the HUD has no map ("Why the
-HUD has no map").
+HUD has no map"). 2026-12-16, DrStranger: CarPlay restarted alone at an
+app's confirmed request ("Using it").

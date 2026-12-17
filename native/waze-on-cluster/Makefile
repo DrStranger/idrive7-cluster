@@ -6,7 +6,8 @@
 # (test/data/mirror_1280x480.h264), the fake MSDK reads a real SPS. 2026-12-15, DrStranger: the snapshot of the
 # centre screen (snapshot.cpp, the grabber's child helpers in grabber_child.cpp) and its tests (jpeg_check_test,
 # snapshot_test; mirror_test with it); CarPlay's views through patchd (patchd_view_test.js). 2026-12-15, DrStranger:
-# the HUD's turn arrow and the status line's turn fields in turn_card_test (src/turn_status.h).
+# the HUD's turn arrow and the status line's turn fields in turn_card_test (src/turn_status.h). 2026-12-16,
+# DrStranger: patchd's carplay-restart (patchd_carplay_restart_test.js).
 # waze-on-cluster. See README.md.
 #
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
@@ -20,7 +21,7 @@
 #                             the opt-in settings, aapd's input relay payloads, the map feed
 #                             against the shared renderer, the kit's tests, patcher,
 #                             the aapd locator on every build in AAPD_BIN and
-#                             AAPD_BINS, patchd patch/install activation/DLT/restart/driver profiles, the CarPlay
+#                             AAPD_BINS, patchd patch/install activation/DLT/restart/CarPlay restart/driver profiles, the CarPlay
 #                             Wi-Fi band, capture, boot-recovery, journal keeper, logs
 #                             page, the logs archive and its firewall rule, unit tests,
 #                             every release's patcher and boot recovery against this one's patch,
@@ -118,7 +119,7 @@ test-bin: $(CPP_TESTS)
 # The patchers, patchd and boot recovery under the umask an installer may
 # set (077): every file they replace keeps the mode its service needs.
 NODE_TESTS = locate permissions file_mode mutation undo rollback_conf patch patchd_patch patchd_activate \
-	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_view patchd_reboot patchd_wifi wifi_band projection dlt_capture capture_host recovery recovery_watcher recovery_boot \
+	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_view patchd_reboot patchd_carplay_restart patchd_wifi wifi_band projection dlt_capture capture_host recovery recovery_watcher recovery_boot \
 	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding patch_report
 NODE_RUNS = $(addprefix node-,$(NODE_TESTS)) $(addprefix node-rollback.,$(ROLLBACK_PART_IDS))
 

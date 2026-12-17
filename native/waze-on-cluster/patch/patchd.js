@@ -6,6 +6,8 @@
 // carplay-view; status "view" and "view_applied"; editState against the chosen view's plan), the session
 // commands among the DLT markers, the DLT follow opened ahead of patchd's own carplay restart; map saved
 // again after boot recovery turned a view's plan off or a view change failed; the logs socket's screen.
+// 2026-12-16, DrStranger: carplay-restart (CarPlay restarted alone at an app's confirmed request, its limit and
+// its status).
 /* patchd — the root helper that applies and reverts the carplay and Android
  * Auto patches when the iDrive app asks, so no shell is needed. It is the
  * same model as mgu-updater: a root daemon on a /dev/shm socket
@@ -59,9 +61,43 @@
  *                                   head-unit restart through NSM (so carplay
  *                                   and aapd next start from the patched
  *                                   binaries). Only while a change, CarPlay's
- *                                   or Android Auto's, is pending; never
+ *                                   or Android Auto's, is pending (a marker,
+ *                                   or the status's pending: a plan armed in
+ *                                   memory not run yet); never
  *                                   stops/restarts carplay or aapd.
  *                                   reboot-reply carries ok/reason.
+ *                  {"cmd":"carplay-restart","confirm":1,"lever":"P"|null,"speed_kmh":0,
+ *                   "call":0|1|null,"by":"<[a-z0-9-]{1,32}>"}
+ *                                   restart CarPlay alone (as an apply that
+ *                                   restarts it does: restartBlocked, then
+ *                                   SIGKILL and start), so a map the render
+ *                                   lost comes back, at an app's request its
+ *                                   owner confirmed. patchd sees neither the
+ *                                   lever, the speed nor a call: it takes the
+ *                                   asker's word (lever null, call null: the
+ *                                   asker cannot tell) and refuses when that
+ *                                   word is "not P", "moving" or "a call".
+ *                                   Taken only while carplay runs the enabled
+ *                                   patch, its next start is armed with it, no
+ *                                   change is pending and nothing else runs,
+ *                                   one at most per CARPLAY_RESTART_SPACING_MS
+ *                                   (the head unit's sleeps counted) and
+ *                                   CARPLAY_RESTART_MAX a boot (sleeps do not
+ *                                   end one) (CARPLAY_RESTARTS); never a
+ *                                   systemctl stop or restart, never a change
+ *                                   of the patch. A killed carplay still there
+ *                                   after the wait is left to boot recovery
+ *                                   to start (failed, code error).
+ *                                   carplay-restart-reply to the asker:
+ *                                   {ok:false, code, reason, possibleAt (code
+ *                                   limit)} or {ok:true, state:"restarting"};
+ *                                   then to every client {ok:true,
+ *                                   state:"done", ms} or {ok:false,
+ *                                   state:"failed", code: error|stock, reason}.
+ *                                   codes: confirm, lever, moving, call, busy,
+ *                                   unsupported, pending, boot-limit, limit,
+ *                                   blocked, not-patched, not-armed, lock,
+ *                                   record
  *                  {"cmd":"logs"}   carplay + marker + avb + audio log lines, dlt-receive health, patchd log,
  *                                   the capture service's log ("capture")
  *                                   (to the asker, read-only). LOGS_SOCK
@@ -127,8 +163,10 @@
  *                                   ev capture, also once a second)
  *   patchd -> app  {"ev":"status","state":...,"panel":...,"mode":...,"res":...,"safe":...,"reason":...,"carplay":...,
  *                   "pending":...,"conflict":...,"removable":...,"busy":...,"restart":...,"aa":...,
- *                   "view":...,"view_applied":...}
+ *                   "view":...,"view_applied":...,"carplay_restart":...}
  *                    state: original | patched | unknown | busy | error
+ *                    (busy only while an apply or revert runs, never for a
+ *                    carplay-restart: state stays the patch's)
  *                    removable: Remove patch would change carplay now (a
  *                    patch of ours on disk, waiting for a restart or not);
  *                    aa.removable the same for aapd and aapd.conf
@@ -167,10 +205,27 @@
  *                    (chosen), densities [min, max, step], changeAt (while a
  *                    density or card change is refused: when one is taken
  *                    again), error (why the last Android Auto change failed)}
- *                    busy: carplay | aa | restart while an operation runs, else null
+ *                    busy: carplay | aa | restart | carplay-restart while an
+ *                    operation runs, else null
  *                    restart: {state: idle | restarting | failed, code (when
  *                    failed: refused, stayed or error), reason, possibleAt
  *                    (while the restart limit holds: when one is taken again)}
+ *                    carplay_restart (also in the logs reply): {possible:
+ *                    true | false | null (restartBlocked lets it through, does
+ *                    not, or not known yet: recmgr's list read at each
+ *                    status, systemd's drop-in as restartBlocked last read
+ *                    it, 2 s after the start and at each restart it guards;
+ *                    a status never waits for systemctl: while systemd has
+ *                    not answered, one asks again at most once per
+ *                    CARPLAY_DROPIN_RETRY_MS, as does a read that failed, and
+ *                    every client gets the status the answer changes),
+ *                    blocked (when possible is false: why),
+ *                    state: idle (none this boot) | restarting | done |
+ *                    failed (the last one), code and reason (when failed:
+ *                    error or stock), at (when the last one was taken),
+ *                    possibleAt (while the spacing holds and one is left:
+ *                    when one is taken again), left (how many more this
+ *                    boot)}
  *                    recovered: n, while the original boot recovery restored
  *                    after n failed head-unit starts is on disk (also in aa,
  *                    with recoveredWhy: crash when the patched aapd
@@ -301,7 +356,7 @@ var OP_LOCK_WAIT_MS = parseInt(process.env.WOC_OP_LOCK_WAIT_MS, 10) || 15000;
 
 var clients = [];
 var logLines = [];
-var busy = null;             /* the target an operation runs for: 'carplay' | 'aa' */
+var busy = null;             /* the target an operation runs for: 'carplay' | 'aa', or 'carplay-restart' (carplayRestartCmd) */
 var rebooting = false;       /* a reboot was requested; ignore further requests */
 var quitting = false;        /* SIGTERM: finish the active patch operation */
 var lastDensityAt = -Infinity;
@@ -1322,6 +1377,8 @@ function status(extra, aaExtra, opts) {
         if (aaExtra) Object.keys(aaExtra).forEach(function (k) { msg.aa[k] = aaExtra[k]; });
         msg.wifi = wifi ? wifi.current() : null;
         msg.own_settings = ownSettings();
+        msg.carplay_restart = carplayRestartMsg();
+        if (busy === 'carplay-restart' && !carplayRestarting) carplayRestartSeenBusy = true;
         if (sock) reply(sock, msg); else send(msg);
     }
     readState(function (s) { st = s; done(); }, fresh);
@@ -1372,12 +1429,54 @@ var DROPIN = process.env.WOC_CARPLAY_DROPIN || '/etc/systemd/system/carplay.serv
 
 /* cb(null) when t's service may be restarted, else cb(why not). */
 function restartBlocked(t, cb) {
-    if (t.restartRefused) { cb(t.restartRefused); return; }
-    if (!recmgrLoaded(t.name)) { cb('recmgr did not load a ' + t.name + ' restart entry this boot'); return; }
-    if (!t.dropin) { cb(null); return; }
+    var why = restartBlockedFiles(t);
+    if (why !== undefined) { cb(why); return; }
+    if (t === CP) carplayDropinAsked = monoMs();
     cp.execFile('systemctl', ['show', t.unit, '-p', 'DropInPaths'], { timeout: 15000 }, function (err, out) {
         var m = /^DropInPaths=(.*)$/m.exec((out || '') + '');
-        cb(m && m[1].split(' ').indexOf(t.dropin) >= 0 ? null : 'systemd has not loaded ' + t.dropin);
+        var loaded = !!m && m[1].split(' ').indexOf(t.dropin) >= 0;
+        /* systemd's answer kept; a systemctl that failed answered nothing */
+        if (t === CP && !err && m) carplayDropin = loaded;
+        cb(loaded ? null : dropinWhy(t));
+    });
+}
+/* restartBlocked's checks that read files alone: why not, null when t may
+ * be restarted, undefined when systemd's answer for its drop-in decides. */
+function restartBlockedFiles(t) {
+    if (t.restartRefused) return t.restartRefused;
+    if (!recmgrLoaded(t.name)) return 'recmgr did not load a ' + t.name + ' restart entry this boot';
+    return t.dropin ? undefined : null;
+}
+function dropinWhy(t) { return 'systemd has not loaded ' + t.dropin; }
+/* Whether systemd loaded CarPlay's drop-in, as restartBlocked last read it:
+ * null while systemd has not answered (not read yet, or every read so far
+ * failed: a failed read is no "not loaded"). An answer changes only with a
+ * daemon-reload, which an install or a removal of the tool runs, so the
+ * status takes it from here and never waits for systemctl; without an
+ * answer the status asks again (carplayDropinCheck), at most once per
+ * CARPLAY_DROPIN_RETRY_MS, as does a read that failed. carplayDropinAsked:
+ * monoMs() of the last read, or of the first check after the start even
+ * where recmgr's list kept it from asking (null before it). */
+var carplayDropin = null;
+var carplayDropinAsked = null;
+var carplayDropinChecking = false;
+var carplayDropinRetry = null;
+var CARPLAY_DROPIN_RETRY_MS = parseInt(process.env.WOC_CARPLAY_DROPIN_RETRY_MS, 10) || 60000;
+/* restartBlocked(CP) for the status alone, where recmgr's list lets a
+ * restart through: every client gets the status systemd's answer changes,
+ * and a read that failed is tried again CARPLAY_DROPIN_RETRY_MS on. */
+function carplayDropinCheck() {
+    if (carplayDropinChecking || quitting) return;
+    carplayDropinAsked = monoMs();
+    if (restartBlockedFiles(CP) !== undefined) return;
+    var was = carplayDropin;
+    carplayDropinChecking = true;
+    restartBlocked(CP, function () {
+        carplayDropinChecking = false;
+        if (carplayDropin !== was && clients.length) status();
+        if (carplayDropin === null && !carplayDropinRetry && !quitting) {
+            carplayDropinRetry = setTimeout(function () { carplayDropinRetry = null; if (carplayDropin === null) carplayDropinCheck(); }, CARPLAY_DROPIN_RETRY_MS);
+        }
     });
 }
 
@@ -1413,8 +1512,9 @@ var AA = { name: 'aapd', unit: 'aapd.service', target: AAPD, patcher: AA_PATCHER
  * stop or restart power-cycles the head unit (carplay dumps core on
  * SIGTERM), so neither is used, not even as a fallback: no
  * main PID, a failed start or a unit that never becomes active is an error.
- * Each wait is bounded (RESTART_TRIES x RESTART_POLL_MS). Only called when
- * restartBlocked found nothing, so never for aapd. */
+ * Each wait is bounded (RESTART_TRIES x RESTART_POLL_MS); a killed process
+ * still there after it is left to boot recovery (carplay-killed taken back).
+ * Only called when restartBlocked found nothing, so never for aapd. */
 var RESTART_POLL_MS = parseInt(process.env.WOC_RESTART_POLL_MS, 10) || 250;
 var RESTART_TRIES = 40;
 function restartUnit(t, cb) {
@@ -1430,7 +1530,22 @@ function restartUnit(t, cb) {
         try { process.kill(pid, 'SIGKILL'); }
         catch (e) { if (e.code !== 'ESRCH') { cb(new Error(t.name + ' restart: SIGKILL ' + pid + ': ' + e.message)); return; } }
         waitGone(t, pid, RESTART_TRIES, function (gErr) {
-            if (gErr) { cb(gErr); return; }
+            if (gErr) {
+                /* Still there (a reap that lags, a process stuck in the
+                 * kernel): patchd starts nothing, and the run's end, whenever
+                 * it comes, is no longer patchd's kill to boot recovery,
+                 * which starts the service after an end patchd did not make.
+                 * Gone by now after all: started here. */
+                if ((readText(t.killed) || '').trim() === run.run) unlinkQuiet(t.killed);
+                waitGone(t, pid, 0, function (g2) {
+                    if (g2) { cb(new Error(g2.message + ' (boot recovery starts ' + t.name + ' once it is gone)')); return; }
+                    start();
+                });
+                return;
+            }
+            start();
+        });
+        function start() {
             cp.execFile('systemctl', ['start', t.unit], { timeout: 30000 }, function (sErr) {
                 if (sErr) { cb(new Error(t.name + ' restart: systemctl start failed: ' + sErr.message)); return; }
                 waitActive(t, RESTART_TRIES, function (aErr) {
@@ -1438,7 +1553,7 @@ function restartUnit(t, cb) {
                     cb(aErr);
                 });
             });
-        });
+        }
     });
 }
 
@@ -1926,7 +2041,7 @@ function quit() {
     quitWhenIdle();
 }
 function quitWhenIdle() {
-    if (!quitting || busy || captureStopping) return;
+    if (!quitting || busy || captureStopping || rebootAsking) return;
     flushMapSettings();
     process.exit(0);
 }
@@ -2731,12 +2846,37 @@ function reply(sock, obj) { try { sock.write(JSON.stringify(obj) + '\n'); } catc
  * REBOOT_SPACING_MS, recorded on disk before the command runs. A failed
  * command takes out only its own record. */
 function rebootCmd(sock) {
-    var now = Date.now(), recent = null;
-    var deny = rebooting ? 'a restart is already in progress'
+    var deny = rebootGuard();
+    if (deny) { reply(sock, { ev: 'reboot-reply', ok: false, reason: deny }); return; }
+    if (readPending(CP) || readPending(AA)) { rebootGo(sock, false); return; }
+    /* No marker: pending as the status says it, which counts a plan armed
+     * in memory that carplay or aapd does not run yet too (a CarPlay
+     * restart that came back without it). */
+    rebootAsking++;
+    readState(function (s) {
+        readAaState(function (a) {
+            rebootAsking--;
+            rebootGo(sock, !(s && s.pending) && !(a && a.pending));
+            quitWhenIdle();
+        }, false);
+    }, false);
+}
+/* Reboot requests whose state is being read: patchd stops only after
+ * answering them. */
+var rebootAsking = 0;
+
+function rebootGuard() {
+    return rebooting ? 'a restart is already in progress'
         : busy ? 'another operation is running'
         : quitting ? 'patchd is stopping'
-        : !readPending(CP) && !readPending(AA) ? 'no restart is pending'
         : null;
+}
+
+/* The guards again (the state was read meanwhile), the spacing, the
+ * record, then the restart. */
+function rebootGo(sock, nothing) {
+    var now = Date.now(), recent = null;
+    var deny = rebootGuard() || (nothing ? 'no restart is pending' : null);
     if (!deny) {
         recent = recentReboots(now);
         if (recent.length) deny = 'a restart was asked for ' + Math.round((now - recent[recent.length - 1]) / 1000) + ' s ago; possible again in ' +
@@ -2769,6 +2909,258 @@ function rebootCmd(sock) {
         if (refused) failed('refused', refused[1].trim());
         else if (err) failed('error', ((stderr || '') + '').trim().split('\n').pop() || err.message.split('\n')[0]);
     });
+}
+
+/* CarPlay restarted alone at an app's request ({"cmd":"carplay-restart"}):
+ * the map comes back where the render lost the phone's stream (a render
+ * restarted in the middle of it, as an install during a CarPlay session
+ * restarts it, gets no picture until the phone reconnects). It is the
+ * restart an apply makes (restartBlocked, followAhead, restartUnit,
+ * afterStart), and nothing of the patch is planned, armed, disarmed or
+ * marked pending: it is taken only while carplay runs the enabled patch and
+ * its next start is armed with it, so the new carplay runs it too.
+ *
+ * patchd sees neither the gear lever, the speed nor a call (it has no
+ * SOME/IP): it takes the asker's word. confirm 1 says the owner confirmed
+ * it (in P; a call through CarPlay may drop); lever "P", or null where the
+ * car does not tell the asker; speed_kmh 0; call 0, or null where the asker
+ * cannot tell. A word of "not P", "moving" or "a call" is refused. The
+ * socket is the app group's, as for apply, revert and reboot, so what any
+ * app can make of it is bounded: one restart per
+ * CARPLAY_RESTART_SPACING_MS, CARPLAY_RESTART_MAX a boot, never the head
+ * unit. Each restart taken is written to CARPLAY_RESTARTS (/dev/shm: this
+ * boot's alone) before the kill, with the boot id, the monotonic clock and
+ * the boot's clock with the sleeps in it (upMs), neither of which the car's
+ * setting of the time moves; one that fails counts too. The head unit
+ * sleeps with the car switched off and wakes in the same boot, so the
+ * spacing is by the clock that runs on while it sleeps, and the count is
+ * the boot's: only a head-unit restart starts it again. While it runs,
+ * busy is carplay-restart and state stays the patch's (an app that shows
+ * "busy" as connecting does not). */
+var CARPLAY_RESTARTS = path.join(path.dirname(SOCK), 'carplay-restarts.json');
+var CARPLAY_RESTART_SPACING_MS = parseInt(process.env.WOC_CARPLAY_RESTART_SPACING_MS, 10) || 120000;
+var CARPLAY_RESTART_MAX = parseInt(process.env.WOC_CARPLAY_RESTART_MAX, 10) || 5;
+/* How long a request waits for the remount lock an install hook or boot
+ * recovery holds: while one runs, nothing restarts carplay. */
+var CARPLAY_RESTART_LOCK_MS = parseInt(process.env.WOC_CARPLAY_RESTART_LOCK_MS, 10) || 3000;
+/* restartBlocked is first read this long after the start, for the status. */
+var CARPLAY_RESTART_CHECK_AFTER_MS = 2000;
+var CARPLAY_RESTART_BY = /^[a-z0-9-]{1,32}$/;
+var carplayRestarting = false;     /* a restart taken runs */
+var carplayRestartSeenBusy = false; /* a status said busy while a request was checked */
+
+/* The time since the boot with the head unit's sleeps in it (/proc/uptime:
+ * CLOCK_BOOTTIME), ms, or null where it cannot be read. monoMs() stands
+ * still while the head unit sleeps. */
+var PROC_UPTIME = process.env.WOC_PROC_UPTIME || '/proc/uptime';
+function upMs() {
+    var s = parseFloat((readText(PROC_UPTIME) || '').split(' ')[0]);
+    return isFinite(s) && s >= 0 ? Math.round(s * 1000) : null;
+}
+
+/* This boot's restarts taken: {mono: [monoMs], up: [upMs | null],
+ * wall: [Date.now() | null], last: the end of the last one, {state: done |
+ * failed, code, reason, wall}, or null while it runs or when patchd stopped
+ * before it ended}. A file of another boot, an unreadable one or none: none
+ * taken. */
+function carplayRestarts() {
+    var r = { mono: [], up: [], wall: [], last: null }, j = null, now = monoMs();
+    try { j = JSON.parse(fs.readFileSync(CARPLAY_RESTARTS, 'utf8')); } catch (e) { return r; }
+    if (!j || typeof j !== 'object' || (j.boot || null) !== bootId() || !Array.isArray(j.mono)) return r;
+    j.mono.forEach(function (t, i) {
+        if (typeof t !== 'number' || !isFinite(t) || t < 0 || t > now) return;
+        var w = Array.isArray(j.wall) ? j.wall[i] : null, u = Array.isArray(j.up) ? j.up[i] : null;
+        r.mono.push(t);
+        r.up.push(typeof u === 'number' && isFinite(u) && u >= 0 ? u : null);
+        r.wall.push(typeof w === 'number' && isFinite(w) ? w : null);
+    });
+    var l = j.last;
+    if (r.mono.length && l && typeof l === 'object' && (l.state === 'done' || l.state === 'failed')) {
+        r.last = { state: l.state, wall: typeof l.wall === 'number' ? l.wall : null };
+        if (l.state === 'failed') {
+            r.last.code = typeof l.code === 'string' ? l.code.slice(0, 40) : 'error';
+            r.last.reason = typeof l.reason === 'string' ? l.reason.slice(0, 400) : '';
+        }
+    }
+    return r;
+}
+/* Written whole, 0644, by rename. Throws. */
+function saveCarplayRestarts(r) {
+    var tmp = CARPLAY_RESTARTS + '.tmp.' + process.pid;
+    try {
+        var fd = fs.openSync(tmp, 'w', 0o644);
+        try {
+            fs.fchmodSync(fd, 0o644);
+            fs.writeSync(fd, JSON.stringify({ boot: bootId(), mono: r.mono, up: r.up, wall: r.wall, last: r.last }) + '\n');
+        } finally { fs.closeSync(fd); }
+        fs.renameSync(tmp, CARPLAY_RESTARTS);
+    } catch (e) { unlinkQuiet(tmp); throw e; }
+}
+
+/* How long ago r's last restart was taken, ms (Infinity: none): by the
+ * boot's clock with the sleeps in it where it was read then and now (a
+ * restart before a night's sleep is not a minute old in the morning), never
+ * less than the monotonic clock says. */
+function carplayRestartSince(r) {
+    var n = r.mono.length;
+    if (!n) return Infinity;
+    var since = monoMs() - r.mono[n - 1], u = r.up[n - 1], now = u === null ? null : upMs();
+    if (now !== null && now >= u) since = Math.max(since, now - u);
+    return since;
+}
+
+/* restartBlocked for the status: recmgr's list read now, systemd's answer
+ * for the drop-in as last read (carplayDropin; without one, asked again
+ * within CARPLAY_DROPIN_RETRY_MS of the last read, never waited for).
+ * {possible, blocked}: possible null before systemd answered. */
+function carplayRestartPossible() {
+    var why = restartBlockedFiles(CP);
+    if (why === undefined && carplayDropin === null && carplayDropinAsked !== null && monoMs() - carplayDropinAsked >= CARPLAY_DROPIN_RETRY_MS) carplayDropinCheck();
+    if (why === undefined) why = carplayDropin === null ? undefined : carplayDropin ? null : dropinWhy(CP);
+    return why === undefined ? { possible: null } : why ? { possible: false, blocked: why } : { possible: true };
+}
+
+/* The status's carplay_restart (the protocol, above). */
+function carplayRestartMsg() {
+    var r = carplayRestarts(), n = r.mono.length, p = carplayRestartPossible();
+    var m = { possible: p.possible };
+    if (p.possible === false) m.blocked = p.blocked;
+    m.state = carplayRestarting ? 'restarting' : !n ? 'idle' : r.last ? r.last.state : 'failed';
+    if (m.state === 'failed') {
+        m.code = r.last ? r.last.code : 'error';
+        m.reason = r.last ? r.last.reason : 'patchd stopped before the restart ended';
+    }
+    if (n && r.wall[n - 1] !== null) m.at = r.wall[n - 1];
+    m.left = Math.max(0, CARPLAY_RESTART_MAX - n);
+    /* when the next is taken: none with none left this boot */
+    var wait = CARPLAY_RESTART_SPACING_MS - carplayRestartSince(r);
+    if (wait > 0 && m.left > 0) m.possibleAt = Date.now() + wait;
+    return m;
+}
+
+/* At the start: restartBlocked read once, CARPLAY_RESTART_CHECK_AFTER_MS on,
+ * for the status (a client already there gets the status it changes), and
+ * this boot's restarts so far logged. */
+function carplayRestartStart() {
+    var r = carplayRestarts();
+    if (r.mono.length) log('carplay restart: ' + r.mono.length + ' this boot so far, ' + Math.max(0, CARPLAY_RESTART_MAX - r.mono.length) + ' left');
+    setTimeout(carplayDropinCheck, CARPLAY_RESTART_CHECK_AFTER_MS);
+}
+
+function carplayRestartCmd(msg, sock) {
+    /* A refusal: to the asker alone, with its code; logged. */
+    function no(code, reason, possibleAt) {
+        var r = { ev: 'carplay-restart-reply', ok: false, code: code, reason: reason };
+        if (possibleAt !== undefined) r.possibleAt = possibleAt;
+        log('carplay restart refused (' + code + '): ' + reason);
+        reply(sock, r);
+    }
+    /* A value the asker sent, for a reason: short, as JSON. */
+    function said(v) { return v === undefined ? 'none given' : String(JSON.stringify(v)).slice(0, 40); }
+    if (msg.confirm !== 1) return no('confirm', 'confirm 1 is required: the owner confirms the car is in P and a call may drop');
+    if (msg.lever !== 'P' && msg.lever !== null) return no('lever', 'not in P (as the asker says: ' + said(msg.lever) + ')');
+    if (msg.speed_kmh !== 0) return no('moving', 'the car is not standing still (as the asker says: ' + said(msg.speed_kmh) + ')');
+    if (msg.call !== 0 && msg.call !== null) {
+        return no('call', msg.call === 1 ? 'a call is active (as the asker says)' : 'a call may be active (as the asker says: ' + said(msg.call) + ')');
+    }
+    if (quitting || rebooting || busy) {
+        return no('busy', quitting ? 'patchd is stopping' : rebooting ? 'a head-unit restart is in progress' : 'another operation is running');
+    }
+    var hu = headUnit.refused();
+    if (hu) return no('unsupported', hu);
+    var PENDING_WHY = 'a CarPlay change waits for the next head-unit start: restart the head unit (reboot) instead';
+    if (readPending(CP)) return no('pending', PENDING_WHY);
+    /* none left this boot before the spacing: a limit's possibleAt would
+     * promise one */
+    var done0 = carplayRestarts(), n = done0.mono.length, since = carplayRestartSince(done0);
+    if (n >= CARPLAY_RESTART_MAX) {
+        return no('boot-limit', 'already ' + n + ' CarPlay restarts this boot; more only after a head-unit restart (switched off, the car only puts it to sleep)');
+    }
+    if (since < CARPLAY_RESTART_SPACING_MS) {
+        var wait = CARPLAY_RESTART_SPACING_MS - since;
+        return no('limit', 'restarted ' + Math.floor(since / 1000) + ' s ago; possible again in ' + Math.ceil(wait / 1000) + ' s', Date.now() + wait);
+    }
+
+    /* Busy from here on, before anything asynchronous: a second request,
+     * an apply, a revert or a reboot is refused meanwhile. */
+    busy = 'carplay-restart';
+    carplayRestartSeenBusy = false;
+    var by = typeof msg.by === 'string' && CARPLAY_RESTART_BY.test(msg.by) ? msg.by : 'other';
+    var NOT_PATCHED = 'carplay does not run the map patch: apply it first';
+    function refused(code, reason) {
+        busy = null;
+        no(code, reason);
+        if (carplayRestartSeenBusy) status();
+        quitWhenIdle();
+    }
+    restartBlocked(CP, function (blocked) {
+        if (blocked) return refused('blocked', blocked);
+        if (!inmem.current('carplay')) return refused('not-patched', NOT_PATCHED + ' (no enabled patch)');
+        memOf(CP, function (pid, mem) {
+            /* nothing runs: apply would not help (it restarts nothing either) */
+            if (!(pid > 0)) return refused('not-patched', 'carplay does not run at all (no main PID): nothing to restart');
+            if (inmem.runsCurrent('carplay', pid, mem) !== true) {
+                return refused('not-patched', NOT_PATCHED + (mem === 'patched' ? ' (it runs another plan than the enabled one)' : ' (runs ' + (mem || 'unreadable') + ' bytes)'));
+            }
+            if (!inmem.armed('carplay')) return refused('not-armed', 'carplay\'s next start is not armed with the patch: it would start without the map');
+            lock.acquire(CARPLAY_RESTART_LOCK_MS, function (got) {
+                if (!got) return refused('lock', 'an install or boot recovery holds the remount lock; try again');
+                function unlocked(code, reason) { lock.release(); refused(code, reason); }
+                if (quitting) return unlocked('busy', 'patchd is stopping');
+                /* an install may have run while the lock was waited for */
+                if (readPending(CP)) return unlocked('pending', PENDING_WHY);
+                var r = carplayRestarts(), at = monoMs();
+                r.mono.push(at);
+                r.up.push(upMs());
+                r.wall.push(Date.now());
+                r.last = null;
+                try { saveCarplayRestarts(r); } catch (e) { return unlocked('record', 'cannot record the restart: ' + e.message); }
+                carplayRestarting = true;
+                run(at);
+            });
+        });
+    });
+
+    function run(at) {
+        reply(sock, { ev: 'carplay-restart-reply', ok: true, state: 'restarting' });
+        log('carplay restart: asked by ' + by + ' (lever ' + (msg.lever === 'P' ? 'P' : 'unknown') + ', 0 km/h, call ' + (msg.call === 0 ? 'no' : 'unknown') + ')');
+        status();
+        /* carplay's DLT follow first, so its new start's lines are kept */
+        followAhead('ahead of the CarPlay restart', function () {
+            restartUnit(CP, function (rErr) {
+                lock.release();
+                if (rErr) { end(at, { state: 'failed', code: 'error', reason: rErr.message }); return; }
+                followAfterStart();
+                afterStart(CP, 'apply', function (pid2, mem2) {
+                    if (runsPatch(CP, pid2, mem2) && inmem.runsCurrent('carplay', pid2, mem2) === true) { end(at, { state: 'done' }, pid2); return; }
+                    end(at, { state: 'failed', code: 'stock', reason: 'carplay restarted but runs ' + (mem2 === 'patched' ? 'another plan than the enabled one' : (mem2 || 'unknown') +
+                        ' bytes at the edit sites') + '; see ' + inmem.paths('carplay').result });
+                });
+            });
+        });
+    }
+
+    /* The end, to every client; the restart counts against the limit
+     * whatever it came to. */
+    function end(at, o, pid2) {
+        var ms = monoMs() - at, r = carplayRestarts();
+        r.last = { state: o.state, code: o.code, reason: o.reason, wall: Date.now() };
+        try { saveCarplayRestarts(r); } catch (e) { log('recording the end of the CarPlay restart failed: ' + e.message); }
+        carplayRestarting = false;
+        busy = null;
+        invalidateStatusCache(CP);
+        if (o.state === 'done') {
+            var left = Math.max(0, CARPLAY_RESTART_MAX - r.mono.length);
+            log('carplay restart done in ' + ms + ' ms (MainPID ' + pid2 + '); ' + (left ? 'next possible in ' +
+                Math.max(0, Math.ceil((at + CARPLAY_RESTART_SPACING_MS - monoMs()) / 1000)) + ' s, ' + left + ' left this boot' : 'none left this boot'));
+            send({ ev: 'carplay-restart-reply', ok: true, state: 'done', ms: ms });
+        } else {
+            log('carplay restart failed (' + o.code + '): ' + o.reason);
+            send({ ev: 'carplay-restart-reply', ok: false, state: 'failed', code: o.code, reason: o.reason });
+        }
+        status();
+        quitWhenIdle();
+    }
 }
 
 /* Runs one user operation for target ('carplay' | 'aa') under the shared
@@ -2828,7 +3220,8 @@ function logsReply(sock) {
         readState(function (st) {
             readAaState(function (aa) {
                 reply(sock, Object.assign(logsRings(), { dlt: dlt, patch: st.state, panel: st.panel, mode: st.mode, res: st.res, safe: st.safe,
-                                                         mapurl: st.mapurl, view: savedView(), view_applied: st.viewApplied || null, aa: aaMsg(aa) }));
+                                                         mapurl: st.mapurl, view: savedView(), view_applied: st.viewApplied || null, aa: aaMsg(aa),
+                                                         carplay_restart: carplayRestartMsg() }));
             }, false);
         }, false);
     });
@@ -2952,6 +3345,8 @@ function handle(line, sock) {
     /* The driver profile and its own settings: not operations on carplay either. */
     if (msg.cmd === 'profile' || msg.cmd === 'profile-own') { profileCmd(msg, sock); return; }
     if (msg.cmd === 'reboot') { rebootCmd(sock); return; }
+    /* Its own reply, carplay-restart-reply, for a refusal too. */
+    if (msg.cmd === 'carplay-restart') { carplayRestartCmd(msg, sock); return; }
 
     /* A command not taken changes no state: only the asker hears why. */
     function refuse(why) { reply(sock, { ev: 'refused', cmd: msg.cmd, reason: why }); }
@@ -3272,6 +3667,7 @@ function main() {
         }
         try { fs.chmodSync(SOCK, 0o660); } catch (e) {}
         log('patchd listening on ' + SOCK);
+        carplayRestartStart();
         listenLogs();
         followCarplayJournal();
         projection = new (require('./projection.js').Watch)({ proc: process.env.WOC_PROJECTION_PROC || '/proc',

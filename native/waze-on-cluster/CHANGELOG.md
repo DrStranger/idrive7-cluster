@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+patchd restarts CarPlay alone when an app asks (`carplay-restart`), so a
+phone's map the render lost comes back without a head-unit restart, as when
+waze-on-cluster restarted during a CarPlay session and the HUD reads
+`stream_lost`. It is the restart an apply makes, taken only with the
+owner's confirmation and refused where the app says the car is not in P,
+is moving or is in a call (patchd cannot check any of these, and an app
+that cannot tell says so), while CarPlay runs the patch and its next start
+is armed, where patchd may restart CarPlay at all, at most once every 2
+minutes and 5 times a boot (the head unit's sleep with the car switched
+off does not start a new boot). Every status carries `carplay_restart`:
+whether CarPlay can be restarted here, how the last restart ended, when the
+next is taken and how many are left; `busy` reads `carplay-restart`
+meanwhile.
+
+`reboot` takes a change pending as the status says it, not only one with
+its marker: a plan armed in memory that CarPlay does not run yet, as after
+a CarPlay restart that came back without it, is activated by the head-unit
+restart the status asks for.
+
 ## 0.16.10
 
 The copy of the centre screen frames Google Maps' 3D view without a route:
