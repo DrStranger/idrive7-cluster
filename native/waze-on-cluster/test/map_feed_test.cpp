@@ -8,6 +8,8 @@
 // status logged at a change of the HUD's (status log). 2026-12-18, DrStranger: the speed camera under the HUD's arrow
 // (hud_cam_plate, M1-M8: the tall card, one layer, only what changed, hud_cam, no_room by the HUD's size); the HUD
 // card the tall one in hud_turn_arrow and hud_arrow_refused; the status line itself (status_line, M9).
+// 2026-12-18, DrStranger: the HUD map only while a navigation guides (hud_route, HR1-HR12: the gate before the HUD's
+// feed and its card, hud_route_pass, the status's hud_map_when).
 /* Host test of the map feed (map_feed.h) against the shared cluster renderer
  * (cluster-render, the CR tree) on fake display backends, over its socket:
  * - the map is a contending content layer on the map target, covering the
@@ -158,7 +160,19 @@
  *   with the detail of a start missed or of a decoder that gave up; the
  *   status logged at a change of the HUD's state or why alone, at once,
  *   with its plain line, and between shown and shared at most once in
- *   kStreamMs; not for the HUD's reason alone. */
+ *   kStreamMs; not for the HUD's reason alone;
+ * - the HUD map only while a navigation guides (hud_route, HR1-HR12): with
+ *   the gate closed no HUD feed and nothing on the HUD, a speed camera and
+ *   a manoeuvre neither (hud_why route_wait, no_route; hud_card and hud_cam
+ *   no_map); open, the map; closed again, its layer and its card's gone in
+ *   the call, hud_max_pct the last connected feed's (not one that never
+ *   connected); the HUD off: off; the cluster's map untouched all along;
+ *   opened again, the newest picture; as before without the gate; the
+ *   gate's pass (hud_route_pass) from Hold: the feed gone before the first
+ *   status says no_route; the HUD turned on in route makes no feed before
+ *   the gate's pass; hud_map_when in the status line right after
+ *   hud_keep_shown; a camera on every pass for 10 minutes without a route:
+ *   never a feed. */
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -168,6 +182,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <cstdio>
 #include <map>
@@ -188,6 +203,7 @@
 #include "../src/map_feeds.h"
 #include "../src/atlas_scale.h"
 #include "../src/hud_extras.h"
+#include "../src/hud_route.h"
 #include "../src/control.h"
 #include "../src/turn_status.h"
 
@@ -3671,6 +3687,364 @@ static void hud_why()
                      "hud") == "maps on top, cat_clusters_hud");
 }
 
+/* Every layer the renderer has on the target. */
+static unsigned layers_on(Rig &r, const char *target)
+{
+    unsigned n = 0;
+    for (const crs::Layer *l : r.svc->compositor().layers())
+        n += r.svc->slots().targets()[l->target()].name == target;
+    return n;
+}
+
+/* The renderer's service alone, until it has nothing left to read: a
+ * connection a feed closed is seen and its layers go, no feed polled. */
+static void service_round(Rig &b)
+{
+    for (int round = 0; round < 50; round++) {
+        std::vector<pollfd> fds;
+        const size_t first = b.svc->poll_fds(&fds);
+        const int n = ::poll(fds.data(), fds.size(), 0);
+        b.port.tick(b.now);
+        b.svc->after_poll(fds, first, b.now);
+        if (n <= 0)
+            break;
+    }
+}
+
+/* Simulated time on b for feeds, in main.cpp's order: a frame every 65 ms
+ * (frame set), the gate's pass every 50 ms (pass(now)), then the renderer's
+ * service and the feeds polled until idle. */
+template <class Pass>
+static void gate_pump(Rig &b, MapFeeds &feeds, int64_t ms, const std::vector<uint8_t> *frame, Pass pass)
+{
+    std::vector<uint8_t> spare;
+    for (int64_t t = 0; t < ms; t += 5) {
+        b.now += 5;
+        if (frame && t % 65 == 0) {
+            spare.assign(frame->begin(), frame->end());
+            feeds.offer(&spare, (uint64_t)b.now, b.now);
+        }
+        if (t % 50 == 0)
+            pass(b.now);
+        for (int round = 0, waits = 0; round < 400; round++) {
+            std::vector<pollfd> fds;
+            const size_t first = b.svc->poll_fds(&fds);
+            const int n = ::poll(fds.data(), fds.size(), 0);
+            b.port.tick(b.now);
+            b.svc->after_poll(fds, first, b.now);
+            const bool pending = (feeds.cluster() && feeds.cluster()->wants_write()) ||
+                                 (feeds.hud_feed() && feeds.hud_feed()->wants_write());
+            const bool wait = scaling(feeds, b.now) && waits < 2000;
+            if (wait) {
+                usleep(1000);
+                waits++;
+                round--;
+            }
+            feeds.poll(b.now);
+            if (round > 0 && n <= 0 && !pending && !wait)
+                break;
+        }
+    }
+}
+
+/* Whether a log line since *seq starts with text. */
+static bool logged_from(uint64_t *seq, const char *text)
+{
+    std::vector<std::string> lines;
+    cld::log_lines_since(seq, &lines);
+    bool any = false;
+    for (const std::string &l : lines)
+        any = any || l.compare(0, std::strlen(text), text) == 0;
+    return any;
+}
+
+/* The HUD map only while a navigation guides (hud_route.h) on the F Series
+ * HUD (480x240), against the renderer's service: MapFeeds' gate
+ * (set_hud_route) HR1-HR7, HR10; the gate's pass as main.cpp runs it
+ * (hud_route_pass with a HudRoute) HR8, HR9, HR11, HR12. */
+static void hud_route()
+{
+    const std::vector<uint8_t> f = phone_atlas(8);
+    const auto none = [](int64_t) {};
+    FeedConfig fc;
+    fc.video.level_bits = 0;
+    fc.video.stall_ms = 6000;
+    fc.hud_width_pct = 70;
+    HudCam cam;
+    cam.kind = HudCam::Point;
+    cam.type = "fixed";
+    cam.lim = 60;
+    cam.m = 350;
+    Maneuver m;
+    m.kind = Maneuver::Right;
+    m.distance = "200 m";
+    uint64_t seq = 0;
+    logged_from(&seq, "");
+
+    Rig b(false, 6000, false, true, true, 480, 240);
+    b.feed.reset();
+    fc.socket = b.path;
+    MapFeeds feeds(fc, false, true, 10, true);
+    feeds.set_stream(true, false, Picture::Shown);
+    const auto st = [&]() { return feeds.status("d"); };
+    gate_pump(b, feeds, 2000, &f, none);
+    FeedStatus s = st();
+    ok("HR1 hud_map_when route, the gate closed from the start (2 s): no HUD feed, nothing on the HUD, hud_why "
+       "route_wait, hud_card no_map, no frames wanted",
+       !feeds.hud_feed() && layers_on(b, "hud") == 0 && s.hud && s.hud_state == "off" && s.hud_why == "route_wait" &&
+           s.hud_card == "no_map" && s.hud_map_when == "route" && !feeds.wants_frames());
+    feeds.set_hud_cam(cam, "ok");
+    feeds.set_maneuver(m);
+    gate_pump(b, feeds, 1000, &f, none);
+    s = st();
+    const bool with_cam = !feeds.hud_feed() && layers_on(b, "hud") == 0 && s.hud_card == "no_map" && s.hud_cam == "no_map";
+    feeds.set_hud_cam(HudCam(), "ok");
+    feeds.set_maneuver(Maneuver());
+    ok("HR1 ... with a speed camera and a manoeuvre too: nothing on the HUD (no map, no card), hud_card no_map, hud_cam "
+       "no_map; the camera gone: none",
+       with_cam && st().hud_cam == "none");
+
+    feeds.set_hud_route(true, true, "", "");
+    gate_pump(b, feeds, 2000, &f, none);
+    s = st();
+    const crs::Layer *v = video_on(b, "hud");
+    ok("HR2 the gate open: the HUD's feed, its map shown, hud_why \"\", hud_max_pct 100",
+       feeds.hud_feed() && v && v->params.visible && s.hud_state == "showing" && s.hud_why.empty() &&
+           s.hud_max_pct == 100);
+
+    feeds.set_hud_route(true, false, "no_route", "r");
+    const bool gone = !feeds.hud_feed();
+    service_round(b);
+    s = st();
+    ok("HR3 the gate closed (no_route): the feed gone in the call, its layer dropped at once; hud_why no_route, "
+       "hud_reason r, hud_max_pct 100 kept, hud_width_pct as asked",
+       gone && layers_on(b, "hud") == 0 && s.hud_state == "off" && s.hud_why == "no_route" && s.hud_reason == "r" &&
+           s.hud_max_pct == 100 && s.hud_width_pct == 70);
+
+    feeds.set_hud(false);
+    s = st();
+    const bool off = s.hud_why == "off" && s.hud_reason.empty() && s.hud_max_pct == 0;
+    feeds.set_hud(true);
+    gate_pump(b, feeds, 500, &f, none);
+    s = st();
+    ok("HR4 the HUD off with the gate closed: hud_why off, no reason, no hud_max_pct; on again: no_route, no feed",
+       off && s.hud_why == "no_route" && s.hud_reason == "r" && !feeds.hud_feed() && layers_on(b, "hud") == 0);
+
+    {   /* HR5, HR6: the cluster's map beside it */
+        Rig c(false, 6000, false, true, true, 480, 240);
+        c.feed.reset();
+        FeedConfig cc = fc;
+        cc.socket = c.path;
+        MapFeeds both(cc, true, true, 10, true);
+        both.set_stream(true, false, Picture::Shown);
+        gate_pump(c, both, 2000, &f, none);
+        const crs::Layer *m0 = video_on(c, "map");
+        const uint32_t id = m0 ? m0->id() : 0;
+        unsigned long long frames = frames_on(c, "map");
+        bool kept = id != 0 && !both.hud_feed();
+        const auto still = [&]() {
+            gate_pump(c, both, 1000, &f, none);
+            const crs::Layer *l = video_on(c, "map");
+            const unsigned long long n = frames_on(c, "map");
+            kept = kept && l && l->id() == id && l->params.visible && n > frames;
+            frames = n;
+        };
+        still();
+        both.set_hud_route(true, true, "", "");
+        still();
+        kept = kept && both.hud_feed() && video_on(c, "hud");
+        both.set_hud_route(true, false, "no_route", "r");
+        service_round(c);
+        kept = kept && layers_on(c, "hud") == 0;
+        still();
+        both.set_hud(false);
+        still();
+        both.set_hud(true);
+        still();
+        ok("HR5 with the cluster's map: through the gate closed, open, closed, the HUD off and on, the cluster's layer "
+           "the same one all along, shown, its frames going",
+           kept && !both.hud_feed());
+
+        const std::vector<uint8_t> newest = copy_atlas(4);
+        gate_pump(c, both, 5, &newest, none);
+        gate_pump(c, both, 500, nullptr, none);
+        const bool dark = !draws_bright(c.gpu, "hud");
+        both.set_hud_route(true, true, "", "");
+        gate_pump(c, both, 1500, nullptr, none);
+        ok("HR6 the gate open again, no frame since: the HUD's feed starts from the newest picture",
+           dark && both.hud_feed() && video_on(c, "hud") && frames_on(c, "hud") > 0 && draws_bright(c.gpu, "hud"));
+    }
+
+    {   /* HR7 */
+        Rig c(false, 6000, false, true, true, 480, 240);
+        c.feed.reset();
+        FeedConfig cc = fc;
+        cc.socket = c.path;
+        MapFeeds old(cc, false, true, 10);
+        old.set_stream(true, false, Picture::Shown);
+        const bool at_once = !!old.hud_feed();
+        gate_pump(c, old, 2000, &f, none);
+        old.set_hud_cam(cam, "ok");
+        gate_pump(c, old, 300, &f, none);
+        const crs::Layer *k = image_on(c, "hud");
+        const FeedStatus o = old.status("d");
+        ok("HR7 MapFeeds as before (no gate): the HUD's feed at once, the tall card with a camera alone at 258,62, hud_cam "
+           "on, hud_card no_route, hud_map_when always",
+           at_once && k && k->params.visible && k->params.rect.x == 258 && k->params.rect.y == 62 &&
+               k->params.rect.w == 176 && k->params.rect.h == 128 && o.hud_state == "showing" && o.hud_why.empty() &&
+               o.hud_cam == "on" && o.hud_card == "no_route" && o.hud_map_when == "always");
+    }
+
+    /* HR8: a HudRoute in Hold, the pass that closes it */
+    HudRoute gate;
+    int guiding = 1;
+    bool closing = false, gone_then = false, why_then = false, nothing_then = false;
+    const auto pass = [&](int64_t now) {
+        const HudRoute::State was = gate.state();
+        hud_route_pass(gate, feeds, now, true, true, guiding);
+        if (was == HudRoute::Hold && gate.state() == HudRoute::None) {
+            closing = true;
+            gone_then = !feeds.hud_feed();
+            why_then = feeds.status("d").hud_why == "no_route";
+            service_round(b);
+            nothing_then = layers_on(b, "hud") == 0;
+        }
+    };
+    gate_pump(b, feeds, 5000, &f, pass);
+    const bool on = gate.state() == HudRoute::On && feeds.hud_feed() && video_on(b, "hud") && st().hud_why.empty();
+    guiding = 0;
+    gate_pump(b, feeds, 29000, &f, pass);
+    const bool held = gate.state() == HudRoute::Hold && feeds.hud_feed() && video_on(b, "hud");
+    gate_pump(b, feeds, 2000, &f, pass);
+    ok("HR8 the gate's pass (hud_route_pass) from Hold at its 30 s: the feed gone in the call, the first status after "
+       "it no_route, nothing on the HUD before any status line",
+       on && held && closing && gone_then && why_then && nothing_then);
+
+    /* HR9: the HUD turned on in route before the gate's next pass */
+    feeds.set_hud(false);
+    const HudRoute::Out o9 = hud_route_pass(gate, feeds, b.now, true, true, 1);
+    const bool closed_off = gate.state() == HudRoute::Off && !o9.open;
+    logged_from(&seq, "");
+    feeds.set_hud(true);
+    const bool not_made = !feeds.hud_feed();
+    service_round(b);
+    const bool empty = layers_on(b, "hud") == 0 && !logged_from(&seq, "hud: on");
+    b.now += 50;
+    hud_route_pass(gate, feeds, b.now, true, true, 1);
+    s = st();
+    ok("HR9 route, the HUD off: Off and closed; the HUD on before the next pass: no feed made (nothing on the HUD, no "
+       "\"hud: on\"); that pass: Soon, route_soon, hud_max_pct 100 kept",
+       closed_off && not_made && empty && gate.state() == HudRoute::Soon && s.hud_why == "route_soon" &&
+           s.hud_max_pct == 100 && !feeds.hud_feed());
+    /* a feed closed before it connected leaves the last widest as it was */
+    b.svc.reset();
+    feeds.set_hud_route(true, true, "", "");
+    for (int i = 0; i < 20; i++)
+        feeds.poll(b.now += 5);
+    const bool unconnected = feeds.hud_feed() && !feeds.hud_feed()->connected() && feeds.hud_feed()->hud_max() == 0;
+    feeds.set_hud_route(true, false, "no_route", "r");
+    ok("HR9 a HUD feed closed before it connected: hud_max_pct still the last connected one's (100)",
+       unconnected && !feeds.hud_feed() && st().hud_max_pct == 100);
+    b.start();
+
+    {   /* HR10: the status line */
+        TurnStatus turn;
+        const auto line = [&](const FeedStatus &x) {
+            return status_line(x, "top", "", std::string(), ",\"snapshot\":\"none\",\"snapshot_detail\":\"\"",
+                               turn.fields(-1, 1000, json_escape));
+        };
+        const auto once = [](const std::string &l, const std::string &part) {
+            const size_t at = l.find(part);
+            return at != std::string::npos && l.find(part, at + 1) == std::string::npos;
+        };
+        const auto field = [](const std::string &l) {
+            std::map<std::string, std::string> j;
+            return parse_flat_json(l, &j) ? j["hud_map_when"] : std::string("(not parsed)");
+        };
+        hud_route_pass(gate, feeds, b.now, true, true, 1);
+        const std::string route = line(st());
+        MapFeeds plain(fc, false, false, 10);
+        const std::string always = line(plain.status("d"));
+        HudRoute g2;
+        hud_route_pass(g2, feeds, b.now, false, true, 1);
+        const std::string back = line(st());
+        ok("HR10 the status line: \"hud_map_when\" once, right after \"hud_keep_shown\", before \"turn_card\": route after "
+           "a pass in route, always by default and after a pass in always; parse_flat_json reads it back",
+           once(route, ",\"hud_keep_shown\":0,\"hud_map_when\":\"route\",\"turn_card\":") &&
+               once(route, "\"hud_map_when\"") && field(route) == "route" &&
+               once(always, ",\"hud_keep_shown\":0,\"hud_map_when\":\"always\",\"turn_card\":") &&
+               field(always) == "always" && once(back, ",\"hud_map_when\":\"always\",") && field(back) == "always");
+    }
+
+    {   /* HR11: the card with the gate */
+        Rig c(false, 6000, false, true, true, 480, 240);
+        c.feed.reset();
+        FeedConfig cc = fc;
+        cc.socket = c.path;
+        MapFeeds one(cc, false, true, 10, true);
+        one.set_stream(true, false, Picture::Shown);
+        HudRoute g;
+        int gd = 1;
+        bool shut = false, feed_gone = false, no_route = false, cam_no_map = false, bare = false;
+        const auto p11 = [&](int64_t now) {
+            one.set_hud_cam(cam, "ok");   /* each pass, as the loop does, before the gate */
+            const HudRoute::State was = g.state();
+            hud_route_pass(g, one, now, true, true, gd);
+            if (was == HudRoute::Hold && g.state() == HudRoute::None) {
+                shut = true;
+                feed_gone = !one.hud_feed();
+                const FeedStatus x = one.status("d");
+                no_route = x.hud_why == "no_route";
+                cam_no_map = x.hud_cam == "no_map";
+                service_round(c);
+                bare = layers_on(c, "hud") == 0;
+            }
+        };
+        gate_pump(c, one, 5000, &f, p11);
+        const crs::Layer *k = image_on(c, "hud");
+        const FeedStatus x = one.status("d");
+        const bool card = k && k->params.rect.x == 258 && k->params.rect.y == 62 && k->params.rect.w == 176 &&
+                          k->params.rect.h == 128 && video_on(c, "hud") && images_on(c, "hud") == 1 &&
+                          layers_on(c, "hud") == 2 && x.hud_cam == "on" && x.hud_card == "no_route";
+        gd = 0;
+        gate_pump(c, one, 31000, &f, p11);
+        ok("HR11 a camera alone, the gate open: the map and one card 176x128 at 258,62, hud_cam on, hud_card no_route; "
+           "the pass that closes it (Hold to None): map and card gone in the call, the first status no_route, hud_cam "
+           "no_map",
+           card && shut && feed_gone && no_route && cam_no_map && bare);
+    }
+
+    {   /* HR12: a camera never opens the gate */
+        Rig c(false, 6000, false, true, true, 480, 240);
+        c.feed.reset();
+        FeedConfig cc = fc;
+        cc.socket = c.path;
+        MapFeeds one(cc, false, true, 10, true);
+        one.set_stream(true, false, Picture::Shown);
+        HudRoute g;
+        logged_from(&seq, "");
+        bool never = true, hud_on = false;
+        HudCam near = cam;
+        std::vector<uint8_t> spare;
+        for (int64_t t = 0; t < 600000; t += 250) {
+            c.now += 250;
+            spare.assign(f.begin(), f.end());
+            one.offer(&spare, (uint64_t)c.now, c.now);
+            near.m = 50 + (unsigned)((t / 250) % 400);
+            one.set_hud_cam(near, "ok");
+            hud_route_pass(g, one, c.now, true, true, 0);
+            one.poll(c.now);
+            service_round(c);
+            never = never && !one.hud_feed() && layers_on(c, "hud") == 0 && g.state() == HudRoute::None;
+            hud_on = hud_on || logged_from(&seq, "hud: on");
+        }
+        hud_on = hud_on || logged_from(&seq, "hud: on");
+        ok("HR12 route, no route, a speed camera on every pass for 10 min: never a HUD feed, nothing on the HUD, no "
+           "\"hud: on\"",
+           never && !hud_on && one.status("d").hud_why == "no_route" && one.status("d").hud_cam == "no_map");
+    }
+}
+
 /* The same against the real renderer: another app's effect layer shown on
  * the HUD beside the map, as a Cat Clusters HUD theme: shared, named; gone
  * again: "". */
@@ -3912,6 +4286,7 @@ int main()
     hud_arrow_refused();
     hud_cam_plate();
     hud_why();
+    hud_route();
     hud_why_shared();
     hud_why_with_copy();
     hud_why_settling();

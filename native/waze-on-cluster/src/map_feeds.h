@@ -10,7 +10,8 @@
 // hud_others from the renderer's status text: apps_shown_on). 2026-12-18, DrStranger: a speed camera under the HUD's
 // arrow (set_hud_cam: Cat Clusters' hud_extras.json, hud_extras.h), the HUD card always the tall one where it fits,
 // its state in the status (hud_cam), hud_card on only with the arrow drawn; the status line (status_line, from
-// main.cpp).
+// main.cpp). 2026-12-18, DrStranger: the HUD map only while a navigation guides: the gate before the HUD's feed
+// (set_hud_route, hud_route.h), the status field hud_map_when.
 /* MapFeeds: the decoded map on the cluster, on the HUD, on both or on
  * neither, as the two settings say.
  *
@@ -22,6 +23,13 @@
  * wants_frames() is false: the capture decodes without pictures. With
  * feeds none of which is seen (MapFeed "Unseen"), unseen() is true: the
  * capture makes kUnseenFps pictures a second (picture_pace.h).
+ *
+ * With the HUD map only while a navigation guides (hud_map_when route,
+ * hud_route.h) the HUD's feed is there only while the HUD is on and the
+ * gate is open (set_hud_route): closed, nothing of it exists, its card
+ * (the arrow, a speed camera) neither, and the status says why (hud_why
+ * no_route, route_wait or route_soon, with hud_reason, hud_max_pct the
+ * last connected feed's). A camera never makes the feed.
  *
  * Each feed is its own connection to the cluster renderer and its own
  * layer, so each slot is asked for, held and released on its own. A new
@@ -121,8 +129,10 @@ public:
     using Source = woc::Source;
 
     /* base: the cluster's feed; cluster, hud: each on from the start, the
-     * HUD at hud_fps frames a second at most. */
-    MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps);
+     * HUD at hud_fps frames a second at most; hud_route: the HUD map only
+     * while a navigation guides (hud_map_when route), its gate closed until
+     * set_hud_route opens it, the status saying route_wait meanwhile. */
+    MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps, bool hud_route = false);
 
     /* The source the cluster shows from now on (the phone's from the
      * start), switched at once (the header's "Two sources"): the cluster's
@@ -144,6 +154,15 @@ public:
     /* The cluster and the HUD on or off, each at once. */
     void set_cluster(bool on);
     void set_hud(bool on);
+    /* The HUD setting. */
+    bool hud_on() const { return hud_on_; }
+    /* The HUD map's gate (hud_route.h), each pass: route, hud_map_when route
+     * (the status's hud_map_when); open, the HUD's feed is made while the
+     * HUD is on (as before); closed, it is not there (its connection closed
+     * at once: the renderer drops its layer and its card's, and lets the
+     * slot go), and while the HUD is on the status's hud_why and
+     * hud_reason are why and reason. */
+    void set_hud_route(bool route, bool open, const std::string &why, const std::string &reason);
     /* A feed takes frames: the cluster's, or the HUD's with its layer made
      * and not disabled; the copy's, the cluster's only. */
     bool wants_frames(Source s = Source::Phone) const;
@@ -311,6 +330,12 @@ private:
     FeedConfig base_;
     unsigned hud_fps_;
     bool cluster_on_, hud_on_;
+    /* the HUD map's gate (set_hud_route): hud_map_when route, open, why
+     * and reason while closed; the widest of the HUD the last connected HUD
+     * feed knew, for the status while the gate keeps the feed away */
+    bool route_, gate_open_;
+    std::string gate_why_ = "route_wait", gate_reason_;
+    unsigned hud_max_last_ = 0;
     std::unique_ptr<MapFeed> cluster_, hud_;
     std::vector<uint8_t> copy_;   /* a picture on its way from one feed to the other */
     uint64_t id_[2] = {0, 0};     /* each source's newest frame's */

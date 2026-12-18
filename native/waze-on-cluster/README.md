@@ -268,7 +268,8 @@ one flat JSON object of version 1, the camera's kind (a point, an
 average-speed section ahead or inside it, a zone ahead or inside it), its
 type, limit, distance, the section's average and how far over the limit
 the car is. While the phone's map is on the HUD, the card draws it in its
-bottom 176x52, under the arrow, or alone without a route: the limit in a
+bottom 176x52, under the arrow, or alone without a route (with
+`hud_map_when` `route`, only while the map is there): the limit in a
 red ring (without one, a traffic light for a red light, a stretch of road
 for a zone, a camera otherwise; never a camera's sign in a zone, as in
 France, where that is not allowed), then on the first line the distance
@@ -300,6 +301,28 @@ Cat Clusters theme shows it). With a camera on the HUD there can be two
 speed limits on it: BMW's sign at the left, which the car read from the
 road, and the ring at the right, from the database; the sign on the road
 is the one that counts.
+
+**The HUD map only with a route.** With `hud_map_when = route` (the app's
+`{"cmd":"hud_map","when":"route"}`, kept in `hud_route_state_file`) the HUD
+map is there only while a navigation guides: the Guidance service's
+`guidanceState` calculating or active, or its `guidingProvider` naming a
+phone (`src/guided_card.h`), as the turn card reads it. Without a route the
+render has nothing on the HUD, no connection and no layer, so BMW's own HUD
+content or another app's HUD theme has it, and `hud_why` says `no_route`.
+Without a route there is no HUD card either, so no speed camera under it:
+the app that writes hud_extras.json shows the camera in its own HUD layout
+then; the camera never brings the map. A route's start is said first:
+`route_soon` for 3 s, still with nothing on the HUD, then the map, so an app
+that draws on the HUD without a route can step aside before the map comes;
+`status.json` is written at once when this changes. The guiding's end keeps
+the map 30 s (a stopover, a recalculation, CarPlay coming back after a
+restart), and a route that ends within its 3 s never shows the map. Until
+the guiding is known (`route_wait`, after the render starts or the Guidance
+service goes) there is no map, for 60 s at most; not known by then, or with
+`guidance = 0` or without vsomeip, the map shows as with `always`. While the
+map shows, a guiding not known keeps it. `always`, the default, is the map
+as before 0.19. Each status line carries the choice, `hud_map_when`
+(`src/hud_route.h`).
 
 **Turn fields.** Every status line (and `status.json`) has the
 navigation's next manoeuvre, for an app that draws its own turn sign (a
@@ -424,8 +447,11 @@ frame on its way: at the phone's first picture, at each step of the HUD's
 size), `blank`, `frozen`, `slot_stock`
 and `slot_foreign` (BMW's own content or another app holds the HUD's
 slot), `under_alert` (under an exclusive layer, as Cat Clusters' HUD
-probe's), `waiting`, `stalled` (no frames for `idle_ms`), or `shared`: the
-map shows, and another app's layers show on the HUD too (`hud_others`
+probe's), `waiting`, `stalled` (no frames for `idle_ms`), `no_route`,
+`route_wait` and `route_soon` (`hud_map_when` `route`: no route, the
+guiding not known yet, a route started and the map comes in 3 s; "The HUD
+map only with a route"), or `shared`: the map shows, and another app's
+layers show on the HUD too (`hud_others`
 names them, from cluster-render's status text; a Cat Clusters HUD theme's
 dark pixels are clear glass over the map). `hud_reason` has the reason in
 English; for `stream_lost` it says which: `Stream lost: the stream arrives
@@ -461,9 +487,10 @@ Settings are in `waze-on-cluster.conf` (documented inline), which each
 install writes anew. Besides it and the command line (the Android Auto
 crop, PATCH.md), the service reads only the app's saved choices
 (`/var/opt/waze-on-cluster/map.state.conf`, the turn-box setting, the turn
-card's and the copy of the centre screen's) and the opt-in settings in
-`/var/opt/waze-on-cluster/features.conf`. On the cluster the map goes on its
-map slot, or into a hosting app's scene or theme.
+card's, the copy of the centre screen's and the HUD map's `hud_map_when`)
+and the opt-in settings in `/var/opt/waze-on-cluster/features.conf`. On the
+cluster the map goes on its map slot, or into a hosting app's scene or
+theme.
 
 `/var/opt/waze-on-cluster/waze-on-cluster.local.conf`, which versions up to
 0.10.9 read, is not read; it stays on the unit for a downgrade, and the log
@@ -984,4 +1011,6 @@ view and its one-time reset ("Choices"); why the HUD has no map ("Why the
 HUD has no map"). 2026-12-16, DrStranger: CarPlay restarted alone at an
 app's confirmed request ("Using it"). 2026-12-18, DrStranger: a speed
 camera of Cat Clusters under the HUD's turn arrow, the HUD card always the
-tall one where it fits ("A speed camera under the arrow").
+tall one where it fits ("A speed camera under the arrow"). 2026-12-18,
+DrStranger: the HUD map only while a navigation guides ("The HUD map only
+with a route").

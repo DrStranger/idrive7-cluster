@@ -9,6 +9,8 @@
 // mirror_dx and mirror_dy; the snapshot taken during the copy. 2026-12-16, DrStranger: why the HUD map is not
 // shown in the status (hud_why, hud_reason, hud_others: hud_why_fields); the free map's zoom around its car.
 // 2026-12-18, DrStranger: the speed camera under the HUD's arrow in the status (hud_cam).
+// 2026-12-18, DrStranger: the HUD map only while a navigation guides: its command (hud_map), the status's
+// hud_map_when and hud_why's no_route, route_wait and route_soon.
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -21,6 +23,8 @@
  *                  {"cmd":"turn_card","mode":"off"|"bottom"|"top"}  the turn card over the map (turn_card_setting.h)
  *                  {"cmd":"turn_card","hud":"0"|"1"}  the HUD's turn arrow over the HUD map off or on
  *                  (render_hud_card; kept in turn_card_state_file; mode and hud may come together)
+ *                  {"cmd":"hud_map","when":"always"|"route"}  the HUD map whenever the HUD is
+ *                  on, or only while a navigation guides (hud_route.h); kept (hud_route_state_file)
  *                  {"cmd":"maneuver","kind":...,"distance":...,"road":...,"exit":...}  what the card shows
  *                  (turn_card.h's kinds; "exit": a roundabout's, in degrees); kind "none": nothing
  *                  {"cmd":"mirror","mode":"off"|"carplay"}  the copy of the centre screen (mirror.h)
@@ -48,11 +52,12 @@
  *                  it waits: the wait starts again
  *   tool -> owner  {"ev":"status",...,"hide_bmw_guidance":0|1,"guide_disabled":0|1,
  *                   "cluster":0|1,"hud":0|1,"hud_state":"off"|"disabled"|"idle"|"starting"|"showing"|...,
- *                   "hud_why":""|"off"|"disabled"|"no_renderer"|"refused"|"no_phone_stream"|
- *                   "stream_lost"|"no_picture"|"blank"|"frozen"|"slot_stock"|"slot_foreign"|
- *                   "under_alert"|"waiting"|"stalled"|"shared","hud_reason":...,["hud_others":...,]
- *                   "hud_width_pct":...,["hud_max_pct":...,]"hud_x":...,"hud_y":...,
+ *                   "hud_why":""|"off"|"disabled"|"no_route"|"route_wait"|"route_soon"|"no_renderer"|
+ *                   "refused"|"no_phone_stream"|"stream_lost"|"no_picture"|"blank"|"frozen"|"slot_stock"|
+ *                   "slot_foreign"|"under_alert"|"waiting"|"stalled"|"shared","hud_reason":...,
+ *                   ["hud_others":...,]"hud_width_pct":...,["hud_max_pct":...,]"hud_x":...,"hud_y":...,
  *                   "hud_width_asked":...,"hud_x_asked":...,"hud_y_asked":...,"hud_keep_shown":0|1,
+ *                   "hud_map_when":"always"|"route",
  *                   "turn_card":"off"|"bottom"|"top",["turn_card_blocked":...,]
  *                   "hud_turn_card":0|1,"hud_card":"on"|"off"|"no_route"|"no_map",
  *                   "hud_cam":"on"|"none"|"no_room"|"no_map"|"stale"|"absent"|"bad",
@@ -74,6 +79,13 @@
  *                  what the stream is ("the stream arrives with nothing decoded since HH:MM:SS",
  *                  a start missed; "the decoder gave up its sequence at ..."); hud_others: those
  *                  other apps, only while there are any;
+ *                  no_route, route_wait, route_soon: hud_map_when route and none of the
+ *                  render on the HUD (no route, guiding not known yet, a route started and
+ *                  the map comes in 3 s): nothing of the render goes on the HUD before
+ *                  route_soon has stood that long, and the map leaves before no_route is said;
+ *                  hud_map_when: the HUD map whenever the HUD is on (always) or only while a
+ *                  navigation guides (route, hud_route.h), in every line; no field from a render
+ *                  before 0.19;
  *                  hud_turn_card: the HUD's turn arrow's setting; hud_card: where it is, drawn
  *                  over the HUD map (on), off by the setting, no manoeuvre over a HUD map that
  *                  would take it (no_route; also with a camera alone under no arrow), or no HUD

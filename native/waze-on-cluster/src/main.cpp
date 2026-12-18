@@ -15,6 +15,8 @@
 // 2026-12-18, DrStranger: the speed camera of Cat Clusters' hud_extras.json under the HUD's arrow (hud_extras.h,
 // hud_extras_path), read each pass, and where it is in the status line (hud_cam, after hud_card); the status
 // line itself (status_line) moved to map_feeds.cpp, where map_feed_test reads it.
+// 2026-12-18, DrStranger: the HUD map only while a navigation guides (hud_map_when; hud_route.h): its command,
+// setting and gate, status.json written at once when it changes.
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -59,6 +61,7 @@
 #include "opt_in.h"
 #include "guide_setting.h"
 #include "hud_extras.h"
+#include "hud_route.h"
 #include "cluster_nav_view.h"
 #include "guidance_link.h"
 #include "turn_card_setting.h"
@@ -97,8 +100,9 @@ const char kUnreadLocalConf[] = "/var/opt/waze-on-cluster/waze-on-cluster.local.
 
 class Server : public Control::Handler {
 public:
-    Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, Mirror *mirror, Snapshot *snapshot)
-        : feeds_(feeds), guide_(guide), card_(card), mirror_(mirror), snapshot_(snapshot)
+    Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, HudRouteSetting *route_set, Mirror *mirror,
+           Snapshot *snapshot)
+        : feeds_(feeds), guide_(guide), card_(card), route_set_(route_set), mirror_(mirror), snapshot_(snapshot)
     {
     }
     void set_control(Control *c) { control_ = c; }
@@ -106,6 +110,8 @@ public:
     /* cluster and hud turn the map on each off or on ("on"), hud also sizes
      * and places the HUD's; the map itself comes and goes with the stream.
      * guide is the app's switch for BMW's turn box (guide_setting.h);
+     * hud_map the HUD map always or only while a navigation guides
+     * (hud_route.h: the loop's next gate step takes it);
      * mirror the copy of the centre screen's choices (mirror.h); snapshot
      * one JPEG of the centre screen (snapshot.h), the copy's grabber held
      * meanwhile. */
@@ -193,6 +199,12 @@ public:
                 log_warn("mirror: no copy of the centre screen here (mirror_fifo is empty)");
         } else if (cmd == "snapshot") {
             snapshot_->request(now_ms());
+        } else if (cmd == "hud_map" && msg.count("when")) {
+            if (route_set_->set(msg.at("when")))
+                log_info("hud map: %s", route_set_->route() ? "only while a navigation guides (hud_map_when route)"
+                                                            : "always (hud_map_when always)");
+            else
+                log_warn("hud map: when must be always or route, not %s", msg.at("when").c_str());
         } else {
             log_warn("control: unknown or malformed command %s", cmd.c_str());
         }
@@ -261,6 +273,7 @@ private:
     MapFeeds *feeds_;
     GuideSetting *guide_;
     TurnCardSetting *card_;
+    HudRouteSetting *route_set_;
     Mirror *mirror_;
     Snapshot *snapshot_;
     CardChoice choice_;
@@ -386,7 +399,12 @@ int serve(Config cfg)
 
     std::string err;
     VideoProducer producer(vc);
-    MapFeeds feed(fc, cfg.num("cluster") == 1, cfg.num("hud") == 1, (unsigned)cfg.num("hud_fps"));
+    /* The HUD map always, or only while a navigation guides (hud_route.h):
+     * the app's choice, and the gate before the HUD's feed, closed from the
+     * start in route (route_wait) until the loop's first step. */
+    HudRouteSetting route_set(cfg.str("hud_map_when"), cfg.str("hud_route_state_file"));
+    HudRoute hud_route;
+    MapFeeds feed(fc, cfg.num("cluster") == 1, cfg.num("hud") == 1, (unsigned)cfg.num("hud_fps"), route_set.route());
     /* The copy of the centre screen: none of it without mirror_fifo, or with
      * a key of it out of range (never the phone's map). */
     std::unique_ptr<Mirror> mirror;
@@ -414,7 +432,7 @@ int serve(Config cfg)
     /* The speed camera Cat Clusters asks the HUD for (hud_extras.h): its
      * file read at most every 250 ms, its freshness each pass; "" none. */
     HudExtras extras(cfg.str("hud_extras_path"));
-    Server server(&feed, &guide, &card, mirror.get(), &snapshot);
+    Server server(&feed, &guide, &card, &route_set, mirror.get(), &snapshot);
     Control control(&server);
     server.set_control(&control);
     if (!control.listen(cfg.str("socket_path"), (unsigned)std::strtoul(cfg.str("socket_mode").c_str(), nullptr, 8),
@@ -424,8 +442,9 @@ int serve(Config cfg)
     }
     /* The navigation's manoeuvres, read once the turn card, the HUD's
      * turn arrow, a theme's window hosting the map (whose turn sign reads
-     * the status line's turn fields) or the copy of the centre screen
-     * (whose map crop follows CarPlay's guiding) is first on (the loop
+     * the status line's turn fields), the copy of the centre screen
+     * (whose map crop follows CarPlay's guiding) or the HUD map only while
+     * a navigation guides (hud_route.h) is first on (the loop
      * starts it; after the signal mask: vsomeip's threads leave SIGINT and
      * SIGTERM to sig_fd), and kept from then on. */
     GuidanceLink guidance;
@@ -460,7 +479,8 @@ int serve(Config cfg)
     for (;;) {
         if (!guidance_tried && (card.mode() != TurnCardSetting::Off || card.hud() ||
                                 (feed.cluster() && feed.cluster()->hosted()) ||
-                                (mirror && mirror->setting().mode_now(now_ms()) != MirrorMode::Off))) {
+                                (mirror && mirror->setting().mode_now(now_ms()) != MirrorMode::Off) ||
+                                route_set.route())) {
             guidance_tried = true;
             guided = guidance.start(&err);
             if (!guided)
@@ -482,8 +502,12 @@ int serve(Config cfg)
          * renderer's socket and each scale worker's eventfd; otherwise poll
          * every 250 ms while active or disconnected, and every 1000 ms while
          * idle and connected (250 ms while a manoeuvre is held: status.json
-         * each second). */
-        const int64_t wake = feed.wake_in_ms(now_ms());
+         * each second); never past the HUD map's gate's next step
+         * (hud_route.h: route_soon's 3 s, the map kept 30 s, 60 s waiting). */
+        int64_t wake = feed.wake_in_ms(now_ms());
+        const int64_t gw = hud_route.wake_in_ms(now_ms());
+        if (gw >= 0 && (wake < 0 || gw < wake))
+            wake = gw;
         const int base_poll = (!active && feed.connected() && !server.turn_held()) ? 1000 : 250;
         int n = poll(p.data(), p.size(), wake >= 0 && wake < base_poll ? (int)wake : base_poll);
         if (n < 0 && errno != EINTR)
@@ -507,6 +531,15 @@ int serve(Config cfg)
         /* the camera under the HUD's arrow, gone as soon as its file is stale */
         const char *extras_state = extras.state(now);
         feed.set_hud_cam(extras.cam(), extras_state);
+        /* the HUD map only while a navigation guides (hud_map_when route):
+         * the gate's step after the camera (a feed it makes draws this
+         * pass's) and before the status (a closing gate drops the HUD's feed
+         * and its card first); a link not tried yet counts as one whose
+         * guiding is not known yet */
+        const HudRoute::Out route = hud_route_pass(hud_route, feed, now, route_set.route(), guided || !guidance_tried,
+                                                   guided ? guidance.guiding() : -1);
+        if (route.note)
+            log_info("hud map: %s", route.note);
         uint64_t id = 0;
         bool same = false;
         OutputPart part;
@@ -588,7 +621,7 @@ int serve(Config cfg)
         last_stream_lost = st.stream_lost;
         const bool status_write_due = last_status_write < 0 || now - last_status_write >= 1000;
         const bool status_due = last_status_report < 0 || now - last_status_report >= 500 ||
-                                control_ev || renderer_ev || stream_changed || status_write_due;
+                                control_ev || renderer_ev || stream_changed || status_write_due || route.changed;
         if (status_due) {
             const FeedStatus fs =
                 feed.status(producer.decode_status(), producer.stream_reason(), producer.stream_detail());
@@ -615,6 +648,13 @@ int serve(Config cfg)
             last_status_report = now;
         } else {
             server.report_logs();
+        }
+        /* the HUD map's gate changed: status.json at once, not in the
+         * second's block, so an app drawing on the HUD steps aside before the
+         * map comes (route_soon, kSoonMs ahead) */
+        if (hud_route_write_now(route.changed, status, last_status_json)) {
+            write_sibling_file(cfg.str("fifo_path"), "status.json", status);
+            last_status_json = status;
         }
         if (status_write_due) {
             FrameTally::Minute m;
