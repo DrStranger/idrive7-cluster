@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+The HUD card shows a speed camera from Cat Clusters under the turn arrow,
+and alone without a route, while the phone's map is on the HUD: the
+camera's limit in a red ring, the distance and, for average-speed sections
+and zones, the average or the stretch left, coloured by how far over the
+limit the car is. It reads /dev/shm/cat-clusters/hud_extras.json, a flat
+file Cat Clusters 0.33 writes, no older than its ttl; a stale or missing
+file draws nothing. The HUD card is now always 176x128 so the arrow never
+blinks when a camera comes or goes; every status carries `hud_cam`.
+
 ## 0.17.0
 
 patchd restarts CarPlay alone when an app asks (`carplay-restart`), so a

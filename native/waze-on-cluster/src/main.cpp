@@ -12,6 +12,9 @@
 // the copy is on too), the snapshot taken during the copy (its grabber held while the snapshot is due or taken).
 // 2026-12-16, DrStranger: why the HUD map is not shown in the status line (hud_why, hud_reason with the phone's
 // stream's detail, hud_others), the status logged at each change of the HUD's, with a plain line of it.
+// 2026-12-18, DrStranger: the speed camera of Cat Clusters' hud_extras.json under the HUD's arrow (hud_extras.h,
+// hud_extras_path), read each pass, and where it is in the status line (hud_cam, after hud_card); the status
+// line itself (status_line) moved to map_feeds.cpp, where map_feed_test reads it.
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -55,6 +58,7 @@
 #include "control.h"
 #include "opt_in.h"
 #include "guide_setting.h"
+#include "hud_extras.h"
 #include "cluster_nav_view.h"
 #include "guidance_link.h"
 #include "turn_card_setting.h"
@@ -90,45 +94,6 @@ namespace {
 /* The local conf earlier versions read, kept on the unit for a downgrade.
  * This version does not read it. */
 const char kUnreadLocalConf[] = "/var/opt/waze-on-cluster/waze-on-cluster.local.conf";
-
-/* turn_card_blocked: why the turn card gets no manoeuvres
- * (cluster_nav_view.h), "" when nothing keeps them away; mirror: the copy
- * of the centre screen's fields (Mirror::status_fields), "" without it;
- * snapshot: the snapshot's (Snapshot::status_fields), always; turn: the
- * navigation's manoeuvre's (TurnStatus::fields), always. */
-std::string status_line(const FeedStatus &s, const char *turn_card, const char *turn_card_blocked,
-                        const std::string &mirror, const std::string &snapshot, const std::string &turn)
-{
-    return "{\"ev\":\"status\",\"state\":" + json_escape(s.state) + ",\"target\":" + json_escape(s.target) +
-           ",\"page\":" + json_escape(s.page) + ",\"reason\":" + json_escape(s.reason) +
-           ",\"upload_cap_kb_per_s\":" + std::to_string(s.upload_cap_kb) +
-           ",\"upload_reason\":" + json_escape(s.upload_reason) +
-           ",\"hide_bmw_guidance\":" + (s.guide_hold ? "1" : "0") +
-           ",\"guide_disabled\":" + (s.guide_disabled ? "1" : "0") +
-           ",\"cluster\":" + (s.cluster ? "1" : "0") +
-           ",\"hud\":" + (s.hud ? "1" : "0") + ",\"hud_state\":" + json_escape(s.hud_state) +
-           /* why the HUD map is not shown ("" while it is), its reason, other apps on the HUD */
-           hud_why_fields(s.hud_why, s.hud_reason, s.hud_others) +
-           ",\"hud_width_pct\":" + std::to_string(s.hud_width_pct) +
-           /* only once the HUD's size is known */
-           (s.hud_max_pct ? ",\"hud_max_pct\":" + std::to_string(s.hud_max_pct) : std::string()) +
-           ",\"hud_x\":" + std::to_string(s.hud_offset_x) + ",\"hud_y\":" + std::to_string(s.hud_offset_y) +
-           /* as asked: what the settings say, which a HUD may hold to less */
-           ",\"hud_width_asked\":" + std::to_string(s.hud_width_asked) +
-           ",\"hud_x_asked\":" + std::to_string(s.hud_x_asked) + ",\"hud_y_asked\":" + std::to_string(s.hud_y_asked) +
-           ",\"hud_keep_shown\":" + (s.hud_keep_shown ? "1" : "0") +
-           ",\"turn_card\":" + json_escape(turn_card) +
-           /* only while a cluster setting keeps the card's manoeuvres away */
-           (*turn_card_blocked ? ",\"turn_card_blocked\":" + json_escape(turn_card_blocked) : std::string()) +
-           /* the HUD's turn arrow: its setting and where it is; the navigation's manoeuvre */
-           ",\"hud_turn_card\":" + (s.hud_turn_card ? "1" : "0") + ",\"hud_card\":" + json_escape(s.hud_card) + turn +
-           /* only while hosted: otherwise the line is as it always was */
-           (s.hosted ? ",\"hosted\":1" : "") +
-           /* only with the copy of the centre screen (mirror_fifo set) */
-           mirror +
-           /* the snapshot of the centre screen: in every line */
-           snapshot + "}";
-}
 
 class Server : public Control::Handler {
 public:
@@ -446,6 +411,9 @@ int serve(Config cfg)
     TurnCardSetting card(cfg.str("turn_card"), cfg.str("turn_card_state_file"), cfg.str("hud_turn_card"));
     feed.set_turn_card(card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
     feed.set_hud_card(card.hud());
+    /* The speed camera Cat Clusters asks the HUD for (hud_extras.h): its
+     * file read at most every 250 ms, its freshness each pass; "" none. */
+    HudExtras extras(cfg.str("hud_extras_path"));
     Server server(&feed, &guide, &card, mirror.get(), &snapshot);
     Control control(&server);
     server.set_control(&control);
@@ -536,6 +504,9 @@ int serve(Config cfg)
             server.set_guided(next);
         const int64_t now = now_ms();
         server.tick(now);
+        /* the camera under the HUD's arrow, gone as soon as its file is stale */
+        const char *extras_state = extras.state(now);
+        feed.set_hud_cam(extras.cam(), extras_state);
         uint64_t id = 0;
         bool same = false;
         OutputPart part;

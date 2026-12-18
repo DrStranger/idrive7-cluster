@@ -7,7 +7,10 @@
 // kept through its host's short gap (kHostGraceMs). 2026-12-15, DrStranger: the HUD's turn arrow over the
 // HUD map (set_hud_card, card_has_hud_map), whatever the cluster shows, its setting and state in the status.
 // 2026-12-16, DrStranger: why the HUD map is not shown (hud_why, hud_reason with the stream's detail,
-// hud_others from the renderer's status text: apps_shown_on).
+// hud_others from the renderer's status text: apps_shown_on). 2026-12-18, DrStranger: a speed camera under the HUD's
+// arrow (set_hud_cam: Cat Clusters' hud_extras.json, hud_extras.h), the HUD card always the tall one where it fits,
+// its state in the status (hud_cam), hud_card on only with the arrow drawn; the status line (status_line, from
+// main.cpp).
 /* MapFeeds: the decoded map on the cluster, on the HUD, on both or on
  * neither, as the two settings say.
  *
@@ -180,11 +183,26 @@ public:
      * live there (MapFeed::set_card). The HUD shows the phone's map only,
      * so the arrow stays while the cluster shows the copy. Kept for a HUD
      * feed made later. The status says the setting (hud_turn_card) and
-     * where the arrow is (hud_card): on, off (the setting), no_route (the
-     * map shown, no manoeuvre) or no_map (no HUD map shown and live for
-     * it). */
+     * where the arrow is (hud_card): on (the arrow drawn), off (the
+     * setting), no_route (the map shown, no manoeuvre: a camera alone has
+     * no arrow either) or no_map (no HUD map shown and live for it). */
     void set_hud_card(bool on);
     bool hud_card() const { return hud_card_on_; }
+    /* The speed camera another app asks for under the arrow (hud_extras.h:
+     * Cat Clusters' hud_extras.json; kind None: none) and the reader's state
+     * (absent, bad, stale or ok), each pass of the main loop: the card is
+     * there while the arrow is or a camera is, over a live HUD map, and it
+     * is the tall card wherever that fits (hud_card_place), so a camera
+     * that comes or goes changes its pixels and never its layer; where only
+     * the arrow's card fits, the arrow alone and no camera. The status says
+     * where the camera is (hud_cam), the first that holds: no_room (the HUD
+     * map shown and the tall card does not fit this HUD, whatever the file
+     * says, so an app that draws the camera itself when there is no room
+     * here does not flip between the two), no_map (a camera, no HUD map
+     * shown and live for it), the reader's stale, absent or bad, on (the
+     * camera drawn), none (the file fresh, no camera). */
+    void set_hud_cam(const HudCam &c, const std::string &reader = "ok");
+    const HudCam &hud_cam() const { return cam_; }
 
     /* For poll(): each feed's renderer socket and scale-worker wakeup fd, appended. */
     size_t poll_fds(std::vector<pollfd> *fds) const;
@@ -271,9 +289,12 @@ private:
     void send_card();
     void send_cluster_card();
     void send_hud_card();
-    /* Where the HUD's arrow goes now (w 0: none): on, a manoeuvre, a map
-     * for it and a place on the HUD's size. */
+    /* Where the HUD's card goes now (w 0: none): the arrow (on and a
+     * manoeuvre) or a camera, a map for it and a place on the HUD's size;
+     * a camera alone only where the tall card fits. */
     HudCardPlace hud_card_wanted() const;
+    /* The arrow to draw: on and a manoeuvre. */
+    bool hud_arrow() const { return hud_card_on_ && maneuver_.kind != Maneuver::None; }
     /* Each poll: the HUD's arrow sent again when where it goes changed (a
      * hello of another size, the HUD's renderer connected). */
     void follow_hud_card();
@@ -314,9 +335,25 @@ private:
     Maneuver maneuver_;
     std::vector<uint8_t> card_;
     bool hud_card_on_ = true;
-    HudCardPlace hud_card_at_;      /* where the HUD's arrow was last sent (w 0: none) */
+    HudCardPlace hud_card_at_;      /* where the HUD's card was last sent (w 0: none) */
     std::vector<uint8_t> hud_card_;
+    /* the speed camera under the arrow (set_hud_cam), the reader's state,
+     * and what the card last sent has in it */
+    HudCam cam_;
+    std::string cam_reader_ = "absent";
+    bool hud_card_arrow_ = false, hud_card_cam_ = false;
 };
+
+/* The status line of the control socket (control.h, "tool -> owner") for
+ * s: turn_card, the cluster's turn card's setting; turn_card_blocked, why
+ * the turn card gets no manoeuvres (cluster_nav_view.h), "" when nothing
+ * keeps them away; mirror, the copy of the centre screen's fields
+ * (Mirror::status_fields), "" without it; snapshot, the snapshot's
+ * (Snapshot::status_fields), always; turn, the navigation's manoeuvre's
+ * (TurnStatus::fields), always. Here and not in main.cpp so that a test
+ * reads the line itself (map_feed_test: hud_cam right after hud_card). */
+std::string status_line(const FeedStatus &s, const char *turn_card, const char *turn_card_blocked,
+                        const std::string &mirror, const std::string &snapshot, const std::string &turn);
 
 }  // namespace woc
 

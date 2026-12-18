@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: --hud, the HUD's turn arrows
-// (render_hud_card), at scale 1 (the F Series HUD's) or another (--hud=1.333: the 800x480 HUD's).
+// (render_hud_card), at scale 1 (the F Series HUD's) or another (--hud=1.333: the 800x480 HUD's). 2026-12-18,
+// DrStranger: --cam, the tall HUD cards with a speed camera under the arrow (or alone), --cam=S at scale S.
 /* Writes every kind of turn card, over a map-coloured ground, as one PAM
  * picture (RGB_ALPHA), to look at the drawing; "compact" the compact cards
  * (below the arrow), "eta" each with an arrival time and a time left, under
  * an hour on some and over on others; "scripts" the road names in the
  * scripts the road font's packs draw (fonts/ in this tree), before and after
  * a cut; "--hud" the HUD's turn arrows instead (render_hud_card, its plate
- * black as the HUD shows it), "--hud=S" at scale S:
+ * black as the HUD shows it), "--hud=S" at scale S; "--cam" the tall HUD
+ * cards with a speed camera (the arrow over a point in each tone, the
+ * camera alone, an average-speed section ahead and inside, a zone ahead,
+ * inside and as a circle, mobile cameras, no limit: a traffic light, a
+ * camera, a stretch of road), "--cam=S" at scale S:
  *
  *   make build/host/turn_card_preview && build/host/turn_card_preview [compact] [eta] [scripts] [--hud[=S]] > cards.pam
+ *   build/host/turn_card_preview --cam[=S] > cams.pam
  */
 #include <cstdio>
 #include <cstdlib>
@@ -23,15 +29,16 @@ using namespace woc;
 
 int main(int argc, char **argv)
 {
-    bool compact = false, eta = false, scripts = false, hud = false;
+    bool compact = false, eta = false, scripts = false, hud = false, cam = false;
     float scale = 1;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         compact = compact || a == "compact";
         eta = eta || a == "eta";
         scripts = scripts || a == "scripts";
-        if (a == "--hud" || a.compare(0, 6, "--hud=") == 0) {
+        if (a == "--hud" || a.compare(0, 6, "--hud=") == 0 || a == "--cam" || a.compare(0, 6, "--cam=") == 0) {
             hud = true;
+            cam = cam || a.compare(0, 5, "--cam") == 0;
             if (a.size() > 6)
                 scale = std::strtof(a.c_str() + 6, nullptr);
             if (!(scale > 0.25f && scale < 8))
@@ -40,8 +47,72 @@ int main(int argc, char **argv)
     }
     card_pack_dir(WOC_FONTS);
     unsigned cw = kTurnCardW, ch = compact ? kTurnCardCompactH : kTurnCardH;
-    if (hud)
+    if (cam)
+        hud_card_size_tall(scale, &cw, &ch);
+    else if (hud)
         hud_card_size(scale, &cw, &ch);
+    /* the tall HUD cards: a manoeuvre (kind None: none) over a camera */
+    struct CamCase {
+        Maneuver::Kind kind;
+        const char *dist;
+        HudCam::Kind cam;
+        const char *type;
+        unsigned lim, m, avg, over;
+        char tone;
+    } cam_cases[] = {
+        {Maneuver::Right, "200 m", HudCam::Point, "fixed", 60, 350, 0, 0, 'n'},
+        {Maneuver::Right, "200 m", HudCam::Point, "fixed", 60, 350, 0, 4, 'a'},
+        {Maneuver::Left, "1,5 km", HudCam::Point, "fixed", 130, 1200, 0, 22, 'r'},
+        {Maneuver::None, "", HudCam::Point, "red_light", 50, 150, 0, 0, 'n'},
+        {Maneuver::Straight, "2 km", HudCam::AvgAhead, "average_section", 90, 600, 0, 0, 'n'},
+        {Maneuver::None, "", HudCam::Avg, "average_section", 90, 4200, 97, 0, 'a'},
+        {Maneuver::None, "", HudCam::Avg, "average_section", 80, 0, 123, 0, 'r'},
+        {Maneuver::None, "", HudCam::ZoneAhead, "zone", 50, 300, 0, 0, 'n'},
+        {Maneuver::KeepRight, "800 m", HudCam::Zone, "zone", 70, 1200, 0, 12, 'a'},
+        {Maneuver::None, "", HudCam::Zone, "zone", 0, 0, 0, 0, 'n'},
+        {Maneuver::None, "", HudCam::Zone, "mobile_zone", 0, 0, 0, 0, 'n'},
+        {Maneuver::None, "", HudCam::Zone, "mobile_zone", 100, 0, 0, 8, 'r'},
+        {Maneuver::None, "", HudCam::Point, "red_light", 0, 90, 0, 0, 'n'},
+        {Maneuver::Roundabout, "100 m", HudCam::Point, "fixed", 0, 12345, 0, 0, 'n'},
+    };
+    if (cam) {
+        const int n = sizeof cam_cases / sizeof cam_cases[0], cols = 4, pad = 12;
+        const int rows = (n + cols - 1) / cols;
+        const int W = cols * (int)cw + (cols + 1) * pad, H = rows * (int)ch + (rows + 1) * pad;
+        std::vector<uint8_t> img((size_t)W * H * 4);
+        for (int i = 0; i < W * H; i++) {
+            img[i * 4] = 92, img[i * 4 + 1] = 110, img[i * 4 + 2] = 96, img[i * 4 + 3] = 255;
+        }
+        for (int k = 0; k < n; k++) {
+            const CamCase &cc = cam_cases[k];
+            Maneuver m;
+            m.kind = cc.kind;
+            m.exit_deg = 90;
+            m.distance = cc.dist;
+            HudCam c;
+            c.kind = cc.cam;
+            c.type = cc.type;
+            c.lim = cc.lim;
+            c.m = cc.m;
+            c.avg = cc.avg;
+            c.over = cc.over;
+            c.tone = cc.tone;
+            std::vector<uint8_t> card;
+            render_hud_card(m, c, &card, scale);
+            const int ox = pad + (k % cols) * ((int)cw + pad), oy = pad + (k / cols) * ((int)ch + pad);
+            for (unsigned y = 0; y < ch; y++)
+                for (unsigned x = 0; x < cw; x++) {
+                    const uint8_t *s = &card[(y * cw + x) * 4];
+                    uint8_t *d = &img[((size_t)(oy + y) * W + ox + x) * 4];
+                    const float a = s[3] / 255.0f;
+                    for (int ci = 0; ci < 3; ci++)
+                        d[ci] = (uint8_t)(s[ci] * a + d[ci] * (1 - a) + 0.5f);
+                }
+        }
+        std::printf("P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", W, H);
+        std::fwrite(img.data(), 1, img.size(), stdout);
+        return 0;
+    }
     struct Case {
         Maneuver::Kind kind;
         int exit;

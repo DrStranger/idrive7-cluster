@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: the copy of the centre screen's keys
 // (mirror_*) and their ranges (mirror_keys_error). 2026-12-15, DrStranger: hud_turn_card, the HUD's turn arrow.
-// 2026-12-15, DrStranger: mirror_crop map by default.
+// 2026-12-15, DrStranger: mirror_crop map by default. 2026-12-18, DrStranger: hud_extras_path, Cat Clusters'
+// hud_extras.json (the speed camera under the HUD's arrow).
 #include "keys.h"
 
 #include <cstdio>
@@ -41,6 +42,9 @@ void define_keys(cld::Config *cfg)
     /* The HUD's turn arrow over the HUD map (turn_card_setting.h); the
      * app's choice in turn_card_state_file replaces it. */
     cfg->define("hud_turn_card", "1");
+    /* The file another app keeps fresh with what the HUD shows beside the
+     * map, the speed camera under its arrow (hud_extras.h); "": none read. */
+    cfg->define("hud_extras_path", "/dev/shm/cat-clusters/hud_extras.json");
     /* The turn card's manoeuvres from the navigation's route box
      * (guidance_link.h); 0: the app's example only. */
     cfg->define("guidance", "1");

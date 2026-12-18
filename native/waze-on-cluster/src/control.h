@@ -8,6 +8,7 @@
 // DrStranger: the copy's map crops, zoom and shift, its status fields mirror_crop_now, mirror_rect, mirror_zoom,
 // mirror_dx and mirror_dy; the snapshot taken during the copy. 2026-12-16, DrStranger: why the HUD map is not
 // shown in the status (hud_why, hud_reason, hud_others: hud_why_fields); the free map's zoom around its car.
+// 2026-12-18, DrStranger: the speed camera under the HUD's arrow in the status (hud_cam).
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -54,6 +55,7 @@
  *                   "hud_width_asked":...,"hud_x_asked":...,"hud_y_asked":...,"hud_keep_shown":0|1,
  *                   "turn_card":"off"|"bottom"|"top",["turn_card_blocked":...,]
  *                   "hud_turn_card":0|1,"hud_card":"on"|"off"|"no_route"|"no_map",
+ *                   "hud_cam":"on"|"none"|"no_room"|"no_map"|"stale"|"absent"|"bad",
  *                   "turn":"none"|"straight"|"left"|...,"turn_exit_deg":...,"turn_dist":...,
  *                   "turn_src":"carplay"|"aa"|"bmw"|"","turn_age_ms":...,
  *                   ["source":"phone"|"mirror","mirror":"off"|"carplay"|"test",
@@ -74,7 +76,14 @@
  *                  other apps, only while there are any;
  *                  hud_turn_card: the HUD's turn arrow's setting; hud_card: where it is, drawn
  *                  over the HUD map (on), off by the setting, no manoeuvre over a HUD map that
- *                  would take it (no_route), or no HUD map shown and live for it (no_map);
+ *                  would take it (no_route; also with a camera alone under no arrow), or no HUD
+ *                  map shown and live for it (no_map), on only with the arrow drawn;
+ *                  hud_cam: the speed camera of Cat Clusters' hud_extras.json (hud_extras.h)
+ *                  under the arrow, in every line, the first that holds: no_room (the HUD map
+ *                  shown and the tall card does not fit this HUD, whatever the file says),
+ *                  no_map (a camera and no HUD map shown and live for it), stale, absent or
+ *                  bad (the file's state), on (drawn), none (the file fresh, no camera); no
+ *                  field from a render before 0.18;
  *                  turn*: the navigation's next manoeuvre, in every line (turn_status.h);
  *                  hud_width_pct: the size in effect, held to hud_max_pct, the widest the
  *                  renderer's HUD shows: 100 on the F Series HUD, 85 on the others; there
