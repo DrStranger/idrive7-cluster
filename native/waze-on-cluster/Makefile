@@ -7,7 +7,8 @@
 # centre screen (snapshot.cpp, the grabber's child helpers in grabber_child.cpp) and its tests (jpeg_check_test,
 # snapshot_test; mirror_test with it); CarPlay's views through patchd (patchd_view_test.js). 2026-12-15, DrStranger:
 # the HUD's turn arrow and the status line's turn fields in turn_card_test (src/turn_status.h). 2026-12-16,
-# DrStranger: patchd's carplay-restart (patchd_carplay_restart_test.js).
+# DrStranger: patchd's carplay-restart (patchd_carplay_restart_test.js). 2026-12-18, DrStranger: the reader of Cat
+# Clusters' hud_extras.json (hud_extras.cpp) and its test (hud_extras_test, Linux only: control.cpp).
 # waze-on-cluster. See README.md.
 #
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
@@ -16,7 +17,8 @@
 #                             and settings (its grabber as a child, and the whole copy as the
 #                             render runs it: Linux only), the centre-screen snapshot's JPEG
 #                             check (its grabber as a child: Linux only), the turn card and the
-#                             navigation's route box and arrival time it shows, the cluster's navigation
+#                             navigation's route box and arrival time it shows, the HUD card's speed
+#                             camera and the reader of its file (Linux only), the cluster's navigation
 #                             view that keeps the box empty, the map's saved settings,
 #                             the opt-in settings, aapd's input relay payloads, the map feed
 #                             against the shared renderer, the kit's tests, patcher,
@@ -70,7 +72,7 @@ VERSION := $(shell sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' component.json)
 # The capture, decode and map feed (own files), the kit's atlas, packing and
 # geometry, and the shared renderer's client.
 WOC_SRC = src/main.cpp src/refused.cpp src/video_producer.cpp src/freeze_watch.cpp src/alt_screen.cpp src/map_feed.cpp src/map_feeds.cpp src/atlas_scale.cpp src/control.cpp src/h264_source.cpp \
-          src/guide_setting.cpp src/turn_card.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/turn_card_setting.cpp \
+          src/guide_setting.cpp src/hud_extras.cpp src/turn_card.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/turn_card_setting.cpp \
           src/route_box.cpp src/guidance_hook.cpp src/guidance_link.cpp \
           src/keys.cpp src/map_state.cpp src/opt_in.cpp \
           src/udp_source.cpp src/avb_source.cpp src/framing_probe.cpp src/rtp_h264.cpp src/sps_info.cpp \
@@ -94,10 +96,11 @@ CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/h
 		$(BUILD)/host/picture_pace_test $(BUILD)/host/aa_relays_test $(BUILD)/host/keys_test \
 		$(BUILD)/host/mirror_gate_test $(BUILD)/host/mirror_setting_test $(BUILD)/host/jpeg_check_test
 # The control socket (accept4), the producer (pipe2) and the grabber's child (pipe2, /proc) are Linux's:
-# built and run on Linux only (make test-x86); so are the copy of the centre screen as main runs it and the
-# snapshot's grabber.
+# built and run on Linux only (make test-x86); so are the copy of the centre screen as main runs it, the
+# snapshot's grabber and the reader of hud_extras.json (the control socket's parse_flat_json).
 LINUX_TESTS = $(if $(filter Linux,$(shell uname -s)),$(BUILD)/host/refused_test $(BUILD)/host/video_producer_test \
-		$(BUILD)/host/screen_grab_test $(BUILD)/host/mirror_test $(BUILD)/host/snapshot_test)
+		$(BUILD)/host/screen_grab_test $(BUILD)/host/mirror_test $(BUILD)/host/snapshot_test \
+		$(BUILD)/host/hud_extras_test)
 CPP_TESTS += $(LINUX_TESTS)
 
 all: test
@@ -172,7 +175,7 @@ run-%: $(BUILD)/host/%_test
 	$(BUILD)/host/$*_test
 
 run-linux: $(LINUX_TESTS)
-	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test, screen_grab_test, mirror_test, snapshot_test: Linux only (make test-x86)')
+	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test, screen_grab_test, mirror_test, snapshot_test, hud_extras_test: Linux only (make test-x86)')
 
 run-kit:
 	$(MAKE) -C $(CR) test-kit BUILD=$(abspath $(BUILD))/kit
@@ -241,7 +244,7 @@ CR_CORE = $(filter-out $(addprefix $(CR)/src/,main.cpp settings.cpp graph_ramses
 MF       = $(BUILD)/host/map_feed
 MF_FLAGS = $(CXXFLAGS) -Isrc -I$(KIT) -I$(CR)/include -I$(CR) -I$(CR)/src -isystem $(CR)/dcsm/third_party/vsomeip/interface
 MF_SRC   = test/map_feed_test.cpp src/map_feed.cpp src/map_feeds.cpp src/turn_card.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/atlas_scale.cpp src/freeze_watch.cpp $(filter-out $(CR)/client/protocol.cpp,$(CR_CORE)) $(CR_SRC) \
-           $(CR)/src/log.cpp
+           src/hud_extras.cpp src/control.cpp $(CR)/src/log.cpp
 
 # objects of sources in this tree under <dir>/, of the shared renderer's under <dir>/cr/
 objs = $(foreach s,$(1),$(if $(filter $(CR)/%,$(s)),$(patsubst $(CR)/%.cpp,$(2)/cr/%.o,$(s)),$(patsubst %.cpp,$(2)/%.o,$(s))))
@@ -266,7 +269,7 @@ MI       = $(BUILD)/host/mirror
 MI_FLAGS = $(MF_FLAGS) -Iabi/include -Itest
 MI_SRC   = test/mirror_test.cpp src/mirror.cpp src/screen_grab.cpp src/grabber_child.cpp src/snapshot.cpp \
            src/mirror_setting.cpp src/alt_screen.cpp \
-           src/control.cpp test/fake_msdk.cpp src/video_producer.cpp src/decoder_msdk.cpp src/nal_reader.cpp \
+           test/fake_msdk.cpp src/video_producer.cpp src/decoder_msdk.cpp src/nal_reader.cpp \
            src/rtp_h264.cpp src/framing_probe.cpp src/sps_info.cpp src/stream_health.cpp src/h264_source.cpp \
            src/udp_source.cpp src/avb_source.cpp $(filter-out test/map_feed_test.cpp,$(MF_SRC)) $(CR)/src/config.cpp
 
@@ -347,6 +350,12 @@ $(BUILD)/host/refused_test: test/refused_test.cpp src/refused.cpp src/refused.h 
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/refused_test.cpp src/refused.cpp src/control.cpp $(CR)/src/config.cpp \
 		$(CR)/src/log.cpp -lpthread
+
+# the reader of Cat Clusters' hud_extras.json on files in a scratch folder (Linux only: control.cpp)
+$(BUILD)/host/hud_extras_test: test/hud_extras_test.cpp src/hud_extras.cpp src/hud_extras.h src/turn_card.h src/control.cpp \
+		src/control.h $(CR)/src/log.cpp
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/hud_extras_test.cpp src/hud_extras.cpp src/control.cpp $(CR)/src/log.cpp -lpthread
 
 $(BUILD)/host/guide_setting_test: test/guide_setting_test.cpp src/guide_setting.cpp src/guide_setting.h $(CR)/src/log.cpp
 	mkdir -p $(@D)

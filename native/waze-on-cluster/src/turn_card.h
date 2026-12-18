@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the HUD's turn arrow (render_hud_card,
-// hud_card_place) and the kinds' names (maneuver_kind_name).
+// hud_card_place) and the kinds' names (maneuver_kind_name). 2026-12-18, DrStranger: a speed camera under the HUD's
+// arrow (HudCam, the tall HUD card: render_hud_card with a camera, hud_card_size_tall, hud_card_place's tall,
+// hud_cam_lines, hud_cam_dist).
 /* The turn card: the next manoeuvre (an arrow, the distance to it and the
  * road it leads to) as a small RGBA picture drawn over the cluster map
  * (MapFeed::set_card), below the phone's own UI or over the top of it, as
@@ -105,32 +107,96 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
  * exit; a kind whose arrow is not known (Other) a dot. No road, no arrival
  * time. Kind None: all transparent. */
 const unsigned kHudCardW = 176, kHudCardH = 72, kHudArrow = 64, kHudDigitPx = 34;
-/* Where the arrow goes on a HUD of tw x th pixels (cluster-render's hud
+
+/* A speed camera another app asks the HUD to show (hud_extras.h: Cat
+ * Clusters' hud_extras.json), drawn under the HUD's arrow: Point, a fixed
+ * place ahead (m to it); AvgAhead, an average-speed section's start ahead
+ * (m to it); Avg, inside the section (avg the average so far, m what is
+ * left of it, 0 when not known); ZoneAhead, a zone's start or the edge of
+ * its circle ahead (m to it); Zone, inside the zone (m what is left of a
+ * stretch, 0 for a circle or a spot of mobile cameras). m 0 never means
+ * "here": it means no distance. type: fixed, red_light, average_section,
+ * mobile_zone or zone; lim the limit in km/h (0 not known); tone how far
+ * over the limit the car is, n (not over), a (over), r (over by more than
+ * the driver's margin), with over its km/h. */
+struct HudCam {
+    enum Kind { None, Point, AvgAhead, Avg, ZoneAhead, Zone };
+    Kind kind = None;
+    std::string type;
+    unsigned lim = 0, m = 0, avg = 0, over = 0;
+    char tone = 'n';
+
+    bool operator==(const HudCam &o) const
+    {
+        return kind == o.kind && type == o.type && lim == o.lim && m == o.m && avg == o.avg && over == o.over &&
+               tone == o.tone;
+    }
+    bool operator!=(const HudCam &o) const { return !(*this == o); }
+};
+
+/* The tall HUD card: kHudCardW x kHudCardTallH at scale 1, the arrow's
+ * card in its top kHudCardH rows exactly as without a camera, a gap, and
+ * the camera's plate in kHudCamH rows from kHudCamY. It is the HUD card's
+ * one shape wherever it fits, with or without a camera, so a camera that
+ * comes or goes changes only pixels and never the layer (the arrow never
+ * blinks): without an arrow its top is transparent, without a camera its
+ * bottom. The plate, on opaque black: a red ring with the limit in white
+ * digits at the left (no limit: in white, a traffic light for red_light,
+ * a stretch of road for zone, a camera otherwise); right of it line 1, the
+ * distance ("350 m", "1.2 km") or inside a section its average ("123
+ * km/h"), in the tone's colour (n white, a amber, r red), none for m 0
+ * outside a section; and line 2 in grey, what it is (AVG, ZONE, MOBILE for
+ * mobile_zone, with a section's distance left after AVG), and how far over
+ * the limit (+12) in the tone's colour at a point and inside a zone. */
+const unsigned kHudCardTallH = 128, kHudCamY = 76, kHudCamH = 52;
+
+/* Where the HUD card goes on a HUD of tw x th pixels (cluster-render's hud
  * target, its size in the renderer's hello), whatever size and place the
- * HUD map has: its top-left corner, its size and the scale it is drawn at
- * (render_hud_card). The F Series HUD's scene (480x240 in slot 0x373) is
- * seen only about x 22-446, y 54-199, BMW's speed limit, its bar and the
- * speed always drawn over its left part; the right part, x 228-440 and y
- * 60-193, is free: the arrow at 258,62, 176x72 (to within about 15 px until
- * a photo of the car's HUD checks it). The 800x480 HUD shows about its
- * middle 680x300 (at 60,90): the arrow 4/3 as large, 235x96 at 496,108. Any
- * other size: as large as on the F Series HUD, 8 % of the HUD's width and
- * height in from its top right corner; false where it does not fit. */
+ * HUD map has: its top-left corner, its size, the scale it is drawn at and
+ * whether it is the tall card. The F Series HUD's scene (480x240 in slot
+ * 0x373) is seen only about x 22-446, y 54-199, BMW's speed limit, its bar
+ * and the speed always drawn over its left part; the right part, x 228-440
+ * and y 60-193, is free: the card at 258,62, tall 176x128 (its bottom at
+ * 190; to within about 15 px until a photo of the car's HUD checks it).
+ * The 800x480 HUD shows about its middle 680x300 (at 60,90): the card 4/3
+ * as large, 235x171 at 496,108. Any other size: as large as on the F Series
+ * HUD, 8 % of the HUD's width and height in from its top right corner. The
+ * tall card where it fits; else the arrow's alone (tall false: no room for
+ * a camera); false where neither fits. */
 struct HudCardPlace {
     int x = 0, y = 0;
     unsigned w = 0, h = 0;   /* 0 x 0: none */
     float scale = 1;
+    bool tall = false;       /* the tall card, with room for a camera */
 
     bool operator==(const HudCardPlace &o) const
     {
-        return x == o.x && y == o.y && w == o.w && h == o.h && scale == o.scale;
+        return x == o.x && y == o.y && w == o.w && h == o.h && scale == o.scale && tall == o.tall;
     }
     bool operator!=(const HudCardPlace &o) const { return !(*this == o); }
 };
 bool hud_card_place(uint32_t tw, uint32_t th, HudCardPlace *out);
-/* The arrow's size at a scale: kHudCardW x kHudCardH times it, rounded. */
+/* The arrow's card's size at a scale: kHudCardW x kHudCardH times it,
+ * rounded; the tall card's, kHudCardW x kHudCardTallH times it. */
 void hud_card_size(float scale, unsigned *w, unsigned *h);
+void hud_card_size_tall(float scale, unsigned *w, unsigned *h);
+/* The arrow's card alone (hud_card_size). */
 void render_hud_card(const Maneuver &m, std::vector<uint8_t> *rgba, float scale = 1);
+/* The tall card (hud_card_size_tall): m's arrow (kind None: none) over c's
+ * plate (kind None: none); both None, all transparent. */
+void render_hud_card(const Maneuver &m, const HudCam &c, std::vector<uint8_t> *rgba, float scale = 1);
+
+/* A camera's distance on the HUD: under 1000 m whole metres ("350 m"),
+ * under 9950 m kilometres to a tenth with a point ("1.2 km"), else whole
+ * kilometres ("10 km"). */
+std::string hud_cam_dist(unsigned m);
+/* The plate's text for c: line 1's number and unit (both "" for none), and
+ * line 2's grey words and its part in the tone's colour ("+12", "" for
+ * none). */
+struct HudCamLines {
+    std::string number, unit, words, over;
+};
+HudCamLines hud_cam_lines(const HudCam &c);
 
 }  // namespace woc
 

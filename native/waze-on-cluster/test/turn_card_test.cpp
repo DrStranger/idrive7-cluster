@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the HUD's turn arrow (its size, black plate,
 // arrow, digits, roundabout, dot, place by the HUD's size), its setting (hud_turn_card), the kinds' names and
-// the status line's turn fields (turn_status.h).
+// the status line's turn fields (turn_status.h). 2026-12-18, DrStranger: the tall HUD card with a speed camera under
+// the arrow (T1-T9: its place, the arrow's rows as before, the plate, its ring, icons, text and tones, 4/3).
 /* Host test of the turn card (turn_card.h), its text (card_font.h) and
  * its setting (turn_card_setting.h): the kinds by name; the text decoded
  * from UTF-8, accents kept, a letter the font lacks folded or '?', a line
@@ -26,9 +27,17 @@
  * its place by the HUD's size (the F Series HUD's free right part); its
  * setting, the configuration's or the app's, kept beside the card's. The
  * kinds' names as the control socket reads them; the status line's turn
- * fields with and without a manoeuvre (turn_status.h). */
+ * fields with and without a manoeuvre (turn_status.h). The tall HUD card
+ * (hud_cam_card, T1-T9): its place by the HUD's size, the arrow's card
+ * alone where only it fits; the arrow's rows the arrow's card byte for
+ * byte, the rest transparent without a camera; a camera alone, its plate
+ * opaque, its ring red, its limit white, line 1 in the tone's colour; no
+ * limit: a traffic light, a camera, or for a zone a stretch of road (never
+ * a camera); the plate's words (AVG, ZONE, MOBILE, +N) and distances; no
+ * line 1 without a distance; 4/3. */
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -511,17 +520,21 @@ static void hud_card()
     ok("hud: at 4/3 (the 800x480 HUD's) 235x96", bw == 235 && bh == 96 && big.size() == (size_t)bw * bh * 4 &&
                                                    hud_white(big, bw, 5, 5, 90, 90) > 700);
 
-    /* its place by the HUD's size */
+    /* T1: its place by the HUD's size: the tall card where it fits, the
+     * arrow's alone where only that fits */
     HudCardPlace p;
-    ok("hud place: the F Series HUD (480x240): 258,62, 176x72, inside its free right part (228-440, 60-193)",
-       hud_card_place(480, 240, &p) && p.x == 258 && p.y == 62 && p.w == 176 && p.h == 72 && p.scale == 1 &&
-           p.x >= 228 && p.y >= 60 && p.x + (int)p.w <= 440 && p.y + (int)p.h <= 193);
-    ok("hud place: the 800x480 HUD: 235x96 at 496,108, inside what it shows (60-740, 90-390)",
-       hud_card_place(800, 480, &p) && p.x == 496 && p.y == 108 && p.w == 235 && p.h == 96 &&
+    ok("T1 hud place: the F Series HUD (480x240): the tall card 258,62, 176x128, inside its free right part "
+       "(228-440, 60-193)",
+       hud_card_place(480, 240, &p) && p.x == 258 && p.y == 62 && p.w == 176 && p.h == 128 && p.scale == 1 &&
+           p.tall && p.x >= 228 && p.y >= 60 && p.x + (int)p.w <= 440 && p.y + (int)p.h <= 193);
+    ok("T1 hud place: the 800x480 HUD: 235x171 at 496,108, inside what it shows (60-740, 90-390)",
+       hud_card_place(800, 480, &p) && p.x == 496 && p.y == 108 && p.w == 235 && p.h == 171 && p.tall &&
            p.x + (int)p.w <= 740 - 8 && p.y + (int)p.h <= 390);
-    ok("hud place: another size (1280x480): 8 % in from its top right corner, at scale 1",
-       hud_card_place(1280, 480, &p) && p.w == 176 && p.h == 72 && p.x == 1280 - 176 - 102 && p.y == 38);
-    ok("hud place: a HUD too small for it: none", !hud_card_place(160, 100, &p) && !hud_card_place(0, 0, &p));
+    ok("T1 hud place: another size (1280x480): 8 % in from its top right corner, at scale 1, tall",
+       hud_card_place(1280, 480, &p) && p.w == 176 && p.h == 128 && p.x == 1002 && p.y == 38 && p.tall);
+    ok("T1 hud place: a HUD with room for the arrow's card only (400x100): it, not tall (no room for a camera)",
+       hud_card_place(400, 100, &p) && p.w == 176 && p.h == 72 && p.x == 400 - 176 - 32 && p.y == 8 && !p.tall);
+    ok("T1 hud place: a HUD too small for it: none", !hud_card_place(160, 100, &p) && !hud_card_place(0, 0, &p));
 
     /* the kinds' names */
     bool names = true;
@@ -566,6 +579,258 @@ static void hud_card()
     ts.confirm(9000);
     ok("turn fields: none again: no age, no source", ts.fields(0, 9000, escape).find("\"turn_src\":\"\",\"turn_age_ms\":-1") !=
                                                         std::string::npos);
+}
+
+/* Pixels of exactly r,g,b (opaque) in a rectangle of a w wide picture. */
+static unsigned hud_rgb(const std::vector<uint8_t> &c, unsigned w, unsigned x0, unsigned y0, unsigned x1, unsigned y1,
+                        uint8_t r, uint8_t g, uint8_t b)
+{
+    unsigned n = 0;
+    for (unsigned y = y0; y < y1; y++)
+        for (unsigned x = x0; x < x1; x++) {
+            const uint8_t *p = hat(c, w, x, y);
+            n += p[0] == r && p[1] == g && p[2] == b && p[3] == 255;
+        }
+    return n;
+}
+/* Pixels of a tone's colour, whole or antialiased over the black plate
+ * (its channels in the same proportions): 'a' amber (255,176,0), 'r' red
+ * (255,72,56), in a rectangle. */
+static unsigned hud_tone(const std::vector<uint8_t> &c, unsigned w, unsigned x0, unsigned y0, unsigned x1, unsigned y1,
+                         char tone)
+{
+    unsigned n = 0;
+    for (unsigned y = y0; y < y1; y++)
+        for (unsigned x = x0; x < x1; x++) {
+            const uint8_t *p = hat(c, w, x, y);
+            if (p[0] < 80)
+                continue;
+            const float g = p[1] / (float)p[0], b = p[2] / (float)p[0];
+            n += tone == 'a' ? g > 0.6f && g < 0.78f && b < 0.1f : g > 0.2f && g < 0.36f && b > 0.14f && b < 0.3f;
+        }
+    return n;
+}
+/* rows y0..y1 of a w wide picture all of alpha a (and, for 0, colour 0) */
+static bool hud_rows_alpha(const std::vector<uint8_t> &c, unsigned w, unsigned y0, unsigned y1, uint8_t a)
+{
+    for (unsigned y = y0; y < y1; y++)
+        for (unsigned x = 0; x < w; x++) {
+            const uint8_t *p = hat(c, w, x, y);
+            if (p[3] != a || (a == 0 && (p[0] || p[1] || p[2])))
+                return false;
+        }
+    return true;
+}
+
+/* The tall HUD card (T2-T9): a camera under the arrow, or alone. */
+static void hud_cam_card()
+{
+    const unsigned W = kHudCardW, H = kHudCardTallH, Y = kHudCamY;
+    /* T2: the arrow's rows are the arrow's card byte for byte (its drawing
+     * as in 0.17), the rest transparent */
+    bool same = true, below = true;
+    const char *dists[] = {"1,5 km", "12,5 km", "200 m", ""};
+    for (int k = Maneuver::Straight; k <= Maneuver::Other; k++)
+        for (const char *d : dists) {
+            Maneuver m;
+            m.kind = (Maneuver::Kind)k;
+            m.distance = d;
+            m.exit_deg = k * 40 - 150;
+            std::vector<uint8_t> low, tall;
+            render_hud_card(m, &low);
+            render_hud_card(m, HudCam(), &tall);
+            same = same && tall.size() == (size_t)W * H * 4 && low.size() == (size_t)W * kHudCardH * 4 &&
+                   std::memcmp(tall.data(), low.data(), low.size()) == 0;
+            below = below && hud_rows_alpha(tall, W, kHudCardH, H, 0);
+        }
+    ok("T2 tall card, no camera: rows 0-71 the arrow's card byte for byte (every kind, four distances)", same);
+    ok("T2 tall card, no camera: rows 72-127 transparent", below);
+    std::vector<uint8_t> none;
+    render_hud_card(Maneuver(), HudCam(), &none);
+    ok("T2 tall card, neither: all transparent", none.size() == (size_t)W * H * 4 && hud_rows_alpha(none, W, 0, H, 0));
+
+    /* T3: a camera alone (a point, 60, 350 m) in each tone */
+    HudCam cam;
+    cam.kind = HudCam::Point;
+    cam.type = "fixed";
+    cam.lim = 60;
+    cam.m = 350;
+    cam.over = 12;
+    const struct {
+        char tone;
+        uint8_t r, g, b;
+    } tones[] = {{'n', 255, 255, 255}, {'a', 255, 176, 0}, {'r', 255, 72, 56}};
+    std::vector<uint8_t> t3[3];
+    for (int i = 0; i < 3; i++) {
+        cam.tone = tones[i].tone;
+        render_hud_card(Maneuver(), cam, &t3[i]);
+    }
+    const std::vector<uint8_t> &c = t3[0];
+    ok("T3 camera alone: 176x128, rows 0-75 transparent (no arrow), the plate rows 76-127 opaque",
+       c.size() == (size_t)W * H * 4 && hud_rows_alpha(c, W, 0, Y, 0) && hud_rows_alpha(c, W, Y, H, 255));
+    ok("T3 camera alone: the ring's rim red (232,36,36) left, right, above and below its centre (30,102)",
+       hud_rgb(c, W, 8, 101, 10, 103, 232, 36, 36) == 4 && hud_rgb(c, W, 50, 101, 52, 103, 232, 36, 36) == 4 &&
+           hud_rgb(c, W, 29, 79, 31, 81, 232, 36, 36) == 4 && hud_rgb(c, W, 29, 123, 31, 125, 232, 36, 36) == 4);
+    ok("T3 camera alone: the limit's digits white inside the ring", hud_rgb(c, W, 13, 87, 48, 118, 255, 255, 255) > 40);
+    bool tone_ok = true;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            const unsigned n = hud_rgb(t3[i], W, 60, Y + 4, W, Y + 34, tones[j].r, tones[j].g, tones[j].b);
+            tone_ok = tone_ok && (i == j ? n > 40 : n == 0);
+        }
+    ok("T3 camera alone: line 1 (350 m) in its tone's colour, n white, a amber, r red, and in no other", tone_ok);
+    ok("T3 camera alone: \"+12\" on line 2 in the tone's colour at a and r, nothing at n",
+       hud_ink(t3[0], W, 60, Y + 35, W, H) == 0 && hud_tone(t3[1], W, 60, Y + 35, W, H, 'a') > 20 &&
+           hud_tone(t3[1], W, 60, Y + 35, W, H, 'r') == 0 && hud_tone(t3[2], W, 60, Y + 35, W, H, 'r') > 20 &&
+           hud_tone(t3[2], W, 60, Y + 35, W, H, 'a') == 0);
+    cam.lim = 130;
+    cam.tone = 'n';
+    std::vector<uint8_t> three;
+    render_hud_card(Maneuver(), cam, &three);
+    ok("T3 camera alone: three digits (130) white inside the ring, none on or past its rim",
+       hud_white(three, W, 13, Y + 10, 48, Y + 42) > 15 && hud_white(three, W, 0, Y, 13, H) == 0 &&
+           hud_white(three, W, 48, Y, 60, H) == 0 && hud_white(three, W, 0, Y, 60, Y + 9) == 0 &&
+           hud_white(three, W, 0, Y + 43, 60, H) == 0);
+
+    /* T4, T9: no limit: no ring; a traffic light for red_light, a stretch
+     * of road for zone, a camera for the rest */
+    auto icon = [&](const char *type, std::vector<uint8_t> *out) {
+        HudCam n;
+        n.kind = HudCam::Zone;
+        n.type = type;
+        n.m = 1200;
+        render_hud_card(Maneuver(), n, out);
+    };
+    /* the camera's body: its top and bottom edges between its corners; a
+     * stretch of road: its posts' columns left of the body and the way;
+     * a traffic light: its three rings */
+    auto camera_px = [&](const std::vector<uint8_t> &p) {
+        return hud_white(p, W, 23, Y + 19, 38, Y + 21) + hud_white(p, W, 23, Y + 31, 38, Y + 33);
+    };
+    auto road_px = [&](const std::vector<uint8_t> &p) {
+        return hud_white(p, W, 18, Y + 17, 19, Y + 35) + hud_white(p, W, 41, Y + 17, 42, Y + 35);
+    };
+    auto light_px = [&](const std::vector<uint8_t> &p) {
+        return std::min(hud_white(p, W, 25, Y + 10, 36, Y + 18), hud_white(p, W, 25, Y + 34, 36, Y + 42));
+    };
+    std::vector<uint8_t> light, zone, mobile, fixed, avg;
+    icon("red_light", &light);
+    icon("zone", &zone);
+    icon("mobile_zone", &mobile);
+    icon("fixed", &fixed);
+    icon("average_section", &avg);
+    bool no_ring = true;
+    for (const std::vector<uint8_t> *p : {&light, &zone, &mobile, &fixed, &avg})
+        no_ring = no_ring && hud_rgb(*p, W, 0, Y, 60, H, 232, 36, 36) == 0;
+    ok("T4 no limit: no ring", no_ring);
+    ok("T4 no limit, red_light: a traffic light (three rings), no camera",
+       light_px(light) > 4 && camera_px(light) == 0 && road_px(light) == 0);
+    ok("T4 no limit, fixed: a camera", camera_px(fixed) > 20 && light_px(fixed) <= 4 && road_px(fixed) == 0);
+    ok("T9 no limit, zone: a stretch of road (two posts and the way), not one pixel of the camera",
+       road_px(zone) >= 30 && hud_white(zone, W, 24, Y + 25, 37, Y + 28) >= 30 && camera_px(zone) == 0 &&
+           hud_white(zone, W, 26, Y + 22, 35, Y + 24) == 0);
+    ok("T9 no limit, mobile_zone and average_section: a camera; red_light a traffic light",
+       camera_px(mobile) > 20 && road_px(mobile) == 0 && camera_px(avg) > 20 && road_px(avg) == 0 &&
+           light_px(light) > 4);
+
+    /* T5: the plate's words */
+    HudCam a;
+    a.kind = HudCam::Avg;
+    a.type = "average_section";
+    a.lim = 90;
+    a.avg = 123;
+    a.m = 4200;
+    a.tone = 'r';
+    a.over = 33;
+    HudCamLines l = hud_cam_lines(a);
+    ok("T5 inside a section: \"123 km/h\" and \"AVG 4.2 km\", no +N",
+       l.number == "123" && l.unit == "km/h" && l.words == "AVG 4.2 km" && l.over.empty());
+    a.m = 0;
+    l = hud_cam_lines(a);
+    ok("T5 a section's ticket (no distance left): \"123 km/h\" and \"AVG\"",
+       l.number == "123" && l.unit == "km/h" && l.words == "AVG");
+    a.kind = HudCam::AvgAhead;
+    a.m = 600;
+    l = hud_cam_lines(a);
+    ok("T5 a section ahead: \"600 m\" and \"AVG\"", l.number == "600" && l.unit == "m" && l.words == "AVG" &&
+                                                           l.over.empty());
+    HudCam z;
+    z.kind = HudCam::Zone;
+    z.type = "zone";
+    z.m = 1200;
+    z.tone = 'a';
+    z.over = 12;
+    l = hud_cam_lines(z);
+    ok("T5 inside a zone: \"1.2 km\", \"ZONE\" and \"+12\"",
+       l.number == "1.2" && l.unit == "km" && l.words == "ZONE" && l.over == "+12");
+    z.type = "mobile_zone";
+    z.m = 0;
+    z.tone = 'n';
+    l = hud_cam_lines(z);
+    ok("T5 mobile cameras: \"MOBILE\" (never CHECK), no distance, no +N at n",
+       l.words == "MOBILE" && l.number.empty() && l.unit.empty() && l.over.empty());
+    z.kind = HudCam::ZoneAhead;
+    z.type = "zone";
+    z.m = 300;
+    z.tone = 'r';
+    l = hud_cam_lines(z);
+    ok("T5 a zone ahead: \"300 m\" and \"ZONE\"", l.number == "300" && l.unit == "m" && l.words == "ZONE");
+    cam.lim = 60;
+    cam.tone = 'a';
+    l = hud_cam_lines(cam);
+    ok("T5 a point: \"350 m\", no words, \"+12\" at a", l.number == "350" && l.unit == "m" && l.words.empty() &&
+                                                            l.over == "+12");
+    std::vector<uint8_t> zone_px, mobile_px;
+    z.kind = HudCam::Zone;
+    z.m = 0;
+    z.type = "zone";
+    render_hud_card(Maneuver(), z, &zone_px);
+    z.type = "mobile_zone";
+    render_hud_card(Maneuver(), z, &mobile_px);
+    unsigned zf = 0, zl = 0, mf = 0, ml = 0;
+    ok("T5 MOBILE drawn wider than ZONE on line 2",
+       hud_ink_cols(std::vector<uint8_t>(zone_px.begin() + (size_t)W * (Y + 35) * 4, zone_px.end()), W, H - Y - 35, 60,
+                    &zf, &zl) &&
+           hud_ink_cols(std::vector<uint8_t>(mobile_px.begin() + (size_t)W * (Y + 35) * 4, mobile_px.end()), W,
+                        H - Y - 35, 60, &mf, &ml) &&
+           ml > zl);
+
+    /* T6: the distance */
+    ok("T6 hud_cam_dist: 0, 350, 999 m; 1000, 1234, 9949 to a tenth; 9950, 12345 whole km",
+       hud_cam_dist(0) == "0 m" && hud_cam_dist(350) == "350 m" && hud_cam_dist(999) == "999 m" &&
+           hud_cam_dist(1000) == "1.0 km" && hud_cam_dist(1234) == "1.2 km" && hud_cam_dist(9949) == "9.9 km" &&
+           hud_cam_dist(9950) == "10 km" && hud_cam_dist(12345) == "12 km");
+
+    /* T7: at 4/3 (the 800x480 HUD's) */
+    unsigned bw = 0, bh = 0, lw = 0, lh = 0;
+    hud_card_size_tall(4.0f / 3, &bw, &bh);
+    hud_card_size(4.0f / 3, &lw, &lh);
+    Maneuver m;
+    m.kind = Maneuver::Right;
+    m.distance = "200 m";
+    std::vector<uint8_t> big, big_low;
+    cam.tone = 'n';
+    render_hud_card(m, cam, &big, 4.0f / 3);
+    render_hud_card(m, &big_low, 4.0f / 3);
+    ok("T7 at 4/3: 235x171, the arrow's rows the arrow's 235x96 card, the plate below",
+       bw == 235 && bh == 171 && big.size() == (size_t)bw * bh * 4 &&
+           std::memcmp(big.data(), big_low.data(), big_low.size()) == 0 && hud_rows_alpha(big, bw, lh, 101, 0) &&
+           hud_rows_alpha(big, bw, 101, bh, 255) && hud_rgb(big, bw, 0, 101, 80, bh, 232, 36, 36) > 100);
+
+    /* T8: no distance (a zone's circle, mobile cameras): no line 1, line 2 there */
+    HudCam circle;
+    circle.kind = HudCam::Zone;
+    circle.type = "zone";
+    circle.lim = 50;
+    circle.m = 0;
+    std::vector<uint8_t> t8;
+    render_hud_card(Maneuver(), circle, &t8);
+    ok("T8 m 0: no pixel of line 1, line 2 (ZONE) there", hud_ink(t8, W, 60, Y, W, Y + 34) == 0 &&
+                                                            hud_ink(t8, W, 60, Y + 35, W, H) > 40);
+    circle.kind = HudCam::Point;
+    circle.type = "fixed";
+    render_hud_card(Maneuver(), circle, &t8);
+    ok("T8 m 0 at a point: no line 1 either", hud_ink(t8, W, 60, Y, W, H) == 0);
 }
 
 int main()
@@ -869,6 +1134,7 @@ int main()
                                                                          TurnCardSetting("top", path, "1").hud());
     unlink(path.c_str());
     hud_card();
+    hud_cam_card();
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

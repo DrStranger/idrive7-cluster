@@ -8,13 +8,16 @@
 // part as its standby; the copy kept through its host's short gap. 2026-12-15, DrStranger: the HUD's turn
 // arrow over the HUD map (send_hud_card, follow_hud_card), its setting and state in the status. 2026-12-16,
 // DrStranger: why the HUD map is not shown in the status (hud_why, hud_reason, hud_others: shared, from the
-// renderer's status text, apps_shown_on).
+// renderer's status text, apps_shown_on). 2026-12-18, DrStranger: a speed camera under the HUD's arrow (set_hud_cam),
+// the tall HUD card wherever it fits, the status's hud_cam, hud_card on only with the arrow drawn; the status
+// line (status_line), moved here from main.cpp as it was, for its test.
 #include "map_feeds.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 
+#include "control.h"
 #include "log.h"
 
 namespace woc {
@@ -416,6 +419,15 @@ void MapFeeds::set_hud_card(bool on)
     send_hud_card();
 }
 
+void MapFeeds::set_hud_cam(const HudCam &c, const std::string &reader)
+{
+    cam_reader_ = reader;
+    if (c == cam_)
+        return;
+    cam_ = c;
+    send_hud_card();
+}
+
 void MapFeeds::send_card()
 {
     send_cluster_card();
@@ -443,14 +455,15 @@ HudCardPlace MapFeeds::hud_card_wanted() const
 {
     HudCardPlace at;
     uint32_t tw = 0, th = 0;
-    if (!hud_card_on_ || maneuver_.kind == Maneuver::None || !card_has_hud_map() || !hud_->hello_size(&tw, &th) ||
-        !hud_card_place(tw, th, &at))
+    if ((!hud_arrow() && cam_.kind == HudCam::None) || !card_has_hud_map() || !hud_->hello_size(&tw, &th) ||
+        !hud_card_place(tw, th, &at) || (!at.tall && !hud_arrow()))
         return HudCardPlace();
     return at;
 }
 
-/* The HUD's arrow: drawn for the HUD's size at its place there, the HUD
- * map's size and place aside (MapFeed::set_card on the HUD). */
+/* The HUD's card: drawn for the HUD's size at its place there, the HUD
+ * map's size and place aside (MapFeed::set_card on the HUD); the tall one
+ * with the arrow and the camera where it fits, else the arrow's alone. */
 void MapFeeds::send_hud_card()
 {
     if (!hud_)
@@ -460,9 +473,16 @@ void MapFeeds::send_hud_card()
         if (hud_card_at_.w)
             hud_->set_card(nullptr, 0, 0, 0, 0);
         hud_card_at_ = HudCardPlace();
+        hud_card_arrow_ = hud_card_cam_ = false;
         return;
     }
-    render_hud_card(maneuver_, &hud_card_, at.scale);
+    hud_card_arrow_ = hud_arrow();
+    hud_card_cam_ = at.tall && cam_.kind != HudCam::None;
+    if (at.tall)
+        render_hud_card(hud_card_arrow_ ? maneuver_ : Maneuver(), hud_card_cam_ ? cam_ : HudCam(), &hud_card_,
+                        at.scale);
+    else
+        render_hud_card(maneuver_, &hud_card_, at.scale);
     hud_->set_card(&hud_card_, at.w, at.h, at.x, at.y);
     hud_card_at_ = at;
 }
@@ -706,16 +726,37 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     s.hud_y_asked = base_.hud_offset_y;
     s.source = cluster_source_ == Source::Mirror ? "mirror" : "phone";
     /* the HUD's turn arrow: drawn; or no manoeuvre over a map that would
-     * take it; or no map for it (none on the HUD, not shown or not live) */
+     * take it (a card with the camera alone has no arrow); or no map for
+     * it (none on the HUD, not shown or not live) */
+    const bool map_shown = hud_ && card_has_hud_map() && hud_->card_can_show();
+    const bool drawn = hud_ && hud_->card_drawn();
     s.hud_turn_card = hud_card_on_;
     if (!hud_card_on_)
         s.hud_card = "off";
-    else if (hud_ && hud_->card_drawn())
+    else if (drawn && hud_card_arrow_)
         s.hud_card = "on";
-    else if (hud_ && card_has_hud_map() && hud_->card_can_show() && maneuver_.kind == Maneuver::None)
+    else if (map_shown && maneuver_.kind == Maneuver::None)
         s.hud_card = "no_route";
     else
         s.hud_card = "no_map";
+    /* the camera under it: no room for the tall card on this HUD whatever
+     * the file says; a camera and no map for it; the reader's state; drawn;
+     * none in a fresh file */
+    uint32_t tw = 0, th = 0;
+    HudCardPlace at;
+    const bool cam = cam_.kind != HudCam::None;
+    if (map_shown && hud_->hello_size(&tw, &th) && !(hud_card_place(tw, th, &at) && at.tall))
+        s.hud_cam = "no_room";
+    else if (cam && !map_shown)
+        s.hud_cam = "no_map";
+    else if (cam_reader_ != "ok")
+        s.hud_cam = cam_reader_;
+    else if (cam && drawn && hud_card_cam_)
+        s.hud_cam = "on";
+    else if (!cam)
+        s.hud_cam = "none";
+    else
+        s.hud_cam = "no_map";   /* its layer refused: none on the HUD for it */
     return s;
 }
 
@@ -737,6 +778,42 @@ std::string MapFeeds::report() const
                   phone && copy ? "phone, mirror" : phone ? "phone" : copy ? "mirror" : "none",
                   need_whole_ ? "; the cluster waits for its source's first frame" : "");
     return line + (cluster_ ? cluster_->report() : std::string()) + (hud_ ? "--- hud\n" + hud_->report() : std::string());
+}
+
+std::string status_line(const FeedStatus &s, const char *turn_card, const char *turn_card_blocked,
+                        const std::string &mirror, const std::string &snapshot, const std::string &turn)
+{
+    return "{\"ev\":\"status\",\"state\":" + json_escape(s.state) + ",\"target\":" + json_escape(s.target) +
+           ",\"page\":" + json_escape(s.page) + ",\"reason\":" + json_escape(s.reason) +
+           ",\"upload_cap_kb_per_s\":" + std::to_string(s.upload_cap_kb) +
+           ",\"upload_reason\":" + json_escape(s.upload_reason) +
+           ",\"hide_bmw_guidance\":" + (s.guide_hold ? "1" : "0") +
+           ",\"guide_disabled\":" + (s.guide_disabled ? "1" : "0") +
+           ",\"cluster\":" + (s.cluster ? "1" : "0") +
+           ",\"hud\":" + (s.hud ? "1" : "0") + ",\"hud_state\":" + json_escape(s.hud_state) +
+           /* why the HUD map is not shown ("" while it is), its reason, other apps on the HUD */
+           hud_why_fields(s.hud_why, s.hud_reason, s.hud_others) +
+           ",\"hud_width_pct\":" + std::to_string(s.hud_width_pct) +
+           /* only once the HUD's size is known */
+           (s.hud_max_pct ? ",\"hud_max_pct\":" + std::to_string(s.hud_max_pct) : std::string()) +
+           ",\"hud_x\":" + std::to_string(s.hud_offset_x) + ",\"hud_y\":" + std::to_string(s.hud_offset_y) +
+           /* as asked: what the settings say, which a HUD may hold to less */
+           ",\"hud_width_asked\":" + std::to_string(s.hud_width_asked) +
+           ",\"hud_x_asked\":" + std::to_string(s.hud_x_asked) + ",\"hud_y_asked\":" + std::to_string(s.hud_y_asked) +
+           ",\"hud_keep_shown\":" + (s.hud_keep_shown ? "1" : "0") +
+           ",\"turn_card\":" + json_escape(turn_card) +
+           /* only while a cluster setting keeps the card's manoeuvres away */
+           (*turn_card_blocked ? ",\"turn_card_blocked\":" + json_escape(turn_card_blocked) : std::string()) +
+           /* the HUD's turn arrow: its setting and where it is; the navigation's manoeuvre */
+           ",\"hud_turn_card\":" + (s.hud_turn_card ? "1" : "0") + ",\"hud_card\":" + json_escape(s.hud_card) +
+           /* the speed camera under it (hud_extras.h), in every line */
+           ",\"hud_cam\":" + json_escape(s.hud_cam) + turn +
+           /* only while hosted: otherwise the line is as it always was */
+           (s.hosted ? ",\"hosted\":1" : "") +
+           /* only with the copy of the centre screen (mirror_fifo set) */
+           mirror +
+           /* the snapshot of the centre screen: in every line */
+           snapshot + "}";
 }
 
 }  // namespace woc

@@ -11,6 +11,7 @@
 // and state in the status (hud_turn_card, hud_card); a late refusal of a card's dropped layer (drop_card).
 // 2026-12-16, DrStranger: why the map is not shown as a short code (FeedStatus::why, the HUD's in hud_why,
 // hud_reason, hud_others), and the status logged at a change of the HUD's state or code too (StatusLog).
+// 2026-12-18, DrStranger: the speed camera under the HUD's arrow in the status (FeedStatus::hud_cam).
 /* MapFeed: the decoded map as a video layer of the shared cluster renderer
  * (cluster-render, its PROTOCOL.md), and what the app is told about it.
  *
@@ -237,6 +238,9 @@ struct FeedStatus {
     std::string source = "phone";  /* whose picture the cluster shows (MapFeeds): phone or mirror */
     bool hud_turn_card = true;     /* the HUD's turn arrow's setting (MapFeeds::set_hud_card) */
     std::string hud_card = "off";  /* and where it is: on, off, no_route, no_map (MapFeeds::status) */
+    /* The speed camera of Cat Clusters' hud_extras.json under it (MapFeeds::status):
+     * no_room, no_map, stale, absent, bad, on or none */
+    std::string hud_cam = "absent";
 };
 
 /* Whether a status is worth a log line: its state, reason or target, or

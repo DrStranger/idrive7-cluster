@@ -227,7 +227,7 @@ scripts, Khmer, Myanmar, Lao) are not drawn. A letter none of the fonts
 has is a `?`, and a line that does not fit ends in an ellipsis.
 `make build/host/turn_card_preview` writes every kind of card as one
 picture, `scripts` the road names in each pack's script, `--hud` the HUD's
-arrows.
+arrows, `--cam` the HUD's tall cards with a speed camera.
 
 **The HUD's turn arrow.** With the map on the HUD, the same manoeuvre goes
 over it as a small card of its own (`render_hud_card`): a white arrow about
@@ -239,10 +239,15 @@ the map's lines from under the arrow. It has a fixed place in the HUD's
 own pixels, whatever the HUD map's **Size** and **Position**: on the F
 Series HUD (480x240 in slot 0x373, of which the windshield shows about x
 22-446, y 54-199, BMW's speed limit, its bar and the speed always over the
-left part) 176x72 at 258,62, in the free right part (x 228-440, y 60-193);
-on the 800x480 HUD 4/3 as large (235x96) at 496,108; on any other 8 % in
-from the HUD's top right corner (`hud_card_place`, `src/turn_card.h`; the
-places are within about 15 px until a photo of the car's HUD checks them).
+left part) at 258,62, in the free right part (x 228-440, y 60-193); on the
+800x480 HUD 4/3 as large at 496,108; on any other 8 % in from the HUD's
+top right corner (`hud_card_place`, `src/turn_card.h`; the places are
+within about 15 px until a photo of the car's HUD checks them). The arrow
+takes the card's top 176x72 (235x96 at 4/3); the card itself is the tall
+one, 176x128 (235x171), with room for a speed camera under the arrow (next
+paragraph) and transparent there without one, so a camera that comes or
+goes never makes the layer again; on a HUD where only the arrow's 176x72
+fits, the arrow alone.
 It is there only while the HUD map shows the phone's map, live, and a
 manoeuvre is there: never the copy of the centre screen, which never goes
 to the HUD, so it stays while the cluster shows the copy. Its layer never
@@ -252,8 +257,49 @@ HUD map in 0x373 makes the cluster turn off BMW's own HUD arrow (slot
 the app's checkbox for it keeps its choice in
 `turn_card_state_file` beside the card's (`{"cmd":"turn_card","hud":"0"|"1"}`).
 The status line says the setting, `"hud_turn_card":0|1`, and where the
-arrow is, `"hud_card"`: `on`, `off`, `no_route` (the HUD map shown, no
-manoeuvre) or `no_map` (no HUD map shown and live for it).
+arrow is, `"hud_card"`: `on` (the arrow drawn), `off`, `no_route` (the HUD
+map shown, no manoeuvre, a camera alone on the card or not) or `no_map` (no
+HUD map shown and live for it).
+
+**A speed camera under the arrow.** Cat Clusters (0.33 and later) keeps
+`/dev/shm/cat-clusters/hud_extras.json` fresh while it has a speed camera
+from its places database to show (`hud_extras_path`, `src/hud_extras.h`):
+one flat JSON object of version 1, the camera's kind (a point, an
+average-speed section ahead or inside it, a zone ahead or inside it), its
+type, limit, distance, the section's average and how far over the limit
+the car is. While the phone's map is on the HUD, the card draws it in its
+bottom 176x52, under the arrow, or alone without a route: the limit in a
+red ring (without one, a traffic light for a red light, a stretch of road
+for a zone, a camera otherwise; never a camera's sign in a zone, as in
+France, where that is not allowed), then on the first line the distance
+(`350 m`, `1.2 km`) or inside a section its average (`123 km/h`), white,
+amber when the car is over the limit and red when over by more than the
+driver's margin, and on the second, grey, what it is (`AVG`, with what is
+left of the section, `ZONE`, `MOBILE` for a spot where mobile cameras are
+often set up) and by how much the car is over (`+12`, in the same colour).
+The file is read at most every 250 ms, and only while it is a regular file
+of at most 1024 bytes, not a link, of version 1, its `t_mono` the same
+monotonic clock (not more than a second ahead), each value from its list;
+it is fresh while it is no older than its `ttl_ms` (1500, held to
+500-5000), and Cat Clusters writes it again at least every second while it
+has a camera: a file that stops being written goes stale and its camera
+goes within a pass of the main loop (when the copy read would go stale
+before the next read, it is read once more first, so a file written again
+in the meantime keeps its camera); missing, stale or not one to read,
+nothing is drawn and the HUD shows no words of its own. Each change of the
+file's state is one log line, `hud extras: ok|stale|absent|bad (<why>)`,
+never a value. Every status line has `"hud_cam"`: `no_room` (the HUD map
+shown and the tall card does not fit this HUD, whatever the file says, so
+Cat Clusters draws the camera in its own HUD layout instead), `no_map` (a
+camera and no HUD map shown and live for it), `stale`, `absent` or `bad`
+(the file's state), `on` (the camera drawn) or `none` (the file fresh, no
+camera); no field from a version before 0.18. A row of lanes on the HUD,
+if one is ever drawn, gives way to the camera while it is 300 m away or
+nearer. The cluster's turn card never shows the camera (on the cluster, a
+Cat Clusters theme shows it). With a camera on the HUD there can be two
+speed limits on it: BMW's sign at the left, which the car read from the
+road, and the ring at the right, from the database; the sign on the road
+is the one that counts.
 
 **Turn fields.** Every status line (and `status.json`) has the
 navigation's next manoeuvre, for an app that draws its own turn sign (a
@@ -936,4 +982,6 @@ the copy's map crops, their choice by CarPlay's guiding and their fine-tune
 copy ("Logs"). 2026-12-16, DrStranger: the free map's crop on Google's 3D
 view and its one-time reset ("Choices"); why the HUD has no map ("Why the
 HUD has no map"). 2026-12-16, DrStranger: CarPlay restarted alone at an
-app's confirmed request ("Using it").
+app's confirmed request ("Using it"). 2026-12-18, DrStranger: a speed
+camera of Cat Clusters under the HUD's turn arrow, the HUD card always the
+tall one where it fits ("A speed camera under the arrow").

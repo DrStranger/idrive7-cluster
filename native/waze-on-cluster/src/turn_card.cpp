@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the HUD's turn arrow (render_hud_card,
 // hud_card_place: an opaque black plate, the arrow, the distance in large digits, its text scaled from the
-// distance's font) and the kinds' names (maneuver_kind_name).
+// distance's font) and the kinds' names (maneuver_kind_name). 2026-12-18, DrStranger: a speed camera under the HUD's
+// arrow: the tall HUD card (the arrow's rows as before, a plate with the camera's limit in a red ring, its distance
+// or average in the tone's colour and its words), its place and size (hud_card_place's tall, hud_card_size_tall),
+// its text (hud_cam_lines, hud_cam_dist).
 #include "turn_card.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "card_font.h"
@@ -524,30 +528,44 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
 
 bool hud_card_place(uint32_t tw, uint32_t th, HudCardPlace *out)
 {
-    HudCardPlace p;
-    if (tw == 480 && th == 240) {
-        p.x = 258;
-        p.y = 62;
-    } else if (tw == 800 && th == 480) {
-        p.scale = 4.0f / 3;
-        p.x = 496;
-        p.y = 108;
-    } else {
-        hud_card_size(p.scale, &p.w, &p.h);
-        p.x = (int)tw - (int)p.w - (int)std::lround(tw * 0.08);
-        p.y = (int)std::lround(th * 0.08);
+    /* the tall card where it fits, else the arrow's alone */
+    for (int tall = 1; tall >= 0; tall--) {
+        HudCardPlace p;
+        p.tall = tall == 1;
+        if (tw == 480 && th == 240) {
+            p.x = 258;
+            p.y = 62;
+        } else if (tw == 800 && th == 480) {
+            p.scale = 4.0f / 3;
+            p.x = 496;
+            p.y = 108;
+        } else {
+            hud_card_size(p.scale, &p.w, &p.h);
+            p.x = (int)tw - (int)p.w - (int)std::lround(tw * 0.08);
+            p.y = (int)std::lround(th * 0.08);
+        }
+        if (p.tall)
+            hud_card_size_tall(p.scale, &p.w, &p.h);
+        else
+            hud_card_size(p.scale, &p.w, &p.h);
+        if (!tw || !th || p.x < 0 || p.y < 0 || p.x + p.w > tw || p.y + p.h > th)
+            continue;
+        *out = p;
+        return true;
     }
-    hud_card_size(p.scale, &p.w, &p.h);
-    if (!tw || !th || p.x < 0 || p.y < 0 || p.x + p.w > tw || p.y + p.h > th)
-        return false;
-    *out = p;
-    return true;
+    return false;
 }
 
 void hud_card_size(float scale, unsigned *w, unsigned *h)
 {
     *w = (unsigned)std::lround(kHudCardW * scale);
     *h = (unsigned)std::lround(kHudCardH * scale);
+}
+
+void hud_card_size_tall(float scale, unsigned *w, unsigned *h)
+{
+    *w = (unsigned)std::lround(kHudCardW * scale);
+    *h = (unsigned)std::lround(kHudCardTallH * scale);
 }
 
 void render_hud_card(const Maneuver &m, std::vector<uint8_t> *rgba, float scale)
@@ -607,6 +625,192 @@ void render_hud_card(const Maneuver &m, std::vector<uint8_t> *rgba, float scale)
     const float top = (4 + kHudArrow / 2.0f) * s - block / 2;
     draw_line_scaled(&c, num, tx, top + digit_h * nk, nk, 255, 255, 255);
     draw_line_scaled(&c, un, tx, top + block, uk, 214, 220, 230);
+}
+
+std::string hud_cam_dist(unsigned m)
+{
+    char t[24];
+    if (m < 1000)
+        std::snprintf(t, sizeof t, "%u m", m);
+    else if (m < 9950)
+        std::snprintf(t, sizeof t, "%u.%u km", (m + 50) / 1000, (m + 50) / 100 % 10);
+    else
+        std::snprintf(t, sizeof t, "%u km", (m + 500) / 1000);
+    return t;
+}
+
+HudCamLines hud_cam_lines(const HudCam &c)
+{
+    HudCamLines l;
+    if (c.kind == HudCam::None)
+        return l;
+    /* line 1: the distance, inside a section its average; m 0 is no distance */
+    if (c.kind == HudCam::Avg) {
+        if (c.avg) {
+            l.number = std::to_string(c.avg);
+            l.unit = "km/h";
+        }
+    } else if (c.m) {
+        const std::string d = hud_cam_dist(c.m);
+        const std::string::size_type sp = d.find(' ');
+        l.number = d.substr(0, sp);
+        l.unit = d.substr(sp + 1);
+    }
+    /* line 2: what it is, and by how much the car is over at a point and in a zone */
+    const bool zone = c.kind == HudCam::ZoneAhead || c.kind == HudCam::Zone;
+    if (c.kind == HudCam::AvgAhead)
+        l.words = "AVG";
+    else if (c.kind == HudCam::Avg)
+        l.words = c.m ? "AVG " + hud_cam_dist(c.m) : "AVG";
+    else if (zone)
+        l.words = c.type == "mobile_zone" ? "MOBILE" : "ZONE";
+    if ((c.kind == HudCam::Point || c.kind == HudCam::Zone) && (c.tone == 'a' || c.tone == 'r') && c.over)
+        l.over = "+" + std::to_string(c.over);
+    return l;
+}
+
+namespace {
+
+/* the tone's colour: n white, a amber, r red */
+void tone_rgb(char tone, uint8_t rgb[3])
+{
+    rgb[0] = 255;
+    rgb[1] = tone == 'a' ? 176 : tone == 'r' ? 72 : 255;
+    rgb[2] = tone == 'a' ? 0 : tone == 'r' ? 56 : 255;
+}
+
+/* The camera's plate on c at scale s, its top at y0 (in the canvas): the
+ * plate's own units are those of scale 1, (u, v) drawn at (u s, y0 + v s). */
+void draw_hud_cam(Canvas *c, const HudCam &cam, float s, int y0)
+{
+    for (int y = y0; y < (int)c->h; y++)
+        for (int x = 0; x < (int)c->w; x++)
+            (*c->px)[((size_t)y * c->w + x) * 4 + 3] = 255;   /* opaque black */
+    /* each pixel of the box (u0, v0)-(u1, v1) of the plate's units, its
+     * coverage from in(fu, fv), the pixel's centre in those units */
+    auto paint = [&](float u0, float v0, float u1, float v1, uint8_t r, uint8_t g, uint8_t b, auto in) {
+        const int x0 = (int)std::floor(u0 * s) - 1, x1 = (int)std::ceil(u1 * s) + 1;
+        const int ya = y0 + (int)std::floor(v0 * s) - 1, yb = y0 + (int)std::ceil(v1 * s) + 1;
+        for (int y = ya; y < yb; y++)
+            for (int x = x0; x < x1; x++) {
+                const float fu = (x + 0.5f) / s, fv = (y - y0 + 0.5f) / s;
+                const float a = in(fu, fv);
+                if (a > 0)
+                    c->blend(x, y, r, g, b, a > 1 ? 1 : a);
+            }
+    };
+    /* a ring of outer radius ro and rim w at (cu, cv) */
+    auto ring = [&](float cu, float cv, float ro, float w, uint8_t r, uint8_t g, uint8_t b) {
+        paint(cu - ro, cv - ro, cu + ro, cv + ro, r, g, b, [&](float fu, float fv) {
+            const float d = std::sqrt((fu - cu) * (fu - cu) + (fv - cv) * (fv - cv));
+            const float out = edge((ro - d) * s), in = edge((d - (ro - w)) * s);
+            return out < in ? out : in;
+        });
+    };
+    /* a box filled, (u0, v0)-(u1, v1) */
+    auto box = [&](float u0, float v0, float u1, float v1) {
+        paint(u0, v0, u1, v1, 255, 255, 255, [&](float fu, float fv) {
+            float in = fu - u0;
+            in = u1 - fu < in ? u1 - fu : in;
+            in = fv - v0 < in ? fv - v0 : in;
+            in = v1 - fv < in ? v1 - fv : in;
+            return edge(in * s);
+        });
+    };
+    const float cu = 30, cv = 26;
+    const CardFont &df = card_font_distance(), &rf = card_font_road();
+    const CardGlyph *zero = card_glyph(df, '0');
+    const float digit_h = zero && zero->h ? zero->h : df.ascent;
+    if (cam.lim) {
+        /* the limit in white inside a red ring: its digits 22 px high, 18
+         * with three, narrower than the ring's inside */
+        ring(cu, cv, 24, 5, 232, 36, 36);
+        int nw = 0;
+        const std::string lim = std::to_string(cam.lim);
+        const std::vector<CardRun> num = card_line(df, lim, 10000, &nw);
+        float k = (lim.size() > 2 ? 18 : 22) / digit_h;
+        if (nw * k > 34)
+            k = 34.0f / nw;
+        draw_line_scaled(c, num, (cu - nw * k / 2) * s, y0 + (cv + digit_h * k / 2) * s, k * s, 255, 255, 255);
+    } else if (cam.type == "red_light") {
+        /* a traffic light: three rings */
+        for (float v : {15.0f, 26.0f, 37.0f})
+            ring(cu, v, 4, 1.5f, 255, 255, 255);
+    } else if (cam.type == "zone") {
+        /* a stretch of road, not a camera: two posts and the way between them */
+        box(18, 17, 21, 35);
+        box(39, 17, 42, 35);
+        box(21, 25, 39, 28);
+    } else {
+        /* a camera: its body and its lens */
+        paint(19, 19, 41, 33, 255, 255, 255, [&](float fu, float fv) {
+            float out = fu - 19;
+            out = 41 - fu < out ? 41 - fu : out;
+            out = fv - 19 < out ? fv - 19 : out;
+            out = 33 - fv < out ? 33 - fv : out;
+            const float in = 2 - out;   /* within the rim: less than 2 in from its outer edge */
+            const float a = edge(out * s), b = edge(in * s);
+            return a < b ? a : b;
+        });
+        ring(cu, cv, 4, 2, 255, 255, 255);
+    }
+    const HudCamLines l = hud_cam_lines(cam);
+    uint8_t tone[3];
+    tone_rgb(cam.tone, tone);
+    const float tx = 62, room = 110;
+    if (!l.number.empty()) {
+        /* line 1: the number in 28 px of the distance's font, its unit 0.6 of
+         * that 6 px after it, the two made smaller together to fit */
+        int nw = 0, uw = 0;
+        const std::vector<CardRun> num = card_line(df, l.number, 10000, &nw);
+        const std::vector<CardRun> un = card_line(df, l.unit, 10000, &uw);
+        float nk = 28.0f / df.px, gap = un.empty() ? 0 : 6;
+        float width = nw * nk + gap + uw * nk * 0.6f;
+        if (width > room) {
+            nk *= room / width;
+            gap *= room / width;
+        }
+        draw_line_scaled(c, num, tx * s, y0 + 30 * s, nk * s, tone[0], tone[1], tone[2]);
+        if (!un.empty())
+            draw_line_scaled(c, un, (tx + nw * nk + gap) * s, y0 + 30 * s, nk * 0.6f * s, tone[0], tone[1], tone[2]);
+    }
+    /* line 2: the words in grey, how far over in the tone's colour */
+    const float rk = 16.0f / rf.px;
+    float x = tx;
+    if (!l.words.empty()) {
+        int ww = 0;
+        const std::vector<CardRun> words = card_line(rf, l.words, (int)(room / rk), &ww);
+        draw_line_scaled(c, words, x * s, y0 + 48 * s, rk * s, 214, 220, 230);
+        x += ww * rk + 5;
+    }
+    if (!l.over.empty()) {
+        const std::vector<CardRun> over = card_line(rf, l.over, (int)((tx + room - x) / rk), nullptr);
+        draw_line_scaled(c, over, x * s, y0 + 48 * s, rk * s, tone[0], tone[1], tone[2]);
+    }
+}
+
+}  // namespace
+
+void render_hud_card(const Maneuver &m, const HudCam &cam, std::vector<uint8_t> *rgba, float scale)
+{
+    if (!(scale > 0.25f && scale < 8))
+        scale = 1;
+    unsigned w = 0, h = 0;
+    hud_card_size_tall(scale, &w, &h);
+    rgba->assign((size_t)w * h * 4, 0);
+    /* the arrow's card as it is alone, in the top rows */
+    if (m.kind != Maneuver::None) {
+        std::vector<uint8_t> arrow;
+        render_hud_card(m, &arrow, scale);
+        unsigned aw = 0, ah = 0;
+        hud_card_size(scale, &aw, &ah);
+        if (aw == w && arrow.size() == (size_t)aw * ah * 4 && ah <= h)
+            std::memcpy(rgba->data(), arrow.data(), arrow.size());
+    }
+    if (cam.kind == HudCam::None)
+        return;
+    Canvas c{rgba, w, h};
+    draw_hud_cam(&c, cam, scale, (int)std::lround(kHudCamY * scale));
 }
 
 }  // namespace woc
