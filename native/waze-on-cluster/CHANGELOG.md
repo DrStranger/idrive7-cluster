@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.18.0
+
 The HUD card shows a speed camera from Cat Clusters under the turn arrow,
 and alone without a route, while the phone's map is on the HUD: the
 camera's limit in a red ring, the distance and, for average-speed sections
