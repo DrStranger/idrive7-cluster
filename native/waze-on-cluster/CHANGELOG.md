@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.19.0
+
 The HUD map can show only while a navigation guides (`hud_map_when`
 `route`, which the app sets with `{"cmd":"hud_map","when":"route"}` and the
 render keeps): without a route nothing of the render is on the HUD, so BMW's
