@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+The HUD map can show only while a navigation guides (`hud_map_when`
+`route`, which the app sets with `{"cmd":"hud_map","when":"route"}` and the
+render keeps): without a route nothing of the render is on the HUD, so BMW's
+own HUD or an app's HUD theme has it, and the status says why (`hud_why`
+`no_route`, `route_wait`, `route_soon`) and what was chosen
+(`hud_map_when`). A route's start is said 3 s before the map comes, so an
+app on the HUD steps aside first; its end keeps the map 30 s; a guiding not
+known for 60 s, or no navigation link, shows the map as before. Without a
+route there is no HUD card either, so no speed camera under the arrow: the
+app that writes hud_extras.json shows the camera in its own HUD layout.
+`always`, the map as before, stays the default.
+
 ## 0.18.0
 
 The HUD card shows a speed camera from Cat Clusters under the turn arrow,

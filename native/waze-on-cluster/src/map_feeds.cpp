@@ -10,7 +10,8 @@
 // DrStranger: why the HUD map is not shown in the status (hud_why, hud_reason, hud_others: shared, from the
 // renderer's status text, apps_shown_on). 2026-12-18, DrStranger: a speed camera under the HUD's arrow (set_hud_cam),
 // the tall HUD card wherever it fits, the status's hud_cam, hud_card on only with the arrow drawn; the status
-// line (status_line), moved here from main.cpp as it was, for its test.
+// line (status_line), moved here from main.cpp as it was, for its test. 2026-12-18, DrStranger: the HUD map only
+// while a navigation guides: the gate in follow(), the status field hud_map_when.
 #include "map_feeds.h"
 
 #include <algorithm>
@@ -126,8 +127,8 @@ std::string apps_shown_on(const std::string &report, const std::string &target, 
     return text;
 }
 
-MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps)
-    : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud)
+MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps, bool hud_route)
+    : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud), route_(hud_route), gate_open_(!hud_route)
 {
     base_.target = "map";
     if (base_.hud_width_pct > kFSeriesHudMaxPct)
@@ -143,7 +144,9 @@ void MapFeeds::follow()
      * from the phone's standby, the cluster from the copy's. */
     const bool phone = cluster_source_ == Source::Phone;
     const Stream &hs = stream_[at(Source::Phone)];
-    if (hud_on_ && !hud_) {
+    /* the HUD's only while its gate is open too (hud_route.h) */
+    const bool hud_want = hud_on_ && gate_open_;
+    if (hud_want && !hud_) {
         FeedConfig fc = base_;
         fc.target = "hud";
         fc.rect = MapRect();   /* map_rect is the cluster's */
@@ -209,9 +212,12 @@ void MapFeeds::follow()
         }
         log_info("cluster: %s", cluster_on_ ? "on" : "off");
     }
-    if (!hud_on_ && hud_) {
-        /* its connection closes: the renderer drops its layer and lets the
-         * HUD's slot go */
+    if (!hud_want && hud_) {
+        /* its connection closes: the renderer drops its layer (and its
+         * card's) and lets the HUD's slot go; the HUD's widest kept for the
+         * status while the gate keeps it away, from a feed that knew it */
+        if (hud_->hud_max() > 0)
+            hud_max_last_ = hud_->hud_max();
         hud_.reset();
         copy_ = std::vector<uint8_t>();
         hud_card_at_ = HudCardPlace();
@@ -228,6 +234,17 @@ void MapFeeds::set_cluster(bool on)
 void MapFeeds::set_hud(bool on)
 {
     hud_on_ = on;
+    follow();
+}
+
+void MapFeeds::set_hud_route(bool route, bool open, const std::string &why, const std::string &reason)
+{
+    route_ = route;
+    gate_why_ = why;
+    gate_reason_ = reason;
+    if (open == gate_open_)
+        return;
+    gate_open_ = open;
     follow();
 }
 
@@ -692,8 +709,11 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     s.cluster = cluster_on_;
     s.hud = hud_on_;
     if (!hud_) {
+        /* the HUD on and its gate closed: why (hud_route.h) */
+        const bool gated = hud_on_ && !gate_open_;
         s.hud_state = "off";
-        s.hud_why = "off";
+        s.hud_why = gated ? gate_why_ : "off";
+        s.hud_reason = gated ? gate_reason_ : "";
     } else {
         const FeedStatus h = hud_->status(decode, stream);
         s.hud_state = h.disabled ? "disabled" : h.state;
@@ -715,10 +735,12 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
         }
     }
     /* the size in effect: held to the widest of the HUD the HUD's feed was
-     * told of (the cluster's hello can be older than the HUD's move) */
-    s.hud_max_pct = hud_ ? hud_->hud_max() : 0;
+     * told of (the cluster's hello can be older than the HUD's move); while
+     * the gate keeps the feed away, the last connected one's */
+    s.hud_max_pct = hud_ ? hud_->hud_max() : hud_on_ && !gate_open_ ? hud_max_last_ : 0;
     s.hud_width_pct = s.hud_max_pct && base_.hud_width_pct > s.hud_max_pct ? s.hud_max_pct : base_.hud_width_pct;
     s.hud_keep_shown = base_.hud_keep_shown;
+    s.hud_map_when = route_ ? "route" : "always";
     s.hud_offset_x = hud_ ? hud_->hud_offset_x() : base_.hud_offset_x;
     s.hud_offset_y = hud_ ? hud_->hud_offset_y() : base_.hud_offset_y;
     s.hud_width_asked = base_.hud_width_pct;
@@ -801,6 +823,8 @@ std::string status_line(const FeedStatus &s, const char *turn_card, const char *
            ",\"hud_width_asked\":" + std::to_string(s.hud_width_asked) +
            ",\"hud_x_asked\":" + std::to_string(s.hud_x_asked) + ",\"hud_y_asked\":" + std::to_string(s.hud_y_asked) +
            ",\"hud_keep_shown\":" + (s.hud_keep_shown ? "1" : "0") +
+           /* the HUD map always or only while a navigation guides, in every line */
+           ",\"hud_map_when\":" + json_escape(s.hud_map_when) +
            ",\"turn_card\":" + json_escape(turn_card) +
            /* only while a cluster setting keeps the card's manoeuvres away */
            (*turn_card_blocked ? ",\"turn_card_blocked\":" + json_escape(turn_card_blocked) : std::string()) +

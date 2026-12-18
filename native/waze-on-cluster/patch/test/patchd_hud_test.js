@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Changes in the fork (GPLv3 section 5a): 2026-12-14, DrStranger: 100 % saved as asked.
+// 2026-12-18, DrStranger: the render's own HUD map choice ({"cmd":"hud_map"}) not taken by patchd (P1).
 /* patchd's map settings ({"cmd":"cluster"}, "hud", "hud-size", "hud-pos",
  * "hud-keep-shown"):
  * each saved in map.state.conf for the render's next start, replacing an
@@ -13,7 +14,9 @@
  * local conf into the state file (one there already kept, one out of range
  * dropped), the local conf's other lines kept, once: the local conf is then
  * one waze-on-cluster 0.8.7, the version "Undo update" goes back to,
- * starts with. */
+ * starts with. The HUD map only while a navigation guides is the render's
+ * own setting ({"cmd":"hud_map"} on its control socket): patchd takes none
+ * of it, no reply, nothing saved (P1). */
 'use strict';
 var assert = require('assert');
 var cp = require('child_process');
@@ -154,6 +157,27 @@ function ok(name, cond) {
     r = await ask({ cmd: 'hud-keep-shown', on: '1' });
     ok('a keep-shown that is not 0 or 1 is refused, nothing written', !r.ok && fs.readFileSync(STATE, 'utf8') === state);
     ok('the local conf untouched by every setting', fs.readFileSync(CONF, 'utf8') === conf);
+    /* P1: the render's own {"cmd":"hud_map"} (it keeps that choice itself) sent to patchd */
+    state = fs.readFileSync(STATE, 'utf8');
+    var said = out.split('saved').length;
+    var got = await new Promise(function (resolve, reject) {
+        var s = net.connect(SOCK), buf = '';
+        s.setEncoding('utf8');
+        s.on('connect', function () { s.write(JSON.stringify({ cmd: 'hud_map', when: 'route' }) + '\n'); });
+        s.on('data', function (d) { buf += d; });
+        s.on('error', reject);
+        setTimeout(function () { s.destroy(); resolve(buf); }, 2000);
+    });
+    await sleep(SAVE_MS + 50);
+    /* what patchd sends anyone who connects unasked (its log, capture and status events) is not a reply;
+     * any other line, JSON or not, is one, and so is any line naming hud_map */
+    var replies = got.split('\n').filter(function (l) {
+        var m = null;
+        try { m = JSON.parse(l); } catch (e) {}
+        return l !== '' && (l.indexOf('hud_map') >= 0 || !(m && (m.ev === 'log' || m.ev === 'capture' || m.ev === 'status')));
+    });
+    ok('P1 {"cmd":"hud_map","when":"route"} is not patchd\'s: no reply in 2 s, map.state.conf as it was, nothing saved',
+       got !== '' && replies.length === 0 && fs.readFileSync(STATE, 'utf8') === state && out.split('saved').length === said);
     /* A burst: one write SAVE_MS after the last change, every reply after it. */
     var saves = function () { return out.split('(saved for the next start)').length - 1; };
     var before = fs.readFileSync(STATE, 'utf8'), n = saves(), t0 = Date.now();

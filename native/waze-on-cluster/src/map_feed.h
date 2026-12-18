@@ -12,6 +12,8 @@
 // 2026-12-16, DrStranger: why the map is not shown as a short code (FeedStatus::why, the HUD's in hud_why,
 // hud_reason, hud_others), and the status logged at a change of the HUD's state or code too (StatusLog).
 // 2026-12-18, DrStranger: the speed camera under the HUD's arrow in the status (FeedStatus::hud_cam).
+// 2026-12-18, DrStranger: the HUD map only while a navigation guides: hud_why's no_route, route_wait and
+// route_soon, and the choice in the status (FeedStatus::hud_map_when).
 /* MapFeed: the decoded map as a video layer of the shared cluster renderer
  * (cluster-render, its PROTOCOL.md), and what the app is told about it.
  *
@@ -223,9 +225,12 @@ struct FeedStatus {
     bool hud = false;              /* the HUD setting (MapFeeds) */
     std::string hud_state = "off";   /* off, disabled, or the HUD feed's state */
     /* Why the HUD map is not shown (MapFeeds::status): off (the setting),
-     * disabled (cluster-render disabled the hud target), the HUD feed's why,
-     * or shared ("": shown, and another app's layers are shown on the HUD
-     * too, hud_others); "" while it is shown alone. */
+     * disabled (cluster-render disabled the hud target), no_route,
+     * route_wait or route_soon (hud_map_when route: no route, the guiding
+     * not known yet, a route started and the map in 3 s; nothing of the
+     * render on the HUD, hud_route.h), the HUD feed's why, or shared ("":
+     * shown, and another app's layers are shown on the HUD too,
+     * hud_others); "" while it is shown alone. */
     std::string hud_why = "off";
     std::string hud_reason;          /* the HUD feed's reason; for stream_lost "Stream lost: " and its detail */
     std::string hud_others;          /* the apps with layers shown on the HUD beside ours, ", " between */
@@ -235,6 +240,9 @@ struct FeedStatus {
     unsigned hud_width_asked = 0;  /* the size and place as asked (the settings), which the HUD */
     int hud_x_asked = 0, hud_y_asked = 0;    /* in effect may hold to less */
     bool hud_keep_shown = false;   /* the HUD map kept shown over the stock HMI's pop-ups */
+    /* The HUD map whenever the HUD is on (always) or only while a
+     * navigation guides (route, hud_route.h): MapFeeds' */
+    std::string hud_map_when = "always";
     std::string source = "phone";  /* whose picture the cluster shows (MapFeeds): phone or mirror */
     bool hud_turn_card = true;     /* the HUD's turn arrow's setting (MapFeeds::set_hud_card) */
     std::string hud_card = "off";  /* and where it is: on, off, no_route, no_map (MapFeeds::status) */

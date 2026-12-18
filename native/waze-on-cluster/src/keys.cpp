@@ -4,6 +4,7 @@
 // (mirror_*) and their ranges (mirror_keys_error). 2026-12-15, DrStranger: hud_turn_card, the HUD's turn arrow.
 // 2026-12-15, DrStranger: mirror_crop map by default. 2026-12-18, DrStranger: hud_extras_path, Cat Clusters'
 // hud_extras.json (the speed camera under the HUD's arrow).
+// 2026-12-18, DrStranger: hud_map_when and hud_route_state_file, the HUD map only while a navigation guides.
 #include "keys.h"
 
 #include <cstdio>
@@ -45,6 +46,11 @@ void define_keys(cld::Config *cfg)
     /* The file another app keeps fresh with what the HUD shows beside the
      * map, the speed camera under its arrow (hud_extras.h); "": none read. */
     cfg->define("hud_extras_path", "/dev/shm/cat-clusters/hud_extras.json");
+    /* The HUD map whenever the HUD is on ("always") or only while a navigation
+     * guides ("route", hud_route.h); the app's choice in hud_route_state_file
+     * replaces it. */
+    cfg->define("hud_map_when", "always");
+    cfg->define("hud_route_state_file", "/var/opt/waze-on-cluster/state/hud-route.state.conf");
     /* The turn card's manoeuvres from the navigation's route box
      * (guidance_link.h); 0: the app's example only. */
     cfg->define("guidance", "1");
