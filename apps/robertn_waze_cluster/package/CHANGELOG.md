@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 The main page points to Cat Clusters, where the map's settings are now:
 under the map's line, **Map settings: Cat Clusters › Map** (in Russian
 «Настройки карты — в Cat Clusters › Карта»), then **Patch** and **Restart

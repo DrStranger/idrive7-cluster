@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.20.0
+
 The status line's turn fields, and `status.json`'s, are format 2: after
 the five of before, which keep their meaning, `turn_v` 2; `turn_kind`, the
 kind with a roundabout where traffic keeps left named as one (`turn` stays
