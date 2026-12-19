@@ -10,6 +10,12 @@ Whether your car and its software are supported can differ for CarPlay and
 Android Auto. The first line of the app's page says how the map is doing;
 **More** has a **Status** for each.
 
+The map's settings are in **Cat Clusters** › **Map** (Cat Clusters, the
+cluster themes and HUD app, from the `DrStranger/idrive7-apps` source).
+This app's page says how the map is doing and points there; **More** has
+Android Auto, each driver's own settings, the logs, and the same map
+settings for a car without Cat Clusters.
+
 ![The map on the cluster](../../docs/hud/cluster-map.jpg)
 
 ## Install
@@ -61,6 +67,13 @@ The app is in the head unit's display language.
 
 **The main page**
 
+It only shows how the map is doing and where its settings are, and does not
+hold the map service's control connection, which takes one app at a time:
+Cat Clusters' **Map** controls the map while this page is open. Only when
+the driver changes to one whose map settings differ does the app take the
+connection for about a second, to move the map to them, as it does while
+the app is closed.
+
 - **Cluster map:** how the map is doing, in a few words: `Working`,
   `Working on the HUD`, `Working inside the Cat Clusters theme`, `Not
   connected to CarPlay — press Patch`, `Restart iDrive to finish`,
@@ -76,6 +89,19 @@ The app is in the head unit's display language.
   With **Show on** set to **HUD (experimental)** alone, the line says why the
   HUD map doesn't show where that says more, as `HUD map` under **More**
   does: `Cluster map: HUD taken by BMW`. With a waze-on-cluster that says it.
+- **Map settings: Cat Clusters › Map:** where to set where the map shows,
+  the HUD map, the copy of the centre screen and the rest.
+- **Patch:** only when CarPlay needs it (see
+  [above](#do-i-need-to-press-patch-or-remove-patch)).
+- **Restart head unit:** only when a change needs a restart (see below).
+- **More: Android Auto, drivers, logs:** everything else.
+
+**More**
+
+The More page takes the map service's control connection while it is
+open, and after you go back until a change made just before is saved (a
+few seconds): Cat Clusters' **Map** can't control the map meanwhile.
+
 - **Show on:** where the map shows: **Cluster** (the default), **HUD
   (experimental)**, **Cluster and HUD (experimental)** or **Off**. The
   change is immediate. **Off** shows BMW's own content on both.
@@ -85,13 +111,6 @@ The app is in the head unit's display language.
   has the copy.
 - **Hide BMW's turn box:** ticked (the default), BMW's turn-by-turn box on
   the cluster is hidden while the map shows.
-- **Patch:** only when CarPlay needs it (see
-  [above](#do-i-need-to-press-patch-or-remove-patch)).
-- **Restart head unit:** only when a change needs a restart (see below).
-- **More: HUD, CarPlay, logs:** everything else.
-
-**More**
-
 - **Own settings for this driver:** ticked, the current driver profile
   keeps its own Show on, HUD size and HUD position.
   Show on and the HUD settings are greyed for a moment while the page loads
@@ -219,7 +238,7 @@ On the main page:
 | `Cluster map: Not connected to CarPlay — press Patch` | Press **Patch**. |
 | `Cluster map: Restart iDrive to finish` | Press **Restart head unit**, or restart the head unit yourself. |
 | `Cluster map: Connects after a restart` | Restart the head unit. |
-| `Cluster map: Turned off in Show on` | Set **Show on** to **Cluster**. |
+| `Cluster map: Turned off in Show on` | Set **Show on** to **Cluster**: in Cat Clusters › **Map**, or under **More**. |
 | `Cluster map: Waiting for the map — open it in CarPlay` | Connect your phone and start navigation. |
 | `Cluster map: Picture frozen — reconnect the phone` | Unplug your phone, or turn its Wi-Fi off and on. |
 | `Cluster map: Phone's map lost — reconnect the phone` (or `Reconnect the phone` where that would not fit) | Unplug your phone, or switch the car off and on. The map service restarted while CarPlay was on (an update does that): the phone sends the start of its map only when it connects. While this app is on the centre screen, the cluster shows the phone's map even with the copy chosen, so this line shows then too. |
@@ -269,9 +288,9 @@ Under **More**:
 
 Instead of the phone's map, the cluster can show a copy of the head unit's
 centre screen while CarPlay is on it: the map as your navigation app draws
-it there, with its own cards, whatever the app. It is off until you set
-**On the cluster** on the main page to **Copy of the CarPlay screen**; the
-map service keeps the choice.
+it there, with its own cards, whatever the app. It is off until you choose
+it: in Cat Clusters › **Map**, or under **More** here, **On the cluster** ›
+**Copy of the CarPlay screen**; the map service keeps the choice.
 
 - The copy shows only in the map window of a Cat Clusters theme. On the
   standard cluster and on the HUD the phone's map shows, as before.
@@ -312,8 +331,8 @@ Under **More**, **Screen copy:**
 | `Cluster map turned off` | Set **Show on** to include the cluster. |
 | `Starting…`, `Running, N fps` | The copy starts, or runs. |
 | `Stopped: … — retry in N s` | The copy stopped and starts again by itself. |
-| `Not working: too many failures` | It stopped too often; it tries again after 10 minutes or when you choose on the main page again. |
-| `Not working: map service restarted — choose the copy again` | The map service restarted while the copy ran. Choose **Copy of the CarPlay screen** again on the main page. If it happens again, choose **Phone's map** and [report it](#logs-and-reporting-a-problem). |
+| `Not working: too many failures` | It stopped too often; it tries again after 10 minutes or when you choose the copy again. |
+| `Not working: map service restarted — choose the copy again` | The map service restarted while the copy ran. Choose **Copy of the CarPlay screen** again (under **More**, or in Cat Clusters › **Map**). If it happens again, choose **Phone's map** and [report it](#logs-and-reporting-a-problem). |
 | `Not working: no screen grabber`, `no access to the screen` | The copy does not work on this head unit. [Report it](#logs-and-reporting-a-problem). |
 | Any other `Stopped:` or `Not working:` | [Report it](#logs-and-reporting-a-problem) with a photo of **Screen copy** and **Copy**, then **Save logs**. |
 
@@ -378,7 +397,10 @@ the same `{n}`, and every HMI language its text file.
 ### Screenshots
 
 These show the page before its simpler layout (2026-12-13): one list in
-four sections, Logs on the main page.
+four sections, Logs on the main page. Since 2026-12-19 the main page has
+the map's line, **Map settings: Cat Clusters › Map**, **Patch** and
+**Restart head unit** while needed, the Wi-Fi line and **More**; **Show on**,
+**On the cluster** and **Hide BMW's turn box** are at the top of **More**.
 
 | | |
 |---|---|
@@ -445,4 +467,7 @@ Test variant gone again (a test view chosen reads Update needed, Patch puts
 map back); the copy's crops (Map only (auto), Map with Google's cards) and
 fine-tune, the Turn arrow on the HUD, a snapshot during the copy. 2026-12-16,
 DrStranger: why the HUD map doesn't show, on HUD map and at the end of the
-main page's line.
+main page's line. 2026-12-19, DrStranger: the main page points to Cat
+Clusters › Map (Map settings), Show on, On the cluster and Hide BMW's turn box
+at the top of More; the main and Logs pages read the map service's status file
+instead of taking its control connection.

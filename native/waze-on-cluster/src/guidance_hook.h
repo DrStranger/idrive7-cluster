@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-19, DrStranger: what each phone's guidance says beyond the card
+// (carplay_facts, PhoneGuidance::facts: the metres to the next manoeuvre, its angle and the side traffic keeps to,
+// the route's state, the manoeuvre after it), for the status line's turn fields of format 2; choose_turn, the card's
+// manoeuvre and those facts each pass, the phone's or the route box's.
 /* The phone's own route guidance, as libwocpatch's hooks in carplay and
  * aapd send it (preload/wocpatch.c, "The phone's guidance"): one datagram
  * each time the phone's navigation passes it on, decoded here into the turn
@@ -31,7 +35,19 @@
  * update's distance to the next manoeuvre, each later one's its distance
  * from the one before. Android Auto's are the events of the last
  * addEventsOnRoute or updateEventsOnRoute (route_box.h), each with its own
- * distance; setGuidanceState inactive (0) empties them. */
+ * distance; setGuidanceState inactive (0) empties them.
+ *
+ * Beyond the card, for the status line (turn_card.h TurnFacts): CarPlay's
+ * metres to the next manoeuvre are the update's distanceToNextManeuver
+ * (its field bit 2), kept over updates without it, gone with the list (no
+ * route, arrived, its process gone, or a list that replaces or empties its
+ * first manoeuvre with no metres of its own in the same update), and timed
+ * by the datagram that brought them; the first manoeuvre's junctionElementExitAngle
+ * and drivingSide; the route's state, routeGuidanceState 1 and 6 guiding, 3,
+ * 4 and 5 finding the route again; the list's second manoeuvre with its
+ * distanceBetweenManeuver (bit 3). Android Auto's are its events' as the
+ * route box's (route_box_facts), timed by their datagram, guiding while
+ * there is a list. */
 #ifndef WOC_GUIDANCE_HOOK_H
 #define WOC_GUIDANCE_HOOK_H
 
@@ -45,6 +61,8 @@
 #include "turn_card.h"
 
 namespace woc {
+
+class GuidedCard;
 
 const int kHookCarPlayUpdate = 1, kHookCarPlayManeuver = 2, kHookSomeip = 3;
 
@@ -88,6 +106,13 @@ bool decode_hook(const uint8_t *p, size_t n, int *kind, CarPlayUpdate *u, CarPla
 Maneuver carplay_maneuver(const CarPlayManeuver &m);
 /* A distance as the card shows it: "300 m", "1.5 km"; "" for a blank one. */
 std::string carplay_distance(const std::string &text, uint8_t units);
+/* What CarPlay's manoeuvre says beyond the card: its kind as
+ * carplay_maneuver's, but a roundabout where traffic keeps left too (with an
+ * exit angle, or a U-turn round it); the angle of the road it leads to, its
+ * junctionElementExitAngle from -179 to 180 (a U-turn round a roundabout
+ * without one: 180); the side traffic keeps to, its drivingSide (0 right, 1
+ * left). No metres, no state, no next: the update's (PhoneGuidance::facts). */
+TurnFacts carplay_facts(const CarPlayManeuver &m);
 
 /* What the hooks said, each phone's on its own. */
 class PhoneGuidance {
@@ -120,6 +145,9 @@ public:
     int pick(int provider) const;
     /* A source's manoeuvres, the next first (none while it guides nowhere). */
     const std::vector<Maneuver> &list(Source s) const { return src_[s].list; }
+    /* What it says of the next one beyond the card (above); kind None while
+     * its list is empty. */
+    const TurnFacts &facts(Source s) const { return src_[s].facts; }
 
 private:
     struct State {
@@ -127,13 +155,25 @@ private:
         bool guiding = false;
         int64_t at = 0;
         std::vector<Maneuver> list;
+        TurnFacts facts;   /* of list's first */
     };
     void rebuild_carplay();
 
     State src_[2];
     CarPlayUpdate update_;
+    bool metres_known_ = false;   /* update_.distance came and holds (another pid: not) */
+    int64_t metres_at_ = 0;       /* the datagram that brought it */
     std::map<uint16_t, CarPlayManeuver> maneuvers_;
 };
+
+/* The card's manoeuvre at now and what the navigation says of it beyond the
+ * card, each pass (guidance_link.h take): the phone's own while its hook
+ * speaks for the card (phone.pick for the box's guidingProvider), its
+ * list's first and PhoneGuidance::facts; else the route box's, as the card
+ * holds it (guided_card.h shown, shown_facts with the route's state). The
+ * source: PhoneGuidance::CarPlay or AndroidAuto, -1 the route box. Without
+ * a manoeuvre (kind None) the facts are none too. */
+int choose_turn(const PhoneGuidance &phone, const GuidedCard &card, int64_t now, Maneuver *m, TurnFacts *f);
 
 }  // namespace woc
 

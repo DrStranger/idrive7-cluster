@@ -13,6 +13,10 @@
 // HUD map is not shown (hud_why): the HUD map line for each code, the main page's line with Show on both; the phone's map
 // lost on the main page's line (the owner's morning: the copy chosen, this page on the screen), the HUD alone's line, the HUD
 // feed without its link while it or iDrive starts.
+// 2026-12-19, DrStranger: watch(): the map's line from the render's status file and patchd with no render connection, open()
+// and watch() handing the control socket over, a missing, bad or stale file; a map setting still waiting for its driver
+// profile's check sent before the control socket is given back; patchd's answers: a refusal put right through the socket
+// still held, an answer after it is given back kept for no later open().
 'use strict';
 /**
  * Drives src/waze_cluster_control.js against tools/fakes.js.
@@ -111,12 +115,27 @@
  * copy chosen and this page on the screen too; the HUD feed without its
  * link while it or iDrive starts: Starting or Waiting for iDrive to start,
  * nothing at the end of the main page's line; Russian.
+ * Watching (watch(), the main and Logs pages): the map's line and CarPlay's
+ * from the render's status file and patchd, no connection to the render's
+ * control socket and nothing sent to the render; a change in the file shows;
+ * open() takes the control socket and stops reading the file, watch() gives
+ * it back and reads the file again; no file, a file without a status, and a
+ * showing status not written again for 10 s read as a render not reachable,
+ * an older status of another state as it says. watch() after open() with a
+ * map setting still waiting for its driver profile's check: it goes to the
+ * render and patchd, then the control socket is given back and the file
+ * read; meanwhile nothing new is offered or sent to the render, open() keeps
+ * the socket, a second watch() waits as well, close() drops it; patchd's
+ * refusal of one of them meanwhile puts the render right through the socket
+ * still held; its answers after the socket is given back are kept for no
+ * later open(), which sends nothing over a change made meanwhile.
  * The Logs page's client (src/logs_control.js): the socket absent before the
  * logs service runs, Save logs sending one save and the list, the address
  * and the status following the service, its errors, and closing.
  */
 const assert = require('assert');
 const fs = require('fs');
+const net = require('net');
 const { WazeClusterControl, SIZE, ZOOM_STEP, HUD_SIZE_STEPS } = require('../src/waze_cluster_control.js');
 const i18n = require('../src/i18n.js');
 const { LogsControl } = require('../src/logs_control.js');
@@ -127,6 +146,7 @@ const RSOCK = `/tmp/woc-r-${process.pid}.sock`;
 const PSOCK = `/tmp/woc-p-${process.pid}.sock`;
 const PENDING = `/tmp/woc-pending-${process.pid}.json`;
 const LSOCK = `/tmp/woc-l-${process.pid}.sock`;
+const SFILE = `/tmp/woc-status-${process.pid}.json`;
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -149,8 +169,9 @@ function until(what, check) {
     });
 }
 
-function control() {
-    return new WazeClusterControl({ renderPath: RSOCK, patchPath: PSOCK, pendingPath: PENDING, retryMs: 100 });
+function control(more) {
+    return new WazeClusterControl(Object.assign({ renderPath: RSOCK, patchPath: PSOCK, pendingPath: PENDING, statusPath: SFILE,
+        statusReadMs: 30, retryMs: 100 }, more));
 }
 
 const tests = [];
@@ -790,6 +811,229 @@ test('a page opened while the map is up reads it, again after closing', async (r
     await until('closed', () => render._clients.size === 0);
     c.open();
     await until('showing again', () => c.mapText() === `Cluster map: Showing ${RENDER_PAGE} — ${RENDER_FPS}`);
+    c.close();
+});
+
+test('watching: the map\'s line from the render\'s status file and patchd, no render connection; open() takes the control socket, ' +
+    'watch() gives it back', async (render, patch) => {
+    render.useStatusFile(SFILE);
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await until('fake showing', () => render.state === 'showing');
+    const c = control();
+    c.watch();
+    await until('working, from the file', () => c.summary() === 'Cluster map: Working' && c.statusText() === 'Status: Patched');
+    assert.strictEqual(render.connections, 0, 'no connection to the render\'s control socket');
+    assert(c.watching() && !c.isOpen() && !c.connectedRender() && c.connectedPatch(), 'patchd\'s socket alone');
+    assert.strictEqual(c.mapText(), `Cluster map: Showing ${RENDER_PAGE} — ${RENDER_FPS}`, 'the render\'s words, from its file');
+    assert.strictEqual(c.canChooseShownOn(), false, 'no render setting while watching');
+    c.toggleGuidance();
+    c.showOn('hud');
+    c.setMirror('carplay');
+    c.takeSnapshot();
+    c.nextTurnCard();
+    await sleep(80);
+    assert.deepStrictEqual(render.received, [], 'nothing sent to the render while watching');
+    assert.strictEqual(c.summary(), 'Cluster map: Working', 'nothing asked shows');
+    render.stream(false);
+    await until('a change in the file shows', () => c.summary() === 'Cluster map: Waiting for the map — open it in CarPlay');
+    c.open();
+    await until('open(): the control socket', () => c.connectedRender() && render.connections === 1 && c.renderStatus && c.renderStatus.state === 'idle');
+    assert(!c.watching() && c.isOpen(), 'the file no longer read');
+    c.watch();
+    await until('watch() again: the socket given back', () => render._clients.size === 0 && !c.connectedRender());
+    render.stream(true);
+    await until('from the file again', () => c.summary() === 'Cluster map: Working');
+    assert.strictEqual(render.connections, 1, 'no new connection while watching');
+    c.close();
+    assert(!c.watching() && !c.connectedPatch(), 'closed: neither');
+    render.stream(false);
+    await sleep(80);
+    assert.strictEqual(c.renderStatus, null, 'the file not read once closed');
+});
+
+test('watch() after open() with a map setting still waiting for its driver profile\'s check (Back from More): it goes to the ' +
+    'render and patchd, then the control socket is given back; nothing new is taken or sent meanwhile', async (render, patch) => {
+    render.useStatusFile(SFILE);
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    render.mirror = { mode: 'carplay', crop: 'map', fps: 10, state: 'showing', source: 'mirror', tune: true, zoom: 1, dx: 1, dy: 0 };
+    render.snapshot = { state: 'none' };
+    render.hudTurn = 0;
+    render.stream(true);
+    await until('fake showing', () => render.state === 'showing');
+    patch.current = 'p1';
+    patch.own.p1 = Object.assign({}, patch.map);
+    const c = control();
+    let checks = 0;
+    /* a driver profile with its own settings, read again before each write in 150 ms */
+    c.setWriteTarget(() => ({ profile: 'p1', own: 1 }), () => {
+        checks++;
+        return sleep(150).then(() => true);
+    });
+    c.open();
+    await until('open', () => c.connectedRender() && c.connectedPatch() && c.shownOn() === 'cluster' && c.mirrorMode() === 'carplay' &&
+        c.canResetMirrorTune() && c.canSetHudTurnCard() && c.canChooseShownOn());
+    c.showOn('both');
+    c.watch();
+    assert(!c.isOpen() && !c.watching() && c.connectedRender(), 'the control socket kept while the setting waits');
+    assert.deepStrictEqual([c.canChooseShownOn(), c.canSetHudTurnCard()], [false, false], 'nothing new to ask of the render');
+    c.showOn('hud');
+    c.toggleGuidance();
+    c.toggleHudTurnCard();
+    c.nextTurnCard();
+    c.showTurnCardExample();
+    c.setMirror('off');
+    assert.strictEqual(c.mirrorMode(), 'carplay', 'the copy\'s choice not taken');
+    c.nextMirrorCrop();
+    c.zoomMirror(1);
+    c.shiftMirror('up');
+    c.resetMirrorTune();
+    c.nextMirrorFps();
+    c.testMirror();
+    c.takeSnapshot();
+    await until('the setting sent, then the socket given back', () => render._clients.size === 0 && !c.connectedRender() && c.watching());
+    assert.deepStrictEqual(render.received, [{ cmd: 'hud', on: '1' }], 'the render: the setting asked on More, nothing else');
+    assert.deepStrictEqual(patch.received.filter((m) => m.cmd === 'hud' || m.cmd === 'cluster'), [{ cmd: 'hud', on: 1, profile: 'p1', own: 1 }],
+        'patchd saves it for the driver');
+    assert.strictEqual(checks, 1, 'one check, for it');
+    await until('saved', () => patch.map.hud === 1 && patch.map.cluster === 1);
+    await until('the map\'s state from the file', () => c.renderStatus && c.renderStatus.hud === 1 && c.shownOn() === 'both');
+    c.close();
+});
+
+test('watch() after open() with a setting waiting: open() meanwhile keeps the control socket, a second watch() waits as well, ' +
+    'close() drops it', async (render, patch) => {
+    render.useStatusFile(SFILE);
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await until('fake showing', () => render.state === 'showing');
+    patch.current = 'p1';
+    patch.own.p1 = Object.assign({}, patch.map);
+    const c = control();
+    c.setWriteTarget(() => ({ profile: 'p1', own: 1 }), () => sleep(150).then(() => true));
+    c.open();
+    await until('open', () => c.connectedRender() && c.connectedPatch() && c.shownOn() === 'cluster' && c.canChooseShownOn());
+    c.showOn('both');
+    c.watch();
+    c.open();
+    await until('sent', () => render.hud === 1);
+    await sleep(100);
+    assert(c.isOpen() && !c.watching() && c.connectedRender() && render.connections === 1 && render._clients.size === 1,
+        'More shown again before the check ended: its connection kept');
+    await until('its settings', () => c.canChooseShownOn() && c.shownOn() === 'both');
+    c.showOn('cluster');
+    c.watch();
+    c.watch();
+    assert(!c.watching() && c.connectedRender(), 'the Logs page meanwhile: the file not read before the socket is given back');
+    await until('sent, then given back', () => render.hud === 0 && render._clients.size === 0 && c.watching());
+    await until('the map\'s state from the file', () => c.renderStatus && c.renderStatus.hud === 0 && c.shownOn() === 'cluster');
+    c.open();
+    await until('open again', () => c.connectedRender() && c.canChooseShownOn());
+    c.showOn('both');
+    c.watch();
+    c.close();
+    await sleep(300);
+    assert(!c.watching() && !c.connectedRender() && !c.connectedPatch() && c.renderStatus === null, 'hidden meanwhile: closed, no file read');
+    assert.strictEqual(render.hud, 0, 'what waited goes with the page, as before');
+});
+
+test('patchd\'s answer to a setting from More after the control socket is given back: kept for no later open(), which sends ' +
+    'the render nothing over a change made meanwhile', async (render, patch) => {
+    render.useStatusFile(SFILE);
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    await until('fake showing', () => render.state === 'showing');
+    patch.saveMs = 100;
+    const c = control();
+    c.open();
+    await until('open', () => c.connectedRender() && c.connectedPatch() && c.shownOn() === 'cluster' && c.canChooseShownOn());
+    c.showOn('both');
+    c.watch();
+    await until('sent, then given back', () => render.hud === 1 && render._clients.size === 0 && c.watching());
+    /* patchd answers with the settings it stored once the socket is given back */
+    await sleep(250);
+    assert.strictEqual(patch.map.hud, 1, 'saved');
+    /* another app (Cat Clusters' Map) turns the HUD map off meanwhile, and patchd stores it */
+    await new Promise((resolve) => {
+        const s = net.connect(RSOCK, () => {
+            s.write(`${JSON.stringify({ cmd: 'hud', on: '0' })}\n`);
+            setTimeout(() => { s.end(); resolve(); }, 50);
+        });
+    });
+    patch.map = Object.assign({}, patch.map, { hud: 0 });
+    await until('the HUD map off, from the file', () => render.hud === 0 && c.renderStatus && c.renderStatus.hud === 0);
+    render.received = [];
+    c.open();
+    await until('More again', () => c.connectedRender() && c.canChooseShownOn());
+    await sleep(150);
+    assert.deepStrictEqual(render.received, [], 'nothing pushed over the change made meanwhile');
+    assert.strictEqual(render.hud, 0, 'the HUD map stays off');
+    assert.strictEqual(c.shownOn(), 'cluster', 'as the render shows it');
+    c.close();
+});
+
+test('a setting from More patchd refuses while the next one still waits for its driver profile\'s check (Back from More): the ' +
+    'render to the settings patchd has stored, through the control socket still held', async (render, patch) => {
+    render.useStatusFile(SFILE);
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    /* the render shows the HUD map, patchd has the cluster alone stored, for another driver profile than the page's */
+    render.hud = 1;
+    render.stream(true);
+    await until('fake showing', () => render.state === 'showing');
+    patch.current = 'p2';
+    patch.own.p2 = Object.assign({}, patch.map, { hud: 0 });
+    const c = control();
+    c.setWriteTarget(() => ({ profile: 'p1', own: 1 }), () => sleep(150).then(() => true));
+    c.open();
+    await until('open', () => c.connectedRender() && c.connectedPatch() && c.shownOn() === 'both' && c.canChangeHudSize());
+    c.setHudSizeStep(6);
+    c.setHudSizeStep(7);
+    c.watch();
+    await until('both sent, then given back', () => patch.received.filter((m) => m.cmd === 'hud-size').length === 2 &&
+        render._clients.size === 0 && c.watching());
+    assert(render.received.some((m) => m.cmd === 'hud' && m.on === '0'), 'the first refusal put right while the socket was held');
+    assert.strictEqual(render.hud, 0, 'the render on the settings patchd has stored');
+    c.close();
+});
+
+test('watching: no status file, one without a status and a showing status not written again for 10 s read as a render not ' +
+    'reachable; an older status of another state as it says', async (render, patch) => {
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    const c = control({ uptime: () => 3600 });
+    const noLink = 'Cluster map: No link to Cluster renderer — update it in the Store';
+    c.watch();
+    await until('no file', () => c.statusText() === 'Status: Patched' && c.summary() === noLink);
+    const status = (state, reason) => JSON.stringify({ ev: 'status', state, target: 'sail', page: state === 'showing' ? RENDER_PAGE : null,
+        reason, cluster: 1, hud: 0, hud_state: 'off' });
+    fs.writeFileSync(SFILE, status('showing', RENDER_FPS));
+    await until('a fresh showing status', () => c.summary() === 'Cluster map: Working');
+    const old = (Date.now() - 11000) / 1000;
+    fs.utimesSync(SFILE, old, old);
+    await until('not written again for 10 s', () => c.summary() === noLink && c.renderStatus === null);
+    fs.writeFileSync(SFILE, status('showing', RENDER_FPS));
+    await until('written again', () => c.summary() === 'Cluster map: Working');
+    fs.writeFileSync(SFILE, '{"ev":"log","line":"x"}');
+    await until('no status in it', () => c.summary() === noLink);
+    fs.writeFileSync(SFILE, 'not json');
+    await sleep(80);
+    assert.strictEqual(c.summary(), noLink, 'not a status either');
+    fs.writeFileSync(SFILE, status('idle', ''));
+    fs.utimesSync(SFILE, old, old);
+    await until('an older idle status: as it says', () => c.summary() === 'Cluster map: Waiting for the map — open it in CarPlay');
+    fs.unlinkSync(SFILE);
+    await until('the file gone again', () => c.summary() === noLink);
     c.close();
 });
 
@@ -3039,7 +3283,7 @@ async function main() {
                 await render.close();
                 await patch.close();
             }
-            [RSOCK, PSOCK, PENDING].forEach((p) => {
+            [RSOCK, PSOCK, PENDING, SFILE, `${SFILE}.tmp`].forEach((p) => {
                 try {
                     fs.unlinkSync(p);
                 } catch (e) {

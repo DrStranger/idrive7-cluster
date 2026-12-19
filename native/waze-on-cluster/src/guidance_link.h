@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: source(), whose the card's manoeuvre is
-// (for the status line's turn_src).
+// (for the status line's turn_src). 2026-12-19, DrStranger: take() also hands over what the navigation says of the
+// card's manoeuvre beyond it (for the status line's turn fields of format 2).
 /* The BMW navigation's route box on the cluster (route_box.h), read from
  * SOME/IP the way the HMI reads it: GuidanceEventList 0xFB1B major 5,
  * instance 0x0080, event 0x8002 in eventgroup 0x0002. The turn card shows
@@ -117,9 +118,12 @@ public:
      * hook, 1 Android Auto's (PhoneGuidance::Source), -1 the route box
      * (the BMW navigation's). Any thread. */
     int source() const { return source_.load(); }
-    /* On the main loop, each pass: subscribes once due; true and the card's
-     * manoeuvre when it changed since the last call. */
-    bool take(Maneuver *m);
+    /* On the main loop, each pass (turn_status.h turn_pass): subscribes
+     * once due; true and the card's manoeuvre when it changed since the
+     * last call; and each call in *facts what the navigation says of that
+     * manoeuvre beyond the card now (choose_turn: the hook's or the route
+     * box's with the Guidance service's state), none without one. */
+    bool take(Maneuver *m, TurnFacts *facts);
     /* The navigation's guidingProvider: 0 none, 1 CarPlay, 2 Android Auto,
      * ...; -1 not known. Any thread. */
     int provider() const { return provider_.load(); }

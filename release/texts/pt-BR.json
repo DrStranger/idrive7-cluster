@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Mapas no painel",
-    "description": "Executa em segundo plano o mapa no painel. É instalado com o app Mapas no painel, de onde você o controla."
+    "description": "Executa em segundo plano o mapa no painel. É instalado com o app Mapas no painel. Você o controla em Cat Clusters › Map ou no app Mapas no painel."
   },
   "robertn_waze_cluster": {
     "title": "Mapas no painel",
-    "description": "Mostra o mapa do CarPlay ou do Android Auto no painel de instrumentos e, se você quiser, no HUD. Em carros compatíveis, liga sozinho depois de instalar e reiniciar a unidade principal."
+    "description": "Mostra o mapa do CarPlay ou do Android Auto no painel de instrumentos e, se você quiser, no HUD. Em carros compatíveis, liga sozinho depois de instalar e reiniciar a unidade principal. As configurações do mapa ficam em Cat Clusters › Map."
   }
 }

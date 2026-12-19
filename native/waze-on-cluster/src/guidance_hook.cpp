@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-19, DrStranger: carplay_facts and each source's facts (the metres
+// to the next manoeuvre kept and timed, its angle and side, the route's state, the manoeuvre after it); choose_turn.
 #include "guidance_hook.h"
 
 #include <cstring>
 
+#include "guided_card.h"
 #include "route_box.h"
 
 namespace woc {
@@ -54,9 +57,41 @@ enum {
     kSlightRight = 50, kChangeHighway = 51, kChangeHighwayLeft = 52, kChangeHighwayRight = 53,
 };
 
-const uint16_t kHasType = 1, kHasRoad = 2, kHasDescription = 4, kHasDistanceText = 16, kHasUnits = 32, kHasSide = 64,
-               kHasExitAngle = 256;
-const uint16_t kUpdateState = 1, kUpdateDistanceText = 8, kUpdateUnits = 16, kUpdateList = 128;
+const uint16_t kHasType = 1, kHasRoad = 2, kHasDescription = 4, kHasDistance = 8, kHasDistanceText = 16, kHasUnits = 32,
+               kHasSide = 64, kHasExitAngle = 256;
+const uint16_t kUpdateState = 1, kUpdateDistance = 4, kUpdateDistanceText = 8, kUpdateUnits = 16, kUpdateList = 128;
+
+/* An angle in degrees from -179 to 180. */
+int half_turn(int a)
+{
+    a %= 360;
+    return a > 180 ? a - 360 : a <= -180 ? a + 360 : a;
+}
+
+/* A roundabout's exit, or a U-turn round one. */
+bool roundabout_type(uint8_t type)
+{
+    return type == kUTurnAtRoundabout || (type >= kRoundaboutExit1 && type <= kRoundaboutExit19);
+}
+
+/* The first index of a list, -1 for an empty one. */
+int first_of(const std::vector<uint16_t> &list)
+{
+    return list.empty() ? -1 : list.front();
+}
+
+/* routeGuidanceState: 1 route set and 6 proceed to the route guide, 3
+ * loading, 4 locating and 5 rerouting find it again; others say nothing. */
+TurnFacts::State route_state(const CarPlayUpdate &u)
+{
+    if (!(u.fields & kUpdateState))
+        return TurnFacts::StateUnknown;
+    if (u.state == 1 || u.state == 6)
+        return TurnFacts::Guiding;
+    if (u.state >= 3 && u.state <= 5)
+        return TurnFacts::Rerouting;
+    return TurnFacts::StateUnknown;
+}
 
 }  // namespace
 
@@ -166,15 +201,13 @@ Maneuver carplay_maneuver(const CarPlayManeuver &c)
     case kArriveLeft: m.kind = Maneuver::ArriveLeft; break;
     case kArriveRight: m.kind = Maneuver::ArriveRight; break;
     default:
-        if (c.type == kUTurnAtRoundabout || (c.type >= kRoundaboutExit1 && c.type <= kRoundaboutExit19)) {
+        if (roundabout_type(c.type)) {
             /* drawn anticlockwise: where traffic keeps right only */
             if (left_traffic) {
                 m.kind = Maneuver::Other;
             } else if (c.fields & kHasExitAngle) {
-                int a = c.exit_angle % 360;
-                a = a > 180 ? a - 360 : a <= -180 ? a + 360 : a;
                 m.kind = Maneuver::Roundabout;
-                m.exit_deg = a;
+                m.exit_deg = half_turn(c.exit_angle);
             } else if (c.type == kUTurnAtRoundabout) {
                 m.kind = Maneuver::Roundabout;
                 m.exit_deg = 180;
@@ -194,6 +227,26 @@ Maneuver carplay_maneuver(const CarPlayManeuver &c)
     return m;
 }
 
+TurnFacts carplay_facts(const CarPlayManeuver &c)
+{
+    TurnFacts f;
+    f.kind = carplay_maneuver(c).kind;
+    const bool ring = (c.fields & kHasType) && roundabout_type(c.type);
+    if (c.fields & kHasExitAngle) {
+        f.has_angle = true;
+        f.angle = half_turn(c.exit_angle);
+    } else if (ring && c.type == kUTurnAtRoundabout) {
+        f.has_angle = true;
+        f.angle = 180;
+    }
+    /* where traffic keeps left too, which the card draws as the plain mark */
+    if (ring && f.has_angle)
+        f.kind = Maneuver::Roundabout;
+    if (c.fields & kHasSide)
+        f.side = c.side == 0 ? TurnFacts::KeepsRight : c.side == 1 ? TurnFacts::KeepsLeft : TurnFacts::SideUnknown;
+    return f;
+}
+
 bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid, int64_t now)
 {
     int kind = 0;
@@ -207,6 +260,7 @@ bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid, int64_t now
         if (s.pid != pid) {   /* another carplay: nothing of the last one's */
             maneuvers_.clear();
             update_ = CarPlayUpdate();
+            metres_known_ = false;
         }
         s.pid = pid;
         s.at = now;
@@ -218,11 +272,23 @@ bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid, int64_t now
                 update_.distance_text = u.distance_text;
             if (u.fields & kUpdateUnits)
                 update_.units = u.units;
+            /* the metres go with the list: one that replaces its first
+             * manoeuvre (or empties it) and brings none of its own */
+            if ((u.fields & kUpdateList) && !(u.fields & kUpdateDistance) && first_of(update_.list) >= 0 &&
+                first_of(u.list) != first_of(update_.list))
+                metres_known_ = false;
             if (u.fields & kUpdateList)
                 update_.list = u.list;
+            if (u.fields & kUpdateDistance) {
+                update_.distance = u.distance;
+                metres_known_ = true;
+                metres_at_ = now;
+            }
             update_.fields |= u.fields;
-            if (update_.state == 0 || update_.state == 2)   /* no route, or arrived */
+            if (update_.state == 0 || update_.state == 2) {   /* no route, or arrived */
                 maneuvers_.clear();
+                metres_known_ = false;
+            }
         } else if (maneuvers_.size() < kMaxManeuvers || maneuvers_.count(m.index)) {
             maneuvers_[m.index] = m;
         }
@@ -237,17 +303,24 @@ bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid, int64_t now
         if (c.payload.size() >= 4 && be32(c.payload.data()) == 0) {
             s.guiding = false;
             s.list.clear();
+            s.facts = TurnFacts();
         }
     } else if (c.method == 11 || c.method == 13) {
         std::vector<RouteBoxEvent> events;
         if (parse_event_list(c.payload.data(), c.payload.size(), &events)) {
             s.list.clear();
+            std::vector<RouteBoxEvent> shown;   /* the list's, empty slots left out */
             for (const RouteBoxEvent &e : events) {
                 const Maneuver x = event_maneuver(e);
-                if (x.kind != Maneuver::None)
+                if (x.kind != Maneuver::None) {
                     s.list.push_back(x);
+                    shown.push_back(e);
+                }
             }
             s.guiding = true;
+            s.facts = route_box_facts(shown, now);
+            if (s.facts.kind != Maneuver::None)
+                s.facts.state = TurnFacts::Guiding;   /* while its list is set */
         }
     }
     return true;
@@ -257,8 +330,10 @@ void PhoneGuidance::rebuild_carplay()
 {
     State &s = src_[CarPlay];
     s.list.clear();
+    s.facts = TurnFacts();
     if (!s.guiding)
         return;
+    const CarPlayManeuver *first = nullptr, *second = nullptr;
     for (size_t i = 0; i < update_.list.size(); i++) {
         const auto it = maneuvers_.find(update_.list[i]);
         if (it == maneuvers_.end())
@@ -269,7 +344,26 @@ void PhoneGuidance::rebuild_carplay()
                              ? carplay_distance(update_.distance_text, (update_.fields & kUpdateUnits) ? update_.units : 0xFF)
                              : std::string();
         s.list.push_back(m);
+        if (i == 0)
+            first = &it->second;
+        else if (i == 1)
+            second = &it->second;
     }
+    if (!first)
+        return;
+    TurnFacts f = carplay_facts(*first);
+    if (metres_known_) {
+        f.metres = update_.distance;
+        f.exact = true;
+        f.metres_at = metres_at_;
+    }
+    f.state = route_state(update_);
+    if (second) {
+        f.next = carplay_facts(*second).kind;
+        if (second->fields & kHasDistance)
+            f.next_gap = second->distance;
+    }
+    s.facts = f;
 }
 
 int PhoneGuidance::pick(int provider) const
@@ -279,6 +373,21 @@ int PhoneGuidance::pick(int provider) const
     if (provider == 2)
         return active(AndroidAuto) ? AndroidAuto : -1;
     return -1;
+}
+
+int choose_turn(const PhoneGuidance &phone, const GuidedCard &card, int64_t now, Maneuver *m, TurnFacts *f)
+{
+    const int source = phone.pick(card.provider());
+    if (source >= 0) {
+        const PhoneGuidance::Source s = (PhoneGuidance::Source)source;
+        const std::vector<Maneuver> &list = phone.list(s);
+        *m = list.empty() ? Maneuver() : list.front();
+        *f = phone.facts(s);   /* none while its list is empty */
+    } else {
+        *m = card.shown(now);
+        *f = card.shown_facts(now);
+    }
+    return source;
 }
 
 }  // namespace woc

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: source(), whose the card's manoeuvre is.
+// 2026-12-19, DrStranger: the route box's events handed to the card as one (set_box_events, its facts beyond the card
+// with its manoeuvre); take() chooses the card's manoeuvre and those facts by choose_turn and hands both over.
 #include "guidance_link.h"
 
 #include <dlfcn.h>
@@ -538,8 +540,7 @@ void GuidanceLink::on_message(const std::shared_ptr<vsomeip::message> &msg)
     std::vector<RouteBoxEvent> events;
     if (!parse_route_box(pl->get_data(), pl->get_length(), kClusterRouteBox, &events))
         return;   /* about other screens only */
-    Maneuver m;
-    const bool whole = route_box_maneuver(events, &m);
+    const int64_t now = steady_ms();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         notifications_++;
@@ -554,14 +555,14 @@ void GuidanceLink::on_message(const std::shared_ptr<vsomeip::message> &msg)
                 new_units_.insert(e.unit);
         }
         /* the list mid-rebuild: the box keeps what it had */
-        if (whole)
-            card_.set_box(m, steady_ms());
+        card_.set_box_events(events, now);
     }
     wake();
 }
 
-bool GuidanceLink::take(Maneuver *m)
+bool GuidanceLink::take(Maneuver *m, TurnFacts *facts)
 {
+    *facts = TurnFacts();
     if (!app_)
         return false;
     char buf[64];
@@ -594,18 +595,12 @@ bool GuidanceLink::take(Maneuver *m)
         logged_events_.insert(events.begin(), events.end());
         logged_units_.insert(units.begin(), units.end());
         /* the phone's own guidance while its hook reports, else the box's,
-         * each pass, as a hold's time runs out too (guided_card.h) */
+         * each pass, as a hold's time runs out too (guided_card.h,
+         * choose_turn) */
         const int64_t now_ms = steady_ms();
         read_hook(now_ms);
-        source = phone_.pick(card_.provider());
         Maneuver shown;
-        if (source >= 0) {
-            const std::vector<Maneuver> &list = phone_.list((PhoneGuidance::Source)source);
-            if (!list.empty())
-                shown = list.front();
-        } else {
-            shown = card_.shown(now_ms);
-        }
+        source = choose_turn(phone_, card_, now_ms, &shown, facts);
         on_hook_.store(source >= 0);
         source_.store(source >= 0 ? source : -1);
         if (shown.kind != Maneuver::None && card_.guiding() != 0) {

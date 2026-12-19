@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Kartat mittaristossa",
-    "description": "Ajaa mittariston karttaa taustalla. Asentuu Kartat mittaristossa -sovelluksen mukana, ja sitä ohjataan sovelluksesta."
+    "description": "Ajaa mittariston karttaa taustalla. Asentuu Kartat mittaristossa -sovelluksen mukana. Sitä ohjataan kohdasta Cat Clusters › Map tai Kartat mittaristossa -sovelluksesta."
   },
   "robertn_waze_cluster": {
     "title": "Kartat mittaristossa",
-    "description": "Näyttää CarPlayn tai Android Auton kartan mittaristossa ja halutessasi HUD-näytössä. Tuetuissa autoissa se kytkeytyy päälle itsestään asennuksen ja pääyksikön uudelleenkäynnistyksen jälkeen."
+    "description": "Näyttää CarPlayn tai Android Auton kartan mittaristossa ja halutessasi HUD-näytössä. Tuetuissa autoissa se kytkeytyy päälle itsestään asennuksen ja pääyksikön uudelleenkäynnistyksen jälkeen. Kartan asetukset ovat kohdassa Cat Clusters › Map."
   }
 }

@@ -11,6 +11,10 @@
 // map back); the copy's fine-tune and crops with a render that
 // has it; the HUD's turn arrow; a snapshot during the copy.
 // 2026-12-16, DrStranger: why the HUD map is not shown, on the HUD map row and at the end of the map's line, no new row.
+// 2026-12-19, DrStranger: the main page a pointer (the map's line, Map settings: Cat Clusters › Map, Patch and the restart
+// when needed, the Wi-Fi line, More: Android Auto, drivers, logs); Show on, On the cluster and Hide BMW's turn box at the top
+// of the More page; the render's control socket only while the More page shows, the main and Logs pages reading its status
+// file, a pick on the More page still saved after Back; Russian.
 'use strict';
 /**
  * Runs the app's source modules (mgu-app.json, the entry first) against
@@ -19,11 +23,16 @@
  *
  *   node tools/build.js && node tools/test_page.js
  *
- * Covers: the main page's rows in order (the map's line, Show on, the turn
- * box, Patch, the restart's two rows, the Wi-Fi line, More), no section
- * headers on it, Show on the first row the controller stops on; the More
- * page's rows in order under unfocusable header rows (General, CarPlay, HUD,
- * Android Auto: show, For checks), a child of the main page, and the Logs
+ * Covers: the main page's rows in order (the map's line, Map settings: Cat
+ * Clusters › Map, Patch, the restart's two rows, the Wi-Fi line, More: Android
+ * Auto, drivers, logs), no section headers on it, More the row the
+ * controller stops on while nothing needs Patch or a restart; the main page
+ * takes no render control socket (its line from the render's status file and
+ * patchd), the More page takes it, the Logs page and the main page give it
+ * back (once a pick on the More page still waiting for its driver profile's
+ * check is shown and saved); the More page's rows in order under unfocusable header rows
+ * (General with Show on first, CarPlay, HUD, Android Auto: show, For
+ * checks), a child of the main page, and the Logs
  * page a child of the More page; application.xml and uiDescription.json
  * agreeing on every page, row, visibility and focus; the shipped
  * visibility of every row; and an explicit table of the rows each page
@@ -98,7 +107,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const { FakeRender, FakePatch, FakeLogs, RENDER_PAGE, RENDER_FPS } = require('./fakes.js');
-const { RENDER_PATH, PATCH_PATH, PENDING_PATH, SIZE, HUD_SIZE_STEPS } = require('../src/waze_cluster_control.js');
+const { RENDER_PATH, PATCH_PATH, PENDING_PATH, STATUS_PATH, SIZE, HUD_SIZE_STEPS } = require('../src/waze_cluster_control.js');
 const { LOGS_PATH } = require('../src/logs_control.js');
 const { RHMI_TEXTS } = require('./gen_locales.js');
 
@@ -114,12 +123,17 @@ const RSOCK = `/tmp/woc-pr-${process.pid}.sock`;
 const PSOCK = `/tmp/woc-pp-${process.pid}.sock`;
 const PENDING = `/tmp/woc-ppend-${process.pid}.json`;
 const LSOCK = `/tmp/woc-pl-${process.pid}.sock`;
+const SFILE = `/tmp/woc-pstatus-${process.pid}.json`;
 const SOCKETS = { [RENDER_PATH]: RSOCK, [PATCH_PATH]: PSOCK, [LOGS_PATH]: LSOCK };
 const realConnect = net.connect;
 const exit = process.exit.bind(process);
 net.connect = (p, ...rest) => realConnect.call(net, SOCKETS[p] || p, ...rest);
 const realRead = fs.readFileSync;
 fs.readFileSync = (p, ...rest) => realRead.call(fs, p === PENDING_PATH ? PENDING : p, ...rest);
+/* the render's status file, as the main and Logs pages read it */
+const realStat = fs.stat, realReadFile = fs.readFile;
+fs.stat = (p, ...rest) => realStat.call(fs, p === STATUS_PATH ? SFILE : p, ...rest);
+fs.readFile = (p, ...rest) => realReadFile.call(fs, p === STATUS_PATH ? SFILE : p, ...rest);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function until(what, check) {
@@ -321,16 +335,17 @@ class OnlineApp extends EventEmitter {
 }
 
 /* HMIContext: its display language, English at first; displayLanguage(v) is a change.
- * SessionManager: the driver profile in effect, sessionUser ('' while none). */
+ * SessionManager: the driver profile in effect, sessionUser ('' while none), read in sessionMs. */
 const hmiContexts = [];
 let displayLanguage = null;
 let sessionUser = '';
+let sessionMs = 0;
 const GUEST = 'de.bmw.infotainment.personalization.UserAccountManager.guest';
 const someipBuilders = {
     buildTypedProxy: (iface, instance) => Promise.resolve(iface === 'de.bmw.infotainment.personalization.SessionManager' ? {
         init: () => Promise.resolve(),
         waitUntilAvailable: () => Promise.resolve(),
-        currentUserAccountReference: { getValue: () => Promise.resolve(sessionUser) }
+        currentUserAccountReference: { getValue: () => sessionMs ? sleep(sessionMs).then(() => sessionUser) : Promise.resolve(sessionUser) }
     } : {
         init: () => Promise.resolve(),
         waitUntilAvailable: () => Promise.resolve(),
@@ -377,12 +392,12 @@ function checkShipped() {
     const listed = (cid) => xmlRows(cid).map((r) => `${desc(cid, r.id).name}${shipped(desc(cid, r.id))}`);
     assert.deepStrictEqual(Object.keys(UI.containers).sort(), [MAIN, LOGS, MORE].sort(), 'three pages');
     Object.keys(STATES).forEach((cid) => assert.strictEqual(UI.containers[cid].name, STATES[cid]));
-    assert.deepStrictEqual(listed(MAIN), ['wocTitle', 'wocMap Cluster map: Connecting…', 'wocShowOn Show on: Cluster',
-        "wocMirror On the cluster: Phone's map", "wocGuide Hide BMW's turn box",
-        'wocFix Patch', 'wocRestart Restart head unit', 'wocRestartStatus ', 'wocWifiHint ', 'wocMore More: HUD, CarPlay, logs'],
-    'the main page: the map\'s line, Show on, On the cluster, the turn box, Patch, the restart, the Wi-Fi line, More');
+    assert.deepStrictEqual(listed(MAIN), ['wocTitle', 'wocMap Cluster map: Connecting…', 'wocPointer Map settings: Cat Clusters › Map',
+        'wocFix Patch', 'wocRestart Restart head unit', 'wocRestartStatus ', 'wocWifiHint ', 'wocMore More: Android Auto, drivers, logs'],
+    'the main page: the map\'s line, where its settings are, Patch, the restart, the Wi-Fi line, More');
     assert.deepStrictEqual(listed(MORE), ['wocMoreTitle',
-        'wocHeadGeneral General', 'wocTurnCard Turn card: —', 'wocTurnCardShow Show an example', 'wocTurnCardHint ',
+        'wocHeadGeneral General', 'wocShowOn Show on: Cluster', "wocMirror On the cluster: Phone's map", "wocGuide Hide BMW's turn box",
+        'wocTurnCard Turn card: —', 'wocTurnCardShow Show an example', 'wocTurnCardHint ',
         'wocProfile Own settings for this driver', 'wocProfileStatus ',
         'wocHeadMirror Screen copy (experimental)', 'wocMirrorStatus Screen copy: —', 'wocMirrorCrop Crop: —',
         'wocMirrorTune Scale: —, shift: —', 'wocMirrorLarger Larger', 'wocMirrorSmaller Smaller', 'wocMirrorHigher Higher', 'wocMirrorLower Lower',
@@ -398,7 +413,7 @@ function checkShipped() {
         'wocHeadChecks For checks', 'wocMapDetail Details: —', 'wocMirrorDetail Copy: —', 'wocMirrorDetail2 ', 'wocMirrorDetail3 ',
         'wocSnapshot Snapshot of the centre screen', 'wocSnapshotNote ', 'wocSnapshotStatus Snapshot: —', 'wocSnapshotStatus2 ', 'wocSnapshotStatus3 ',
         'wocLogs Logs'],
-    'the More page: General, Screen copy, CarPlay, HUD, Android Auto, For checks');
+    'the More page: General (Show on, On the cluster, the turn box first), Screen copy, CarPlay, HUD, Android Auto, For checks');
     assert.deepStrictEqual(pageNames(LOGS), ['wocLogsTitle', 'wocCapture', 'wocCaptureStatus',
         'wocLogsSave', 'wocLogsStatus', 'wocLogsQr', 'wocLogsUrl', 'wocLogsRow1', 'wocLogsRow2', 'wocLogsRow3', 'wocLogsRow4', 'wocLogsRow5']);
     assert.deepStrictEqual(xmlRows(LOGS).slice(1, 5).map((r) => desc(LOGS, r.id).rows[0].Text.value),
@@ -435,9 +450,12 @@ function checkShipped() {
     assert.deepStrictEqual(HEADERS.map((n) => [widget[n], focus[n]]), Array(HEADERS.length).fill(['LT_Label_Header_1Row', 0]),
         'the More page\'s section headers: header rows the controller passes over');
     assert(!pageNames(MAIN).some((n) => widget[n] === 'LT_Label_Header_1Row'), 'no section header on the main page');
-    assert.deepStrictEqual(pageNames(MAIN).filter((n) => focus[n] === 3), ['wocShowOn', 'wocMirror', 'wocGuide', 'wocFix', 'wocRestart', 'wocMore'],
-        'the main page\'s stops: Show on first');
+    assert.deepStrictEqual(pageNames(MAIN).filter((n) => focus[n] === 3), ['wocFix', 'wocRestart', 'wocMore'],
+        'the main page\'s stops: Patch and the restart while they show, More');
+    assert.deepStrictEqual(pageNames(MORE).filter((n) => focus[n] === 3).slice(0, 3), ['wocShowOn', 'wocMirror', 'wocGuide'],
+        'the More page\'s stops: Show on first');
     assert.strictEqual(focus.wocMap, 0, 'the map\'s line takes no focus');
+    assert.deepStrictEqual([widget.wocPointer, focus.wocPointer], ['LT_Label_1Row', 0], 'where the settings are: a line, no stop');
     assert(![MAIN, MORE].some((cid) => pageNames(cid).some((n) => /^wocRow|^wocSetup|^wocCapture|^wocLogsRow/.test(n))),
         'no log rows, setup line or capture on the main and More pages');
     assert.deepStrictEqual(['wocAaCard', 'wocGuide', 'wocProfile', 'wocHudKeep', 'wocHudTurn'].map((n) => widget[n]), Array(5).fill('LT_CheckBox_1Row'),
@@ -445,8 +463,8 @@ function checkShipped() {
     assert.deepStrictEqual([widget.wocShowOn, widget.wocMirror, widget.wocHudSize],
         ['LT_DropDownMenu_1Row_2Col3070', 'LT_DropDownMenu_1Row_2Col3070', 'LT_Slider_LeftJustified_Fill_Steps'],
         'where the map shows: a drop-down of four; what the cluster shows: a drop-down of two; the HUD\'s size: a slider');
-    assert.deepStrictEqual(desc(MAIN, '62').rows.map((r) => r.ItemText.value), ['Cluster', 'HUD (experimental)', 'Cluster and HUD (experimental)', 'Off']);
-    assert.deepStrictEqual(desc(MAIN, '72').rows.map((r) => r.ItemText.value), ["Phone's map", 'Copy of the CarPlay screen']);
+    assert.deepStrictEqual(desc(MORE, '62').rows.map((r) => r.ItemText.value), ['Cluster', 'HUD (experimental)', 'Cluster and HUD (experimental)', 'Off']);
+    assert.deepStrictEqual(desc(MORE, '72').rows.map((r) => r.ItemText.value), ["Phone's map", 'Copy of the CarPlay screen']);
     /* CarPlay's Test variant and its hint stay gone: no row, no id of theirs (42, 43, 44) in either file, no word of theirs */
     const names = [].concat(...Object.values(UI.containers).map((c) => Object.values(c.components).map((d) => d.name)));
     assert(!names.some((n) => /^wocView/.test(n)), 'no Test variant row');
@@ -473,9 +491,10 @@ function checkShipped() {
     const hidden = [].concat(...[MAIN, MORE, LOGS].map((cid) => xmlRows(cid).filter((r) => r.visible === 0).map((r) => desc(cid, r.id).name)));
     assert.deepStrictEqual(hidden.sort(), Object.keys(CONDITIONAL).filter((n) => n !== 'wocAaMore').sort(),
         'shipped hidden: exactly the rows that come and go, but Android Auto: show');
-    console.log('ok   the main page: the map\'s line, Show on (the first stop), the turn box, Patch, the restart\'s rows, the Wi-Fi line, More; ' +
-        'no headers, no log rows');
-    console.log('ok   the More page: General, CarPlay, HUD, Android Auto and For checks under unfocusable headers, a child of the main page; ' +
+    console.log('ok   the main page: the map\'s line, Map settings: Cat Clusters › Map, Patch, the restart\'s rows, the Wi-Fi line, More ' +
+        '(the stop); no headers, no log rows');
+    console.log('ok   the More page: General (Show on first, On the cluster, the turn box), CarPlay, HUD, Android Auto and For checks ' +
+        'under unfocusable headers, a child of the main page; ' +
         'the Logs page a child of More; application.xml and uiDescription agree on every row, visibility and focus');
 }
 
@@ -484,12 +503,14 @@ function checkShipped() {
 async function main() {
     checkShipped();
     /* The rows each page shows, by state: the explicit visibility table */
-    const MAIN_ALWAYS = ['wocMap', 'wocShowOn', 'wocGuide'];
+    const MAIN_ALWAYS = ['wocMap', 'wocPointer'];
     const table = (what, main, more) => {
         assert.deepStrictEqual(shownRows(MAIN), main, `${what}: the main page shows`);
         assert.deepStrictEqual(shownRows(MORE), more, `${what}: the More page shows`);
     };
-    const GENERAL = ['wocHeadGeneral', 'wocTurnCard', 'wocTurnCardShow', 'wocProfile'];
+    const GENERAL = ['wocHeadGeneral', 'wocShowOn', 'wocGuide', 'wocTurnCard', 'wocTurnCardShow', 'wocProfile'];
+    /* with the copy's choice, under Show on */
+    const GENERAL_COPY = ['wocHeadGeneral', 'wocShowOn', 'wocMirror', 'wocGuide', 'wocTurnCard', 'wocTurnCardShow', 'wocProfile'];
     const CHECKS = ['wocHeadChecks', 'wocMapDetail', 'wocLogs'];
 
     const render = new FakeRender(RSOCK);
@@ -499,6 +520,7 @@ async function main() {
     patch.res = SIZE;
     patch.safe = null;
     patch.announce('patched', 'high', null);
+    render.useStatusFile(SFILE);
     render.stream(true);
     await until('fake showing', () => render.state === 'showing');
 
@@ -506,6 +528,7 @@ async function main() {
         process.exit = (code) => { throw new Error(`process.exit(${code})`); };
         runSource();
         OnlineApp.instance._profiles._pollMs = 20;
+        OnlineApp.instance._control._statusReadMs = 30;
         const status = byName.wocStatus;
         await until('page shows the map', () => byName.wocMap.text === 'Cluster map: Working' &&
             byName.wocMapDetail.text === `Details: Showing ${RENDER_PAGE} — ${RENDER_FPS}` && status.text === 'Status: Patched');
@@ -522,8 +545,12 @@ async function main() {
         assert(!Object.keys(require.cache).some((k) => /\/src\/qr\.js$/.test(k)), 'qr.js not loaded before the Logs page opens');
         table('patched, the map showing', MAIN_ALWAYS.concat(['wocMore']),
             GENERAL.concat(['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocAaMore'], CHECKS));
-        console.log('ok   a page opened while the map is up: Cluster map: Working, the render\'s own words under Details; ' +
-            'the main page three stops (Show on, the turn box, More)');
+        assert.strictEqual(byName.wocPointer.text, 'Map settings: Cat Clusters \u203a Map', 'where the map\'s settings are');
+        assert.strictEqual(byName.wocMore.text, 'More: Android Auto, drivers, logs');
+        assert.strictEqual(render.connections, 0, 'the main page: no connection to the render\'s control socket');
+        assert.strictEqual(patch._clients.size, 1, 'patchd\'s');
+        console.log('ok   a page opened while the map is up: Cluster map: Working (from the render\'s status file and patchd, no render ' +
+            'control socket), the render\'s own words under Details; the main page one stop (More), Map settings: Cat Clusters › Map');
         assert.deepStrictEqual(tileCalls, ['init', 'availability ENABLED'],
             'the tile: enabled, its name and icon left to the app manager');
         console.log('ok   the tile keeps the name and icon the app manager gave it');
@@ -636,6 +663,16 @@ async function main() {
             'the zoom and the Hide phone\'s turn card checkbox with their values, marked while waiting; not supported: its rows gone, ' +
             'back while a patch of ours is left to remove');
 
+        /* the main page takes no render control socket all the while; the More page takes it, its rows acting through it */
+        assert.strictEqual(render.connections, 0, 'the main page, through all of the above: no render control socket');
+        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: false });
+        await sleep(50);
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: true });
+        await until('the More page: the render\'s control socket', () => render._clients.size === 1 && render.connections === 1 &&
+            OnlineApp.instance._control.connectedRender() && patch._clients.size === 1);
+        await until('the More page reads the render', () => byName.wocMap.text === 'Cluster map: Working' && byName.wocTurnCard.text === 'Turn card: At the top');
+        console.log('ok   the main page takes no render control socket; the More page takes it, patchd\'s kept');
+
         {
             /* the turn card: at the top as shipped, then off, below the arrow, at the top, in turn; the example only while it is on */
             const card = byName.wocTurnCard, show = byName.wocTurnCardShow;
@@ -726,8 +763,8 @@ async function main() {
                 crop.text === 'Crop: CarPlay, panel on the left' && rate.text === 'Frame rate: 10 fps' &&
                 test.text === 'Test without CarPlay (15 min)' && MIRROR_DETAIL.map((n) => byName[n].text).join('|') === 'Copy: —||' &&
                 [crop, rate, test].every((b) => b.enabled === true));
-            table('a render with the copy', ['wocMap', 'wocShowOn', 'wocMirror', 'wocGuide', 'wocMore'],
-                GENERAL.concat(MIRROR_ROWS, ['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocAaMore', 'wocHeadChecks', 'wocMapDetail',
+            table('a render with the copy', MAIN_ALWAYS.concat(['wocMore']),
+                GENERAL_COPY.concat(MIRROR_ROWS, ['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocAaMore', 'wocHeadChecks', 'wocMapDetail',
                     'wocMirrorDetail', 'wocMirrorDetail2', 'wocMirrorDetail3', 'wocLogs']));
             choice.pick(1);
             await until('the copy chosen', () => render.mirror.mode === 'carplay' && choice.shown() === 'On the cluster: Copy of the CarPlay screen' &&
@@ -804,21 +841,21 @@ async function main() {
             const tuneShown = (v) => MIRROR_TUNE.every((n) => byName[n].visible === v);
             const tuneCmds = () => render.received.filter((m) => m.cmd === 'mirror' && ('zoom' in m || 'shift' in m));
             const patchBefore = patch.received.length;
-            const MORE_COPY = (tune) => GENERAL.concat(MIRROR_ROWS.slice(0, 3), tune ? MIRROR_TUNE : [], MIRROR_ROWS.slice(3),
+            const MORE_COPY = (tune) => GENERAL_COPY.concat(MIRROR_ROWS.slice(0, 3), tune ? MIRROR_TUNE : [], MIRROR_ROWS.slice(3),
                 ['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocAaMore', 'wocHeadChecks', 'wocMapDetail'], MIRROR_DETAIL, ['wocLogs']);
             render.received.length = 0;
             render.mirror = { mode: 'off', crop: 'map', fps: 10, state: 'off', tune: true };
             render.announce(render.state, render.reason);
             await until('the copy with its fine-tune, the phone\'s map chosen: no fine-tune', () => choice.visible === true &&
                 crop.text === 'Crop: Map only (auto), without a route' && tuneShown(false) && line.text === 'Scale: 0, shift: None');
-            table('a render with the fine-tune, the phone\'s map', ['wocMap', 'wocShowOn', 'wocMirror', 'wocGuide', 'wocMore'], MORE_COPY(false));
+            table('a render with the fine-tune, the phone\'s map', MAIN_ALWAYS.concat(['wocMore']), MORE_COPY(false));
             await sleep(450);
             choice.pick(1);
             await until('the copy chosen: the fine-tune', () => render.mirror.mode === 'carplay' && tuneShown(true) &&
                 line.text === 'Scale: 0, shift: None' && larger.text === 'Larger' && smaller.text === 'Smaller' && higher.text === 'Higher' &&
                 lower.text === 'Lower' && reset.text === 'Reset' && [larger, smaller, higher, lower].every((b) => b.enabled === true) &&
                 reset.enabled === false);
-            table('the copy chosen with its fine-tune', ['wocMap', 'wocShowOn', 'wocMirror', 'wocGuide', 'wocMore'], MORE_COPY(true));
+            table('the copy chosen with its fine-tune', MAIN_ALWAYS.concat(['wocMore']), MORE_COPY(true));
             larger.press();
             await until('larger', () => line.text === 'Scale: +1, shift: None' && reset.enabled === true);
             higher.press();
@@ -1300,7 +1337,7 @@ async function main() {
         console.log('ok   Own settings for this driver: greyed until a profile is read; ticked, the profile keeps its own map settings; ' +
             'a switch moves the render to the other profile\'s or the shared settings; unticked, the shared ones back; empty reads grey the page under the line until the profile reads again');
 
-        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: false });
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: false });
         await until('sockets closed', () => render._clients.size === 0 && patch._clients.size === 0);
         console.log('ok   hiding the page closes both sockets');
 
@@ -1312,36 +1349,77 @@ async function main() {
         render.cluster = 0;
         render.hud = 1;
         render.received.length = 0;
-        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: true });
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: true });
         await until('page reads the current state', () => status.text === 'Status: Patched' &&
             byName.wocMapDetail.text === 'Details: Waiting for the phone' &&
             byName.wocMap.text === 'Cluster map: Waiting for the map — open it in CarPlay');
         await until('the stored settings on the render and the page', () => render.cluster === 1 && render.hud === 0 &&
             showOn.shown() === 'Show on: Cluster');
-        console.log('ok   the page opened: the render moved to the settings stored for the driver profile in effect');
+        console.log('ok   the More page opened: the render moved to the settings stored for the driver profile in effect');
 
         /* a driver switch while the app is in the background, its poll not
          * yet come: back in focus, the page loads the new driver's stored
          * settings at once */
         const B = 'a1b2c3d4-0000-4000-8000-000000000002';
         patch.own[B] = { cluster: 0, hud: 1, hud_width_pct: 0, hud_offset_x: 0, hud_offset_y: 0, hud_keep_shown: 0 };
-        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: false });
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: false });
         await until('hidden', () => render._clients.size === 0 && patch._clients.size === 0);
         sync._pollMs = 600000;
         await until('no read on its way', () => !sync._polling);
         clearTimeout(sync._timer);
         sessionUser = B;
         const t0 = Date.now();
-        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: true });
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: true });
         await until('B\'s own settings: the HUD alone', () => sync.profile === B && render.hud === 1 && render.cluster === 0 &&
             showOn.shown() === 'Show on: HUD (experimental)' && showOn.enabled === true);
         assert(Date.now() - t0 < 1500, `at once, not at a poll: ${Date.now() - t0} ms`);
         console.log('ok   back in focus after a driver switch in the background: the new driver\'s stored settings at once');
+        /* the main page leaves the render alone; from it to the More page after a driver switch, its poll not yet come:
+         * the More page loads that driver's stored settings at once */
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: false });
+        await sleep(50);
+        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: true });
+        await until('the main page, the render\'s control socket given back', () => render._clients.size === 0 && patch._clients.size === 1);
+        await until('no read on its way', () => !sync._polling);
+        clearTimeout(sync._timer);
+        sessionUser = 'a1b2c3d4-0000-4000-8000-000000000001';
+        await sleep(200);
+        assert(sync.profile === B && render.hud === 1 && render.cluster === 0, 'the main page: the render as it was');
+        const t1 = Date.now();
+        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: false });
+        await sleep(50);
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: true });
+        await until('A\'s settings once the More page shows', () => sync.profile === sessionUser && render.cluster === 1 && render.hud === 0 &&
+            showOn.shown() === 'Show on: Cluster');
+        assert(Date.now() - t1 < 1500, `at once, not at a poll: ${Date.now() - t1} ms`);
+        console.log('ok   from the main page to the More page after a driver switch: that driver\'s stored settings at once');
         sessionUser = 'a1b2c3d4-0000-4000-8000-000000000001';
         sync._pollMs = 20;
         sync.load();
         await until('A again', () => sync.profile === sessionUser && render.cluster === 1 && hudShown(false));
         console.log('ok   a page opened again reads the render\'s current state');
+        /* a pick on the More page, then Back to the main page while the driver profile's check before its write still
+         * runs: shown and saved for that driver all the same, then the render's control socket given back */
+        await sleep(450);
+        sessionMs = 300;
+        const writesA = mapWrites().length;
+        showOn.pick(2);
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: false });
+        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: true });
+        await until('both, saved for A, then the main page\'s sockets alone', () => render.cluster === 1 && render.hud === 1 &&
+            patch.map.hud === 1 && render._clients.size === 0 && patch._clients.size === 1);
+        assert.deepStrictEqual(mapWrites().slice(writesA), [{ cmd: 'hud', on: 1, profile: sessionUser, own: 0 }], 'the pick\'s write, for A');
+        sessionMs = 0;
+        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: false });
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: true });
+        await until('the More page: both', () => render._clients.size === 1 && showOn.shown() === 'Show on: Cluster and HUD (experimental)' &&
+            showOn.enabled === true);
+        await sleep(450);
+        showOn.pick(0);
+        await until('the cluster alone again', () => render.cluster === 1 && render.hud === 0 && patch.map.hud === 0 && hudShown(false) &&
+            showOn.shown() === 'Show on: Cluster');
+        console.log('ok   a pick on the More page, Back to the main page while the driver profile is checked before its write: shown ' +
+            'and saved all the same, then the render\'s control socket given back');
 
         /* The patch the install wrote, from the daemon: its line, Patch
          * hidden, Remove patch and the restart offered on both pages. */
@@ -1357,9 +1435,9 @@ async function main() {
             GENERAL.concat(['wocHeadCarPlay', 'wocStatus', 'wocDisable', 'wocRestart2', 'wocAaMore'], CHECKS));
         console.log('ok   a pending patch from the daemon: its line, Patch hidden, Remove patch and the restart offered on both pages');
 
-        /* Before the head-unit start that starts the daemon: from the marker. */
-        byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: false });
-        await until('closed', () => patch._clients.size === 0);
+        /* Before the head-unit start that starts the daemon: from the marker, on the main page. */
+        byName.ST_OnlineApps_WazeClusterMore.emit('visible', { visible: false });
+        await until('closed', () => patch._clients.size === 0 && render._clients.size === 0);
         await patch.close();
         fs.writeFileSync(PENDING, JSON.stringify({ action: 'apply' }) + '\n');
         byName.ST_OnlineApps_WazeCluster.emit('visible', { visible: true });
@@ -1444,6 +1522,13 @@ async function main() {
         const main = byName.ST_OnlineApps_WazeCluster;
         const morePage = byName.ST_OnlineApps_WazeClusterMore;
         const logsState = byName.ST_OnlineApps_WazeClusterLogs;
+        /* back to the main page first: the render's control socket given back, patchd's kept */
+        morePage.emit('visible', { visible: false });
+        await sleep(50);
+        main.emit('visible', { visible: true });
+        const connectionsBefore = render.connections;
+        await until('the main page: the render\'s control socket given back', () => render._clients.size === 0 && patch._clients.size === 1 &&
+            !OnlineApp.instance._control.connectedRender());
         const inactiveBefore = inactiveReports;
         byName.wocMore.emit('action');
         await until('More opened', () => rhmi.opened.indexOf('ST_OnlineApps_WazeClusterMore') >= 0);
@@ -1452,9 +1537,11 @@ async function main() {
         morePage.emit('visible', { visible: true });
         await sleep(900);
         assert.strictEqual(inactiveReports, inactiveBefore, 'moving to the More page keeps the app shown');
-        assert(patch._clients.size === 1 && render._clients.size === 1, 'and its sockets open');
+        assert(patch._clients.size === 1 && render._clients.size === 1, 'and its sockets open, the render\'s control socket too');
+        assert.strictEqual(render.connections, connectionsBefore + 1, 'one connection to the render for the More page');
         assert.strictEqual(lserver._clients.size, 0, 'no logs socket on the More page');
-        console.log('ok   More opens the More page; the app stays shown, its sockets open while it shows');
+        console.log('ok   More opens the More page; the app stays shown, its sockets open while it shows, the render\'s control socket too; ' +
+            'the main page gives that one back');
         await until('the Logs button', () => byName.wocLogs.visible === true);
         byName.wocLogs.emit('action');
         await until('Logs opened', () => rhmi.opened.indexOf('ST_OnlineApps_WazeClusterLogs') >= 0);
@@ -1467,6 +1554,7 @@ async function main() {
         await sleep(900);
         assert.strictEqual(inactiveReports, inactiveBefore, 'moving to the Logs page keeps the app shown');
         assert.strictEqual(patch._clients.size, 1, 'and its sockets open');
+        assert.strictEqual(render._clients.size, 0, 'the Logs page gives the render\'s control socket back');
         await until('logs state shown', () => byName.wocLogsStatus.text === 'Saved logs: None' &&
             byName.wocLogsUrl.text === `Address: ${lserver.url}` && byName.wocLogsSave.enabled === true);
         const qr1 = byName.wocLogsQr.text;
@@ -1515,10 +1603,12 @@ async function main() {
         await sleep(200);
         assert.strictEqual(lserver._clients.size, 0, 'back on the More page: no logs socket');
         assert.strictEqual(patch._clients.size, 1, 'the More page keeps the sockets');
+        await until('back on the More page: the render\'s control socket again', () => render._clients.size === 1);
         morePage.emit('visible', { visible: false });
         main.emit('visible', { visible: true });
         await sleep(900);
-        assert.strictEqual(patch._clients.size, 1, 'back on the main page: the sockets open');
+        assert.strictEqual(patch._clients.size, 1, 'back on the main page: patchd\'s socket open');
+        assert.strictEqual(render._clients.size, 0, 'and the render\'s control socket given back');
 
         /* left from the Logs page, launched again from the tile: the main
          * page, no logs socket (which would start the page server) */
@@ -1536,6 +1626,7 @@ async function main() {
         await sleep(400);
         assert.strictEqual(lserver._clients.size, 0, 'a tile launch opens no logs socket');
         assert.strictEqual(patch._clients.size, 1, 'the main page\'s sockets are open');
+        assert.strictEqual(render._clients.size, 0, 'and no render control socket');
         console.log('ok   launched from the tile after leaving on the Logs page: the main page, no logs socket');
         assert.strictEqual(patch._clients.size, 1, 'the main page keeps its sockets');
         console.log('ok   leaving the Logs page closes the logs socket');
@@ -1547,12 +1638,12 @@ async function main() {
         de.words = { Patch: 'Patchen', 'Remove patch': 'Patch entfernen', General: 'Allgemein', 'Save logs': 'Logs speichern',
             'Status: {0}': 'Zustand: {0}', 'Saved logs: {0}': 'Gespeicherte Logs: {0}', "Hide BMW's turn box": 'BMW-Abbiegebox ausblenden',
             'HUD map: {0}': 'Karte im HUD: {0}', 'Show on': 'Anzeigen auf', 'HUD (experimental)': 'HUD (experimentell)', 'Move left': 'Nach links',
-            'More: HUD, CarPlay, logs': 'Mehr: HUD, CarPlay, Protokolle' };
+            'More: Android Auto, drivers, logs': 'Mehr: Android Auto, Fahrer, Protokolle' };
         const before = ['wocStatus', 'wocAaStatus', 'wocMap', 'wocLogsStatus', 'wocHud', 'wocMapDetail'].map((n) => byName[n].text);
         displayLanguage('DEUTSCH');
         await until('German', () => byName.wocEnable.text === 'Patchen' && byName.wocFix.text === 'Patchen' &&
             byName.wocAaDisable.text === 'Patch entfernen' && byName.wocHeadGeneral.text === 'Allgemein' &&
-            byName.wocLogsSave.text === 'Logs speichern' && byName.wocMore.text === 'Mehr: HUD, CarPlay, Protokolle' &&
+            byName.wocLogsSave.text === 'Logs speichern' && byName.wocMore.text === 'Mehr: Android Auto, Fahrer, Protokolle' &&
             byName.wocGuide.text === 'BMW-Abbiegebox ausblenden' && byName.wocStatus.text === before[0].replace(/^Status:/, 'Zustand:') &&
             byName.wocAaStatus.text === before[1].replace(/^Status:/, 'Zustand:') && byName.wocLogsStatus.text.startsWith('Gespeicherte Logs: ') &&
             byName.wocHud.text === before[4].replace(/^HUD map:/, 'Karte im HUD:') && byName.wocShowOn.cells.HeaderText === 'Anzeigen auf' &&
@@ -1561,6 +1652,7 @@ async function main() {
         assert.strictEqual(byName.wocMap.text, before[2], 'a word German lacks: its English');
         assert.strictEqual(byName.wocMapDetail.text, before[5], 'a word German lacks: its English');
         assert.strictEqual(byName.wocAaZoomIn.text, 'Zoom in', 'a word German lacks: its English');
+        assert.strictEqual(byName.wocPointer.text, 'Map settings: Cat Clusters \u203a Map', 'a word German lacks: its English');
         de.words = deWords;
         /* Russian, as locales/ru.json has it */
         assert.deepStrictEqual([before[2], before[5]], ['Cluster map: Restart iDrive to finish', 'Details: Off'], 'the lines before the change');
@@ -1569,7 +1661,8 @@ async function main() {
             byName.wocShowOn.cells.HeaderText === 'Показывать на' && byName.wocGuide.text === 'Скрыть подсказки поворотов BMW' &&
             byName.wocFix.text === 'Подключить карту' && byName.wocEnable.text === 'Подключить карту' &&
             byName.wocDisable.text === 'Отключить карту' && byName.wocRestart.text === 'Перезапустить iDrive' &&
-            byName.wocRestart2.text === 'Перезапустить iDrive' && byName.wocMore.text === 'Ещё: HUD, CarPlay, журналы' &&
+            byName.wocRestart2.text === 'Перезапустить iDrive' && byName.wocMore.text === 'Ещё: Android Auto, водители, журналы' &&
+            byName.wocPointer.text === 'Настройки карты — в Cat Clusters \u203a Карта' &&
             byName.wocHeadGeneral.text === 'Карта на приборах' && byName.wocHeadHud.text === 'HUD (экспериментально)' &&
             byName.wocAaMore.text === 'Android Auto: показать' && byName.wocHeadChecks.text === 'Для проверки' &&
             byName.wocLogs.text === 'Журналы' && byName.wocStatus.text === 'Состояние: подключится после перезапуска' &&
@@ -1588,14 +1681,14 @@ async function main() {
         await until('English again', () => byName.wocEnable.text === 'Patch' && byName.wocHeadGeneral.text === 'General' &&
             byName.wocLogsSave.text === 'Save logs' && byName.wocGuide.text === "Hide BMW's turn box" && byName.wocStatus.text === before[0] &&
             byName.wocHud.text === before[4] && byName.wocHudLeft.text === 'Move left' && byName.wocMap.text === before[2] &&
-            byName.wocMore.text === 'More: HUD, CarPlay, logs');
+            byName.wocMore.text === 'More: Android Auto, drivers, logs' && byName.wocPointer.text === 'Map settings: Cat Clusters \u203a Map');
         console.log('ok   a display language change writes every row of every page again in its words, English for a word it lacks; ' +
             'Russian as locales/ru.json has it');
         await lserver.close();
     } finally {
         await render.close();
         await patch.close();
-        [RSOCK, PSOCK, PENDING, LSOCK].forEach((p) => { try { fs.unlinkSync(p); } catch (e) { /* gone */ } });
+        [RSOCK, PSOCK, PENDING, LSOCK, SFILE, `${SFILE}.tmp`].forEach((p) => { try { fs.unlinkSync(p); } catch (e) { /* gone */ } });
     }
 }
 

@@ -9,6 +9,8 @@
 // 2026-12-16, DrStranger: the HUD map line for each reason the render gives for it, and the main page's line with that
 // reason at its end, no wider than a row either; so are the main page's line with the phone's map lost and with the HUD
 // alone, and HUD map while the HUD's feed starts.
+// 2026-12-19, DrStranger: the main page's Map settings line and its More row no wider than a row either, Cat Clusters' name
+// and its Map kept as Cat Clusters shows them (Карта in Russian, Map in every other language).
 'use strict';
 /**
  * Offline check of the app's languages (src/i18n.js, locales/*.json and
@@ -380,6 +382,15 @@ i18n.setHmiLanguage('ENGLISCH__UK');
 lostCtl.close();
 eq(notLost, [], 'the main page\'s line says the phone\'s map is lost, whole where it fits, in every language');
 eq(tooWideLost, [], 'the lost map\'s line, the HUD alone\'s lines and HUD map while its feed starts fit a row');
+
+/* the main page's Map settings line and More row fit a row; the line names Cat Clusters and its section as Cat Clusters
+ * shows them: Карта in Russian, Map otherwise (Cat Clusters' page is English or Russian) */
+const POINTER = 'Map settings: Cat Clusters \u203a Map', MORE_ROW = 'More: Android Auto, drivers, logs';
+all.forEach((l) => {
+    [POINTER, MORE_ROW].forEach((k) => ok(width(l.words[k]) <= ROW_WIDTH, `${l.code}: "${l.words[k]}" fits a row`));
+    ok(l.words[POINTER].indexOf(l.code === 'ru' ? 'Cat Clusters \u203a Карта' : 'Cat Clusters \u203a Map') >= 0,
+        `${l.code}: "${l.words[POINTER]}" names Cat Clusters' Map as it shows it`);
+});
 
 console.log(`i18n: ${all.length} locales, ${used.size} words, ${checks} checks pass`);
 assert(!untranslated.length, `every locale needs a translation of every word:\n  ${untranslated.join('\n  ')}`);

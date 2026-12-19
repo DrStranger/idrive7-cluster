@@ -25,9 +25,10 @@ Settings, what to do if the map doesn't show, and how to send logs:
 ### On the head-up display
 
 Choose **HUD (experimental)** or **Cluster and HUD (experimental)** in the
-app's **Show on**. You can set the map's size and position on the HUD. At
-night the map's background is black, so only the roads, route and labels
-show. Photos from a 2021 X5 xDrive45e (G05); street names blurred.
+app's **Show on**, under **More**. You can set the map's size and position
+on the HUD. At night the map's background is black, so only the roads,
+route and labels show. Photos from a 2021 X5 xDrive45e (G05); street names
+blurred.
 
 ![The HUD map while driving](docs/hud/hud-on-the-road.jpg)
 

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-19, DrStranger: what the box says beyond the card (B1-B9: an
+// event's metres, a roundabout's exit and side where traffic keeps left or right, the next event and the metres
+// between, held with the card, the route's state by the Guidance service; B10: a notification's events set on the
+// card as one, set_box_events).
 /* Host test of the navigation's route box (route_box.h), on payloads laid
  * out byte for byte as a car sent them (made-up roads): a screen's events
  * in order, empty slots included, and the other screens' left out; a
@@ -12,7 +16,13 @@
  * implausible input read without a fault and without inventing events; the
  * card held through the box's empty spells while the navigation guides, as
  * its guidanceState or guidingProvider says, for CarPlay, Android Auto and
- * BMW's own route (guided_card.h). */
+ * BMW's own route (guided_card.h). Beyond the card (B1-B9, turn_card.h
+ * TurnFacts): the metres a distance says by its unit, a decimal comma or
+ * point; a roundabout's exit and the side traffic keeps to, a ring where it
+ * keeps left too (the card's plain mark); the next non-empty event and the
+ * metres between; held and timed with the card's manoeuvre; the route's
+ * state from guidanceState and guidingProvider; a notification's payload
+ * set on the card end to end, its facts with its manoeuvre (B10). */
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -366,6 +376,168 @@ int main()
     ok("units 0, 1 and 4 known, 7 not", unit_known(0) && unit_known(1) && unit_known(4) && !unit_known(7));
     ok("an empty slot: no arrow, known", kind_of_event(kRouteBoxEmpty, 0) == Maneuver::None &&
                                              event_known(kRouteBoxEmpty, 0));
+
+    /* beyond the card (turn_card.h TurnFacts) */
+    ok("B1 metres: \"1,5\" km 1500, \"300\" m 300, unit 0 none",
+       route_box_metres("1,5", 1) == 1500 && route_box_metres("300", 4) == 300 && route_box_metres("300", 0) == -1);
+    ok("B1 metres: a point too, spaces around, tenths and hundredths, rounded",
+       route_box_metres("1.5", 1) == 1500 && route_box_metres(" 0,8 ", 1) == 800 && route_box_metres("1,25", 1) == 1250 &&
+           route_box_metres("0,0005", 1) == 1 && route_box_metres("0,0004", 1) == 0 && route_box_metres("12,4", 4) == 12 &&
+           route_box_metres("12,5", 4) == 13 && route_box_metres("0", 4) == 0);
+    ok("B1 metres: none for a blank, a word, two separators, a sign, a unit not known, too many digits",
+       route_box_metres("", 4) == -1 && route_box_metres("   ", 4) == -1 && route_box_metres("abc", 4) == -1 &&
+           route_box_metres("1,2,3", 1) == -1 && route_box_metres("-3", 4) == -1 && route_box_metres(",", 4) == -1 &&
+           route_box_metres("1 2", 4) == -1 && route_box_metres("12", 7) == -1 && route_box_metres("1234567890", 4) == -1 &&
+           route_box_metres("300 m", 4) == -1);
+    {
+        Payload p;
+        p.u32(0).screen(kClusterRouteBox, {turn("300", 4, "Rua Exemplo", 5), turn("450", 4, "Rua Seguinte", 2, 1),
+                                           empty_slot()});
+        parse(p, kClusterRouteBox, &e);
+        const TurnFacts f = route_box_facts(e, 5000);
+        ok("B2 a right in 300 m, a left at 450: its metres, timed, not exact; no angle, no side, no state; the next a "
+           "left 150 m after it",
+           f.kind == Maneuver::Right && f.metres == 300 && f.metres_at == 5000 && !f.exact && !f.has_angle &&
+               f.side == TurnFacts::SideUnknown && f.state == TurnFacts::StateUnknown && f.next == Maneuver::Left &&
+               f.next_gap == 150);
+        Payload q;
+        q.u32(0).screen(kClusterRouteBox, {turn("300", 4, "Rua Exemplo", 5), empty_slot(), turn("1,2", 1, "Rua", 6, 1)});
+        parse(q, kClusterRouteBox, &e);
+        ok("B3 the second non-empty event, an empty slot between: a slight right 900 m on",
+           route_box_facts(e, 0).next == Maneuver::SlightRight && route_box_facts(e, 0).next_gap == 900);
+        Payload r;
+        r.u32(0).screen(kClusterRouteBox, {turn("300", 4, "Rua Exemplo", 5), turn(" ", 0, "Rua Seguinte", 2, 1)});
+        parse(r, kClusterRouteBox, &e);
+        ok("B3 the next without a distance (as a car sends it): the next, no gap",
+           route_box_facts(e, 0).next == Maneuver::Left && route_box_facts(e, 0).next_gap == -1);
+        Payload back;
+        back.u32(0).screen(kClusterRouteBox, {turn("300", 4, "Rua Exemplo", 5), turn("200", 4, "Rua Seguinte", 2, 1)});
+        parse(back, kClusterRouteBox, &e);
+        ok("B3 the next nearer than the first: no gap", route_box_facts(e, 0).next_gap == -1);
+        Payload way;
+        way.u32(0).screen(kClusterRouteBox, {turn("", 0, "rumo a Rua Exemplo", 1), turn("450", 4, "Rua Seguinte", 2, 1)});
+        parse(way, kClusterRouteBox, &e);
+        ok("B3 the way out, no distance: no metres, no gap", route_box_facts(e, 0).kind == Maneuver::Straight &&
+                                                               route_box_facts(e, 0).metres == -1 &&
+                                                               route_box_facts(e, 0).next_gap == -1);
+        Payload one;
+        one.u32(0).screen(kClusterRouteBox, {turn("300", 4, "Rua Exemplo", 5), empty_slot(), empty_slot()});
+        parse(one, kClusterRouteBox, &e);
+        ok("B3 nothing after it: no next", route_box_facts(e, 0).next == Maneuver::None && route_box_facts(e, 0).next_gap == -1);
+    }
+    {
+        Payload p;
+        p.u32(0).screen(kClusterRouteBox, {roundabout("200", 4, "Rua Exemplo", 270, 3, 1), turn(" ", 0, "Rua", 5, 1)});
+        parse(p, kClusterRouteBox, &e);
+        const TurnFacts f = route_box_facts(e, 0);
+        ok("B4 a roundabout where traffic keeps left (not 2): the card's plain mark; here the ring, its exit at -90, "
+           "the left, its metres",
+           route_box_maneuver(e, &m) && m.kind == Maneuver::Other && m.exit_deg == 0 && f.kind == Maneuver::Roundabout &&
+               f.has_angle && f.angle == -90 && f.side == TurnFacts::KeepsLeft && f.metres == 200 && f.next == Maneuver::Right);
+        Payload q;
+        q.u32(0).screen(kClusterRouteBox, {roundabout("1,2", 1, "Rua Exemplo", 90, 1)});
+        parse(q, kClusterRouteBox, &e);
+        const TurnFacts g = route_box_facts(e, 0);
+        ok("B4 where traffic keeps right: the ring as the card's, its exit as the card's, the right",
+           route_box_maneuver(e, &m) && m.kind == Maneuver::Roundabout && g.kind == Maneuver::Roundabout &&
+               g.angle == m.exit_deg && g.angle == 90 && g.side == TurnFacts::KeepsRight && g.metres == 1200);
+        Payload u;
+        u.u32(0).screen(kClusterRouteBox, {roundabout("50", 4, "Rua Exemplo", 180, 0, 1)});
+        parse(u, kClusterRouteBox, &e);
+        ok("B4 a U-turn round it where traffic keeps left: 180", route_box_facts(e, 0).kind == Maneuver::Roundabout &&
+                                                                    route_box_facts(e, 0).angle == 180);
+        Payload z;
+        z.u32(0).screen(kClusterRouteBox, {roundabout("50", 4, "Rua Exemplo", 0, 1, 1)});
+        parse(z, kClusterRouteBox, &e);
+        ok("B4 a roundabout without an angle: the plain mark here too, no angle, no side",
+           route_box_facts(e, 0).kind == Maneuver::Other && !route_box_facts(e, 0).has_angle &&
+               route_box_facts(e, 0).side == TurnFacts::SideUnknown);
+    }
+    {
+        Payload p;
+        p.u32(0).screen(kClusterRouteBox, {empty_slot(), turn(" ", 0, "Rua Seguinte", 5, 1)});
+        parse(p, kClusterRouteBox, &e);
+        Payload q;
+        q.u32(0).screen(kClusterRouteBox, {empty_slot(), empty_slot()});
+        std::vector<RouteBoxEvent> none;
+        parse(q, kClusterRouteBox, &none);
+        ok("B5 the first slot empty, or empty slots only, or no events: none",
+           route_box_facts(e, 0).kind == Maneuver::None && route_box_facts(none, 0).kind == Maneuver::None &&
+           route_box_facts(std::vector<RouteBoxEvent>(), 0).kind == Maneuver::None);
+    }
+    {
+        Maneuver right;
+        right.kind = Maneuver::Right;
+        right.distance = "20 m";
+        TurnFacts rf;
+        rf.kind = Maneuver::Right;
+        rf.metres = 20;
+        rf.metres_at = 48000;
+        GuidedCard c;
+        c.set_provider(1);
+        c.set_box(right, 48000, rf);
+        TurnFacts want = rf;
+        want.state = TurnFacts::Guiding;
+        ok("B6 the box's facts with its manoeuvre, the route guiding (CarPlay's, guidanceState not known)",
+           c.shown_facts(48000) == want);
+        c.set_box(Maneuver(), 50000);
+        ok("B7 the box empty: its facts held with the card, the metres' time the notification's",
+           c.shown_facts(50000 + GuidedCard::kGraceMs - 1) == want);
+        ok("B7 then gone with it", c.shown_facts(50000 + GuidedCard::kGraceMs).kind == Maneuver::None &&
+                                       c.shown_facts(50000 + GuidedCard::kGraceMs).state == TurnFacts::StateUnknown);
+        c.set_box(right, 51000, rf);
+        c.set_state(1);
+        ok("B8 guidanceState 1 (calculating): rerouting", c.route_state() == TurnFacts::Rerouting &&
+                                                           c.shown_facts(51000).state == TurnFacts::Rerouting);
+        c.set_state(2);
+        ok("B8 guidanceState 2: guiding", c.route_state() == TurnFacts::Guiding);
+        c.set_state(0);
+        ok("B8 guidanceState inactive, a phone's guidance the box shows: guiding", c.route_state() == TurnFacts::Guiding);
+        c.set_provider(0);
+        ok("B8 neither: not known", c.route_state() == TurnFacts::StateUnknown &&
+                                                   c.shown_facts(51000).state == TurnFacts::StateUnknown);
+        c.set_state(-1);
+        c.set_provider(-1);
+        ok("B8 neither known: not known", c.route_state() == TurnFacts::StateUnknown);
+        GuidedCard d;
+        d.set_provider(1);
+        d.set_box(right, 1000, rf);
+        d.clear_box();
+        ok("B9 the box's service gone: no facts", d.shown_facts(1000).kind == Maneuver::None);
+        d.set_box(right, 2000);
+        ok("B9 a box without facts: none of the last ones'", d.shown_facts(2000).kind == Maneuver::None &&
+                                                              d.shown_facts(2000).metres == -1 &&
+                                                              d.shown_facts(2000).state == TurnFacts::Guiding);
+    }
+    {
+        /* B10: a notification's events on the card as one (set_box_events), as guidance_link.cpp sets them */
+        Payload p;
+        p.u32(0).screen(kClusterRouteBox, {turn("300", 4, "Rua Exemplo", 5), turn("450", 4, "Rua Seguinte", 2, 1),
+                                           empty_slot()});
+        parse(p, kClusterRouteBox, &e);
+        GuidedCard c;
+        c.set_state(2);
+        const bool set = c.set_box_events(e, 48000);
+        const TurnFacts f = c.shown_facts(48000);
+        ok("B10 a payload on the card: its manoeuvre, and its facts with it, the metres timed by the notification",
+           set && c.shown(48000).kind == Maneuver::Right && c.shown(48000).distance == "300 m" &&
+               f.kind == Maneuver::Right && f.metres == 300 && !f.exact && f.metres_at == 48000 &&
+               f.next == Maneuver::Left && f.next_gap == 150 && f.state == TurnFacts::Guiding);
+        Payload r;
+        r.u32(0).screen(kClusterRouteBox, {empty_slot(), turn(" ", 0, "Rua Seguinte", 2, 1)});
+        parse(r, kClusterRouteBox, &e);
+        const bool rebuild = c.set_box_events(e, 49000);
+        const int64_t later = 49000 + GuidedCard::kGraceMs + 1000;
+        ok("B10 the list mid-rebuild: not set, the box keeps its manoeuvre and its facts, past the hold too",
+           !rebuild && c.shown(later).kind == Maneuver::Right && c.shown_facts(later) == f);
+        Payload q;
+        q.u32(0).screen(kClusterRouteBox, {empty_slot(), empty_slot()});
+        parse(q, kClusterRouteBox, &e);
+        const bool emptied = c.set_box_events(e, 50000);
+        ok("B10 empty slots only: the box empty, its facts held with the card, then gone with it",
+           emptied && c.shown_facts(50000 + GuidedCard::kGraceMs - 1) == f &&
+               c.shown_facts(50000 + GuidedCard::kGraceMs).kind == Maneuver::None);
+    }
 
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;

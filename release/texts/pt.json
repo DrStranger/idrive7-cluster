@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Mapas no quadrante",
-    "description": "Executa em segundo plano o mapa no quadrante. É instalado com a app Mapas no quadrante, a partir da qual o controla."
+    "description": "Executa em segundo plano o mapa no quadrante. É instalado com a app Mapas no quadrante. Controla-o em Cat Clusters › Map ou na app Mapas no quadrante."
   },
   "robertn_waze_cluster": {
     "title": "Mapas no quadrante",
-    "description": "Mostra o mapa do CarPlay ou do Android Auto no quadrante e, se quiser, no HUD. Em carros compatíveis, liga-se sozinho depois de o instalar e reiniciar a unidade principal."
+    "description": "Mostra o mapa do CarPlay ou do Android Auto no quadrante e, se quiser, no HUD. Em carros compatíveis, liga-se sozinho depois de o instalar e reiniciar a unidade principal. As definições do mapa estão em Cat Clusters › Map."
   }
 }

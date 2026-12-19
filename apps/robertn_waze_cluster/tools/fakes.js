@@ -11,6 +11,8 @@
 // status's turn fields.
 // 2026-12-16, DrStranger: the copy's map_free 396,176,1280,544 (Google's 3D view), its fine-tune's scale around the
 // car there (1034,590); why the HUD map is not shown (hud_why, hud_reason, hud_others).
+// 2026-12-19, DrStranger: the render's status file (useStatusFile: each status written to it, as the render writes its
+// status.json) and each server's count of connections.
 'use strict';
 /**
  * Stand-ins for the two native waze-on-cluster sockets, for tests and desk
@@ -20,7 +22,9 @@
  *   node tools/fakes.js [render-socket] [patch-socket]
  *
  * FakeRender speaks the render control protocol: on connect a status and the
- * log backlog. Like the render, it maps on its own: stream(true) -> starting,
+ * log backlog. useStatusFile(file) also writes each status to that file (at
+ * once, then with each change), whole, as the render writes its status.json.
+ * Each server counts the connections it took (`connections`). Like the render, it maps on its own: stream(true) -> starting,
  * then showing the "map" page at 30 updates/s; stream(false) -> idle. The map
  * stays when the connection closes. With `statusDelayMs` set, its status
  * after a cluster or hud command comes that much later. guide -> the status with the new
@@ -153,6 +157,7 @@ class LineServer extends EventEmitter {
         this.path = path;
         this.received = [];
         this.backlog = [];
+        this.connections = 0;
         this._clients = new Set();
         this._server = net.createServer((socket) => this._onClient(socket));
     }
@@ -197,6 +202,7 @@ class LineServer extends EventEmitter {
     }
 
     _onClient(socket) {
+        this.connections += 1;
         this._clients.add(socket);
         let buf = '';
         socket.setEncoding('utf8');
@@ -260,10 +266,48 @@ class FakeRender extends LineServer {
         this._guideTimer = null;
         this._snapTimer = null;
         this._showTimer = null;
+        this.statusFile = null;    /* useStatusFile's file */
+        this._fileText = null;     /* the status last given to it */
+        this._fileWriting = false;
     }
 
     announce(state, reason) {
         this._set(state, this.target, null, reason);
+    }
+
+    /* Its status also in file, whole (written beside it, then renamed), now and with each change after; written
+     * in the background, one write at a time, the newest status last, so the socket's status goes first as before. */
+    useStatusFile(file) {
+        this.statusFile = file;
+        this._writeStatus(this._status());
+    }
+
+    _writeStatus(s) {
+        const text = JSON.stringify(s);
+        if (!this.statusFile || text === this._fileText) {
+            return;
+        }
+        this._fileText = text;
+        if (this._fileWriting) {
+            return;
+        }
+        this._fileWriting = true;
+        const file = this.statusFile, wrote = this._fileText;
+        fs.writeFile(`${file}.tmp`, wrote, () => fs.rename(`${file}.tmp`, file, () => {
+            this._fileWriting = false;
+            if (this._fileText !== wrote) {
+                const latest = this._fileText;
+                this._fileText = null;
+                this._writeStatus(JSON.parse(latest));
+            }
+        }));
+    }
+
+    _broadcast(obj) {
+        super._broadcast(obj);
+        if (obj && obj.ev === 'status') {
+            this._writeStatus(obj);
+        }
     }
 
     /* The CarPlay stream starts (its first decoded frame) or stops. */

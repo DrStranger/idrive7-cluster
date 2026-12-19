@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Hărți pe bord",
-    "description": "Rulează în fundal harta de pe bord. Se instalează odată cu aplicația Hărți pe bord, din care îl controlați."
+    "description": "Rulează în fundal harta de pe bord. Se instalează odată cu aplicația Hărți pe bord. Îl controlați din Cat Clusters › Map sau din aplicația Hărți pe bord."
   },
   "robertn_waze_cluster": {
     "title": "Hărți pe bord",
-    "description": "Afișează harta CarPlay sau Android Auto pe bord și, dacă alegeți, pe HUD. Pe mașinile compatibile pornește singură după instalare și repornirea unității."
+    "description": "Afișează harta CarPlay sau Android Auto pe bord și, dacă alegeți, pe HUD. Pe mașinile compatibile pornește singură după instalare și repornirea unității. Setările hărții sunt în Cat Clusters › Map."
   }
 }

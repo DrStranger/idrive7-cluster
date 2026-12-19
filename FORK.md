@@ -32,5 +32,11 @@ source of the mgu Store (channel: releases), beside [DrStranger/idrive7-apps](ht
   rows for them (the test variant of CarPlay's patch no longer offered): waze-on-cluster and Maps on cluster (their
   CHANGELOGs); cluster-render's HUD probe no longer takes the HUD's own leaving picture for BMW's
   (native/cluster-render/CHANGELOG.md).
+  2026-12-19: waze-on-cluster's turn fields of format 2 in its status (the metres to the next manoeuvre and their
+  age, its angle and the side traffic keeps to, the route's state, the manoeuvre after it):
+  native/waze-on-cluster/CHANGELOG.md.
+  2026-12-19: Maps on cluster's main page points to Cat Clusters › Map, and its main and Logs pages read the render's
+  status.json instead of taking its control socket; the Store texts of waze-on-cluster and Maps on cluster name Cat
+  Clusters › Map: Maps on cluster and waze-on-cluster (their CHANGELOGs).
 
 All of it stays GPL-3.0-or-later (the client parts of cluster-render MPL-2.0), as upstream.

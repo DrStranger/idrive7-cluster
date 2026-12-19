@@ -3,6 +3,9 @@
 // arrow, digits, roundabout, dot, place by the HUD's size), its setting (hud_turn_card), the kinds' names and
 // the status line's turn fields (turn_status.h). 2026-12-18, DrStranger: the tall HUD card with a speed camera under
 // the arrow (T1-T9: its place, the arrow's rows as before, the plate, its ring, icons, text and tones, 4/3).
+// 2026-12-19, DrStranger: the turn fields of format 2 (V1-V7: the none line and CarPlay's left with its metres in
+// their order, the route box's roundabout where traffic keeps left, the metres' own age, the exit as turn_angle; V8:
+// the main loop's pass, turn_pass, the manoeuvre when it changed and its facts each pass).
 /* Host test of the turn card (turn_card.h), its text (card_font.h) and
  * its setting (turn_card_setting.h): the kinds by name; the text decoded
  * from UTF-8, accents kept, a letter the font lacks folded or '?', a line
@@ -27,7 +30,9 @@
  * its place by the HUD's size (the F Series HUD's free right part); its
  * setting, the configuration's or the app's, kept beside the card's. The
  * kinds' names as the control socket reads them; the status line's turn
- * fields with and without a manoeuvre (turn_status.h). The tall HUD card
+ * fields with and without a manoeuvre (turn_status.h), format 2's after the
+ * five of before (V1-V7); the main loop's pass handing them over, the
+ * manoeuvre when it changed and its facts each pass (V8). The tall HUD card
  * (hud_cam_card, T1-T9): its place by the HUD's size, the arrow's card
  * alone where only it fits; the arrow's rows the arrow's card byte for
  * byte, the rest transparent without a camera; a camera alone, its plate
@@ -415,6 +420,39 @@ static bool hud_ink_cols(const std::vector<uint8_t> &c, unsigned w, unsigned h, 
     return any;
 }
 
+/* The navigation link turn_pass takes from (V8): GuidanceLink::take's
+ * shape, the manoeuvre handed over when changed, the facts each call. */
+struct FakeLink {
+    bool changed = false;
+    Maneuver m;
+    TurnFacts f;
+    int takes = 0;
+    bool take(Maneuver *out, TurnFacts *facts)
+    {
+        takes++;
+        *facts = f;
+        if (!changed)
+            return false;
+        *out = m;
+        changed = false;
+        return true;
+    }
+};
+
+/* main.cpp's server as turn_pass tells it (V8): into a TurnStatus, the
+ * manoeuvres handed over counted. */
+struct FakeOut {
+    TurnStatus *status;
+    int64_t now;
+    int guided;
+    void set_guided(const Maneuver &m)
+    {
+        guided++;
+        status->set(m, now);
+    }
+    void set_turn_facts(const TurnFacts &f) { status->set_facts(f); }
+};
+
 /* control.cpp's json_escape (control.cpp is the Linux build's) */
 static std::string escape(const std::string &s)
 {
@@ -547,38 +585,165 @@ static void hud_card()
            std::string(maneuver_kind_name(Maneuver::Roundabout)) == "roundabout");
 
     /* the status line's turn fields */
+    const std::string none2 = ",\"turn_v\":2,\"turn_kind\":\"none\",\"turn_m\":-1,\"turn_m_exact\":0,\"turn_m_age_ms\":-1,"
+                              "\"turn_angle\":null,\"turn_side\":\"\",\"route_state\":\"\",\"turn2\":\"none\",\"turn2_gap_m\":-1";
     TurnStatus ts;
-    ok("turn fields: none", ts.fields(0, 5000, escape) ==
-                                ",\"turn\":\"none\",\"turn_exit_deg\":0,\"turn_dist\":\"\",\"turn_src\":\"\",\"turn_age_ms\":-1");
+    ok("V1 turn fields: none, format 2's after the five, each its value for none",
+       ts.fields(0, 5000, escape) ==
+           ",\"turn\":\"none\",\"turn_exit_deg\":0,\"turn_dist\":\"\",\"turn_src\":\"\",\"turn_age_ms\":-1" + none2);
     Maneuver g;
     g.kind = Maneuver::Left;
     g.distance = "200 m";
     g.road = "Secret Street 1";
     ts.set(g, 1000);
-    ok("turn fields: CarPlay's left in 200 m, set 250 ms ago, no road",
+    ok("turn fields: CarPlay's left in 200 m, set 250 ms ago, no road; no facts yet: the card's kind, nothing else",
        ts.fields(0, 1250, escape) ==
-           ",\"turn\":\"left\",\"turn_exit_deg\":0,\"turn_dist\":\"200 m\",\"turn_src\":\"carplay\",\"turn_age_ms\":250" &&
+           ",\"turn\":\"left\",\"turn_exit_deg\":0,\"turn_dist\":\"200 m\",\"turn_src\":\"carplay\",\"turn_age_ms\":250"
+           ",\"turn_v\":2,\"turn_kind\":\"left\",\"turn_m\":-1,\"turn_m_exact\":0,\"turn_m_age_ms\":-1,\"turn_angle\":null,"
+           "\"turn_side\":\"\",\"route_state\":\"\",\"turn2\":\"none\",\"turn2_gap_m\":-1" &&
            ts.fields(0, 1250, escape).find("Secret") == std::string::npos);
-    ts.confirm(2000);
-    const std::string aa = ts.fields(1, 2010, escape), tail = ",\"turn_src\":\"aa\",\"turn_age_ms\":10";
-    ok("turn fields: confirmed by the loop: its age from then; Android Auto's",
-       aa.size() > tail.size() && aa.compare(aa.size() - tail.size(), tail.size(), tail) == 0);
+    /* V2: the phone's left in 287 m shown as "300 m", its metres 420 ms old,
+     * a right 140 m after it, traffic keeping right */
+    g.distance = "300 m";
+    ts.set(g, 2000);
+    TurnFacts f;
+    f.kind = Maneuver::Left;
+    f.metres = 287;
+    f.exact = true;
+    f.metres_at = 1584;
+    f.has_angle = true;
+    f.angle = -92;
+    f.side = TurnFacts::KeepsRight;
+    f.state = TurnFacts::Guiding;
+    f.next = Maneuver::Right;
+    f.next_gap = 140;
+    ts.set_facts(f);
+    ok("V2 turn fields: CarPlay's left with its own metres, each field in its order and value",
+       ts.fields(0, 2004, escape) ==
+           ",\"turn\":\"left\",\"turn_exit_deg\":0,\"turn_dist\":\"300 m\",\"turn_src\":\"carplay\",\"turn_age_ms\":4"
+           ",\"turn_v\":2,\"turn_kind\":\"left\",\"turn_m\":287,\"turn_m_exact\":1,\"turn_m_age_ms\":420,\"turn_angle\":-92,"
+           "\"turn_side\":\"right\",\"route_state\":\"guiding\",\"turn2\":\"right\",\"turn2_gap_m\":140");
+    ts.confirm(3000);
+    const std::string aa = ts.fields(1, 3010, escape), tail = ",\"turn_src\":\"aa\",\"turn_age_ms\":10,\"turn_v\":2,";
+    ok("V3 turn fields: confirmed by the loop: turn_age_ms from then, the metres' age from when they came",
+       aa.find(tail) != std::string::npos && aa.find(",\"turn_m_age_ms\":1426,") != std::string::npos);
+    f.exact = false;
+    f.metres = 300;
+    f.next_gap = -1;
+    f.state = TurnFacts::Rerouting;
+    f.side = TurnFacts::SideUnknown;
+    f.has_angle = false;
+    ts.set_facts(f);
+    ok("V4 turn fields: metres read from the distance shown, rerouting, no angle, side or gap",
+       ts.fields(-1, 3010, escape).find(",\"turn_m\":300,\"turn_m_exact\":0,\"turn_m_age_ms\":1426,\"turn_angle\":null,"
+                                        "\"turn_side\":\"\",\"route_state\":\"rerouting\",\"turn2\":\"right\","
+                                        "\"turn2_gap_m\":-1") != std::string::npos);
+    f.metres = -1;
+    f.exact = true;
+    f.next = Maneuver::None;
+    f.next_gap = 50;
+    ts.set_facts(f);
+    ok("V4 turn fields: no metres: not exact, no age; no next: no gap",
+       ts.fields(0, 3010, escape).find(",\"turn_m\":-1,\"turn_m_exact\":0,\"turn_m_age_ms\":-1,") != std::string::npos &&
+           ts.fields(0, 3010, escape).find(",\"turn2\":\"none\",\"turn2_gap_m\":-1") != std::string::npos);
     g.kind = Maneuver::Roundabout;
     g.exit_deg = -90;
     g.distance = "1,5 km";
     ts.set(g, 3000);
-    ok("turn fields: the route box's roundabout, its exit",
+    TurnFacts ring;
+    ring.kind = Maneuver::Roundabout;
+    ring.metres = 1500;
+    ring.metres_at = 3000;
+    ring.has_angle = true;
+    ring.angle = -90;
+    ring.side = TurnFacts::KeepsRight;
+    ring.state = TurnFacts::Guiding;
+    ts.set_facts(ring);
+    ok("turn fields: the route box's roundabout, its exit, also as turn_angle",
        ts.fields(-1, 3000, escape) == ",\"turn\":\"roundabout\",\"turn_exit_deg\":-90,\"turn_dist\":\"1,5 km\","
-                                      "\"turn_src\":\"bmw\",\"turn_age_ms\":0");
+                                      "\"turn_src\":\"bmw\",\"turn_age_ms\":0,\"turn_v\":2,\"turn_kind\":\"roundabout\","
+                                      "\"turn_m\":1500,\"turn_m_exact\":0,\"turn_m_age_ms\":0,\"turn_angle\":-90,"
+                                      "\"turn_side\":\"right\",\"route_state\":\"guiding\",\"turn2\":\"none\","
+                                      "\"turn2_gap_m\":-1");
+    ring.has_angle = false;
+    ts.set_facts(ring);
+    ok("V5 turn fields: a roundabout's turn_angle is its turn_exit_deg, whatever the facts say",
+       ts.fields(-1, 3000, escape).find(",\"turn_angle\":-90,") != std::string::npos);
+    /* V6: the route box's roundabout where traffic keeps left (route_box_facts,
+     * route_box_test): the card's plain mark, the ring in the facts */
+    Maneuver lht;
+    lht.kind = Maneuver::Other;
+    lht.distance = "200 m";
+    ts.set(lht, 4000);
+    TurnFacts l;
+    l.kind = Maneuver::Roundabout;
+    l.metres = 200;
+    l.metres_at = 4000;
+    l.has_angle = true;
+    l.angle = -90;
+    l.side = TurnFacts::KeepsLeft;
+    l.state = TurnFacts::Guiding;
+    ts.set_facts(l);
+    ok("V6 turn fields: the route box's roundabout where traffic keeps left: turn other, exit 0 (as format 1); "
+       "turn_kind roundabout, turn_angle -90, turn_side left",
+       ts.fields(-1, 4000, escape) == ",\"turn\":\"other\",\"turn_exit_deg\":0,\"turn_dist\":\"200 m\","
+                                      "\"turn_src\":\"bmw\",\"turn_age_ms\":0,\"turn_v\":2,\"turn_kind\":\"roundabout\","
+                                      "\"turn_m\":200,\"turn_m_exact\":0,\"turn_m_age_ms\":0,\"turn_angle\":-90,"
+                                      "\"turn_side\":\"left\",\"route_state\":\"guiding\",\"turn2\":\"none\","
+                                      "\"turn2_gap_m\":-1");
+    l.metres_at = 4500;
+    ts.set_facts(l);
+    ok("V6 turn fields: metres timed later than the write: age 0, never negative",
+       ts.fields(-1, 4000, escape).find(",\"turn_m_age_ms\":0,") != std::string::npos);
     g.kind = Maneuver::Right;
     g.distance = "3 \"mi\"";
     ts.set(g, 3000);
+    ts.set_facts(TurnFacts());
     ok("turn fields: an exit only for a roundabout; the distance escaped",
        ts.fields(-1, 3000, escape).find("\"turn_exit_deg\":0,\"turn_dist\":\"3 \\\"mi\\\"\"") != std::string::npos);
     ts.set(Maneuver(), 4000);
+    ts.set_facts(f);
     ts.confirm(9000);
-    ok("turn fields: none again: no age, no source", ts.fields(0, 9000, escape).find("\"turn_src\":\"\",\"turn_age_ms\":-1") !=
-                                                        std::string::npos);
+    ok("V7 turn fields: none again: no age, no source, and none of the facts left over",
+       ts.fields(0, 9000, escape) ==
+           ",\"turn\":\"none\",\"turn_exit_deg\":0,\"turn_dist\":\"\",\"turn_src\":\"\",\"turn_age_ms\":-1" + none2);
+
+    /* V8: the main loop's pass (turn_pass), as main.cpp makes it with GuidanceLink */
+    {
+        TurnStatus st;
+        FakeLink link;
+        FakeOut out{&st, 1000, 0};
+        link.changed = true;
+        link.m.kind = Maneuver::Left;
+        link.m.distance = "300 m";
+        link.f.kind = Maneuver::Left;
+        link.f.metres = 287;
+        link.f.exact = true;
+        link.f.metres_at = 1000;
+        link.f.state = TurnFacts::Guiding;
+        turn_pass(link, out);
+        ok("V8 turn_pass: a new manoeuvre handed over once, its facts with it",
+           link.takes == 1 && out.guided == 1 && st.maneuver() == link.m &&
+               st.fields(0, 1000, escape).find(",\"turn_m\":287,\"turn_m_exact\":1,\"turn_m_age_ms\":0,") !=
+                   std::string::npos &&
+               st.fields(0, 1000, escape).find(",\"route_state\":\"guiding\",") != std::string::npos);
+        link.f.metres = 240;
+        link.f.metres_at = 2000;
+        link.f.state = TurnFacts::Rerouting;
+        out.now = 2000;
+        turn_pass(link, out);
+        ok("V8 turn_pass: the same manoeuvre, not handed over again; its new facts each pass",
+           link.takes == 2 && out.guided == 1 &&
+               st.fields(0, 2000, escape).find(",\"turn_m\":240,\"turn_m_exact\":1,\"turn_m_age_ms\":0,") !=
+                   std::string::npos &&
+               st.fields(0, 2000, escape).find(",\"route_state\":\"rerouting\",") != std::string::npos);
+        link.changed = true;
+        link.m = Maneuver();
+        link.f = TurnFacts();
+        turn_pass(link, out);
+        ok("V8 turn_pass: none: none of the facts left over",
+           out.guided == 2 && st.fields(0, 3000, escape).find(none2) != std::string::npos);
+    }
 }
 
 /* Pixels of exactly r,g,b (opaque) in a rectangle of a w wide picture. */

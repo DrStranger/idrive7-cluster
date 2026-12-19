@@ -5,9 +5,9 @@ the background: it puts the CarPlay or Android Auto map on the instrument
 cluster of a BMW with iDrive 7.
 
 You don't install or use it on its own. The Store installs it with the
-**Maps on cluster** app, and you control it from that app. Settings, what to
-do if the map doesn't show, and how to send logs:
-[Maps on cluster](../../apps/robertn_waze_cluster/README.md).
+**Maps on cluster** app; you control it in Cat Clusters › **Map**, or in
+Maps on cluster. Settings, what to do if the map doesn't show, and how to
+send logs: [Maps on cluster](../../apps/robertn_waze_cluster/README.md).
 
 ## For developers
 
@@ -340,6 +340,38 @@ written every second whether or not the line changed, so a reader that
 adds the file's own age to `turn_age_ms` (Cat Clusters takes a turn under
 3 s old) keeps it.
 
+The turn fields are format 2 (`"turn_v":2`), which adds, after those five
+(they keep their meaning and values), what the navigation says beyond the
+card. `"turn_kind"`: the kind as `"turn"` names it, except a roundabout
+where traffic keeps left, which the card draws with the plain mark and
+`"turn"` names `other`: here it is `roundabout`. `"turn_m"`: the metres to
+the manoeuvre, `-1` not known; `"turn_m_exact"` `1` when they are the
+phone's own count (CarPlay's distance to the next manoeuvre, kept until
+the phone sends another, gone with its list of manoeuvres), `0` when read
+from the distance shown (the route box's and Android Auto's: its number
+times its unit, metres or kilometres, rounded); `"turn_m_age_ms"` the time
+since the render got those metres (the phone's datagram or the route box's
+notification that brought them, `-1` without), so a reader can tell how
+far the car has gone since. `"turn_angle"`: the road the manoeuvre leads
+to, in degrees clockwise from straight ahead (-179 to 180), for any kind
+CarPlay gives it for (its junction's exit angle) and for a roundabout from
+any source (its exit, `turn_exit_deg` where that is set; a U-turn round it
+180); `null` otherwise. `"turn_side"`: the side traffic keeps to there,
+`right` or `left` (CarPlay's driving side, the route box's roundabouts),
+`""` not known. `"route_state"`: `guiding`, or `rerouting` while the route
+is being found again (CarPlay's route guidance state rerouting, loading or
+locating; the BMW navigation's guidanceState calculating), `""` not known;
+the route box's is `guiding` while guidanceState is active, or while a
+phone's guidance shows in it (guidingProvider); Android Auto's (`"turn_src"`
+`aa`) is `guiding` while it has a list of events, and never `rerouting`.
+`"turn2"`: the manoeuvre
+after it, named as `"turn_kind"` (`none` without one), and `"turn2_gap_m"`
+the metres from the next manoeuvre to it (CarPlay's distance between the
+two; the route box's and Android Auto's distances' difference; `-1` not
+known). Without a manoeuvre each of them has its value for none. A later
+format only adds fields after these and raises `"turn_v"`. None of it
+changes the card or the HUD's arrow.
+
 What it shows is the phone's own next manoeuvre, whatever the cluster's
 central display area is set to, while the patch's hooks report it
 (`guidance_socket`, `src/guidance_hook.h`): with CarPlay or Android Auto
@@ -590,7 +622,8 @@ key.
 ### Copy of the centre screen
 
 Experimental, and off until the app turns it on (**On the cluster** →
-**Copy of the CarPlay screen** on its main page). While CarPlay is on the
+**Copy of the CarPlay screen** under **More** in Maps on cluster). While
+CarPlay is on the
 centre screen, a cluster theme's map window (Cat Clusters' Track layout, or any
 app that hosts the map: "Inside another app's scene" above) shows a copy
 of the centre screen instead of the phone's cluster map: the phone's
@@ -1013,4 +1046,6 @@ app's confirmed request ("Using it"). 2026-12-18, DrStranger: a speed
 camera of Cat Clusters under the HUD's turn arrow, the HUD card always the
 tall one where it fits ("A speed camera under the arrow"). 2026-12-18,
 DrStranger: the HUD map only while a navigation guides ("The HUD map only
-with a route").
+with a route"). 2026-12-19, DrStranger: the status line's turn fields of
+format 2 ("Turn fields"); Cat Clusters' Map controls it too (the opening
+lines), the copy's choice under More ("Copy of the centre screen").
