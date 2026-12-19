@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+The status line's turn fields, and `status.json`'s, are format 2: after
+the five of before, which keep their meaning, `turn_v` 2; `turn_kind`, the
+kind with a roundabout where traffic keeps left named as one (`turn` stays
+`other` for it); `turn_m`, the metres to the next manoeuvre, CarPlay's own
+(`turn_m_exact` 1) or read from the distance shown (0), with
+`turn_m_age_ms`, how old they are; `turn_angle`, the angle of the road it
+leads to for any kind CarPlay gives it for and for roundabouts; `turn_side`,
+the side traffic keeps to; `route_state`, `guiding` or `rerouting`; and the
+manoeuvre after it, `turn2`, with `turn2_gap_m`, the metres between them.
+For an app that follows the route, such as Cat Clusters; the turn card and
+the HUD's arrow are as before.
+
+Its Store description, in every language, says you control it in Cat
+Clusters' Map or in Maps on cluster.
+
 ## 0.19.0
 
 The HUD map can show only while a navigation guides (`hud_map_when`

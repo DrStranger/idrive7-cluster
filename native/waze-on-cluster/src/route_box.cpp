@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-19, DrStranger: route_box_metres, event_facts, route_box_facts.
 #include "route_box.h"
 
 #include <cstring>
@@ -207,6 +208,36 @@ bool unit_known(uint32_t unit)
     return unit == 0 || unit == 1 || unit == 4;
 }
 
+int64_t route_box_metres(const std::string &distance, uint32_t unit)
+{
+    const int64_t per = unit == 4 ? 1 : unit == 1 ? 1000 : 0;
+    const size_t a = distance.find_first_not_of(' ');
+    if (!per || a == std::string::npos)
+        return -1;
+    const size_t b = distance.find_last_not_of(' ');
+    /* digits with at most one decimal comma or point, 9 digits at most */
+    int64_t number = 0, scale = 1;
+    int digits = 0;
+    bool point = false;
+    for (size_t i = a; i <= b; i++) {
+        const char c = distance[i];
+        if (c >= '0' && c <= '9') {
+            if (++digits > 9)
+                return -1;
+            number = number * 10 + (c - '0');
+            if (point)
+                scale *= 10;
+        } else if ((c == ',' || c == '.') && !point) {
+            point = true;
+        } else {
+            return -1;
+        }
+    }
+    if (!digits)
+        return -1;
+    return (number * per * 2 + scale) / (scale * 2);   /* rounded, half up */
+}
+
 bool route_box_maneuver(const std::vector<RouteBoxEvent> &events, Maneuver *out)
 {
     bool any = false;
@@ -220,6 +251,39 @@ bool route_box_maneuver(const std::vector<RouteBoxEvent> &events, Maneuver *out)
         return false;
     *out = event_maneuver(events.front());
     return true;
+}
+
+TurnFacts event_facts(const RouteBoxEvent &e)
+{
+    TurnFacts f;
+    const bool ring = e.kind == kRouteBoxRoundabout && e.exit_angle >= 1 && e.exit_angle <= 360;
+    f.kind = ring ? Maneuver::Roundabout : event_maneuver(e).kind;
+    if (ring) {
+        f.has_angle = true;
+        f.angle = e.exit_angle > 180 ? e.exit_angle - 360 : e.exit_angle;
+        f.side = e.direction == 2 ? TurnFacts::KeepsRight : TurnFacts::KeepsLeft;
+    }
+    if (f.kind != Maneuver::None)
+        f.metres = route_box_metres(e.distance, e.unit);
+    return f;
+}
+
+TurnFacts route_box_facts(const std::vector<RouteBoxEvent> &events, int64_t at)
+{
+    if (events.empty() || events.front().kind == kRouteBoxEmpty)
+        return TurnFacts();
+    TurnFacts f = event_facts(events.front());
+    f.metres_at = at;
+    for (size_t i = 1; i < events.size(); i++) {
+        if (events[i].kind == kRouteBoxEmpty)
+            continue;
+        const TurnFacts n = event_facts(events[i]);
+        f.next = n.kind;
+        if (f.metres >= 0 && n.metres >= f.metres)
+            f.next_gap = n.metres - f.metres;
+        break;
+    }
+    return f;
 }
 
 Maneuver event_maneuver(const RouteBoxEvent &e)

@@ -10,6 +10,8 @@
 # DrStranger: patchd's carplay-restart (patchd_carplay_restart_test.js). 2026-12-18, DrStranger: the reader of Cat
 # Clusters' hud_extras.json (hud_extras.cpp) and its test (hud_extras_test, Linux only: control.cpp).
 # 2026-12-18, DrStranger: the HUD map only while a navigation guides (hud_route.cpp) and its test (hud_route_test).
+# 2026-12-19, DrStranger: guidance_hook_test reads guided_card.h (choose_turn); test-x86 checks that main.cpp and
+# guidance_link.cpp call what hands the navigation's turn on (turn_pass, set_box_events, choose_turn).
 # waze-on-cluster. See README.md.
 #
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
@@ -192,6 +194,12 @@ UNIT_CV_PRELOAD = /usr/local/lib/libunit_cv_monotonic.so
 test-x86-in-docker:
 	@grep -rnE '(->|\.)(wait_for|wait_until)[[:space:]]*\(' src; [ $$? -eq 1 ] || { \
 		echo "FAIL: std::condition_variable timed waits hang on iDrive 7 (CLOCK_MONOTONIC libstdc++)" >&2; exit 1; }
+	@for c in 'src/main.cpp:^[[:space:]]*turn_pass\(guidance, server\);' \
+	          'src/guidance_link.cpp:^[[:space:]]*card_\.set_box_events\(events, now\);' \
+	          'src/guidance_link.cpp:^[[:space:]]*source = choose_turn\(phone_, card_, now_ms, &shown, facts\);'; do \
+		grep -qE "$${c#*:}" "$${c%%:*}" || { echo "FAIL: $${c%%:*} no longer hands the navigation's turn on: $${c#*:}" \
+		"(turn_pass, set_box_events, choose_turn: what the host tests check runs only there)" >&2; exit 1; }; \
+	done
 	$(MAKE) -j$(JOBS) test-bin
 	LD_PRELOAD=$(UNIT_CV_PRELOAD) $(MAKE) test-cpp
 
@@ -387,7 +395,7 @@ $(BUILD)/host/route_box_test: test/route_box_test.cpp test/event_payload.h src/r
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp
 
 $(BUILD)/host/guidance_hook_test: test/guidance_hook_test.cpp test/event_payload.h src/guidance_hook.cpp src/guidance_hook.h src/route_box.cpp \
-		src/route_box.h src/turn_card.h
+		src/route_box.h src/guided_card.h src/turn_card.h
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/guidance_hook_test.cpp src/guidance_hook.cpp src/route_box.cpp
 

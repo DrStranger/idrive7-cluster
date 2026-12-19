@@ -23,11 +23,17 @@
 // before with a render that does not say, or while the HUD's feed starts; the main page's line ends with it in short while
 // Show on is both and the cluster's part works (not during the copy's test), says it with the HUD alone, and says the
 // phone's map is lost (reconnect the phone) when the render's reason is the stream's "Stream lost".
+// 2026-12-19, DrStranger: watch(): patchd's socket and the render's status file (STATUS_PATH) without the render's control
+// socket, for the pages that only show the map's state; open() takes the control socket as before; after open(), the
+// control socket is given back once the map settings already asked are sent, and nothing new is sent to the render;
+// patchd's answers that come after it are kept for no later open().
 /**
  * waze_cluster_control - the app's client of the two native waze-on-cluster
- * sockets. No OAP runtime: the app opens both while one of its pages is
- * visible, closes them when it is hidden, and renders the status texts and
- * the can*() flags.
+ * sockets. No OAP runtime: the app opens both while its More page is
+ * visible (open()); while only its main or Logs page is, patchd's socket and
+ * the render's status file (watch(): the render's control socket takes one
+ * client, so it stays free for another app, Cat Clusters' Map); it closes
+ * them when it is hidden, and renders the status texts and the can*() flags.
  *
  * LineSocket holds the connection: a Unix stream socket, newline-delimited
  * JSON, one object per line, with retry while open. One drives the render
@@ -128,6 +134,12 @@
  *                       {"ev":"capture","capture":{"state","error"}}
  *                       {"ev":"log"}  ignored here
  *
+ *   Render status file (STATUS_PATH; world-readable): the render's last
+ *     status line as one JSON object, the same as its socket's, written again
+ *     whenever it changes (each second while the map shows, its frame count
+ *     changing). Read every STATUS_READ_MS while watching; a showing status
+ *     not written again for STATUS_STALE_MS counts as a render not reachable.
+ *
  *   Pending markers (PENDING_PATH for CarPlay, AA_PENDING_PATH for Android
  *     Auto; world-readable JSON {"action":"apply"|"revert","boot"}) written with
  *     the change, so a patch the install wrote is shown before the next
@@ -155,6 +167,9 @@ const { t } = require('./i18n.js');
 
 const RENDER_PATH = '/dev/shm/waze-on-cluster/ctl.sock';
 const PATCH_PATH = '/dev/shm/waze-on-cluster/patch.sock';
+const STATUS_PATH = '/run/waze-on-cluster/status.json';
+const STATUS_READ_MS = 1000;
+const STATUS_STALE_MS = 10000;
 const PENDING_PATH = '/dev/shm/waze-on-cluster/activation-pending';
 const AA_PENDING_PATH = '/dev/shm/waze-on-cluster/aa-pending';
 const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id';
@@ -558,9 +573,9 @@ function afterRestart(waits) {
 }
 
 class WazeClusterControl extends EventEmitter {
-    /* options: renderPath, patchPath, pendingPath, aaPendingPath, bootIdPath,
-     * retryMs, log ({info, warn}). Emits 'change' whenever a status text or
-     * a can*() flag may have changed. */
+    /* options: renderPath, patchPath, statusPath, pendingPath, aaPendingPath,
+     * bootIdPath, retryMs, statusReadMs, log ({info, warn}). Emits 'change'
+     * whenever a status text or a can*() flag may have changed. */
     constructor(options) {
         super();
         const o = options || {};
@@ -569,12 +584,15 @@ class WazeClusterControl extends EventEmitter {
         this._pendingPath = o.pendingPath || PENDING_PATH;
         this._aaPendingPath = o.aaPendingPath || AA_PENDING_PATH;
         this._bootIdPath = o.bootIdPath || BOOT_ID_PATH;
+        this._statusPath = o.statusPath || STATUS_PATH;
+        this._statusReadMs = o.statusReadMs || STATUS_READ_MS;
+        this._file = null;          /* while watching: the status file's {link, key, timer} */
         this._lastPatchCmd = 'apply';
         this._restartRequested = false;   /* a restart was asked for; waiting for the unit to go down */
         this._wakeTimer = null;
         this._forget();
         this.captureState = { state: 'unavailable' };
-        this.renderStatus = null;   /* the render tool's last status while connected */
+        this.renderStatus = null;   /* the render tool's last status while connected, or from its file while watching */
         /* what a map setting written now is for ({profile, own}), null while
          * none may be written; {} names none (a page without driver profiles) */
         this._writeTarget = () => ({});
@@ -584,6 +602,7 @@ class WazeClusterControl extends EventEmitter {
         this._stored = null;        /* map settings to show once the render has said what it shows */
         this._storedWaits = [];     /* showStored's, until the render shows them */
         this._isOpen = false;
+        this._leave = null;         /* after watch(): the control socket goes once the writes asked are sent */
         this.writes = 0;            /* map settings written to patchd */
         this._askedMirror = null;   /* the copy's choice just sent to the render, until its status has it */
         this._askedMirrorTimer = null;
@@ -661,8 +680,14 @@ class WazeClusterControl extends EventEmitter {
      * was asked and not yet shown gives way to them; without, a change asked
      * meanwhile keeps the render as it is. Resolves once the render shows
      * them, a change asked meanwhile keeps it, the page closes, or STORED_MS
-     * has passed. */
+     * has passed; at once, keeping nothing, once watch() has given the
+     * control socket back (patchd's answers to the last writes come after
+     * it): a later open() would push them over what changed meanwhile, and
+     * the page loads the settings again when More shows. */
     showStored(settings, moved) {
+        if (!this._isOpen && !this._leave) {
+            return Promise.resolve();
+        }
         this._stored = { settings, moved: !!moved || !!(this._stored && this._stored.moved) };
         const shown = new Promise((resolve) => {
             const w = { settings, resolve, timer: setTimeout(() => this._storedShown(w), STORED_MS) };
@@ -710,34 +735,170 @@ class WazeClusterControl extends EventEmitter {
         this.emit('change');
     }
 
-    /* Open both sockets, each reconnecting while open. */
+    /* Open both sockets, each reconnecting while open; the status file is
+     * no longer read. */
     open() {
+        this._leave = null;
+        this._stopFile();
         this._isOpen = true;
         this.render.open();
         this.patch.open();
     }
 
-    /* Close both; the tools keep running. */
+    /* Watch the map without the render's control socket: patchd's socket
+     * (open, reconnecting) and the render's status file, read every
+     * STATUS_READ_MS. Nothing new is sent to the render meanwhile (Show on
+     * and the HUD's rows greyed, other commands dropped). After open(), the map settings already asked
+     * go out first (each waits for its driver profile's check): the control
+     * socket is closed, and the file read, once they have, unless the page
+     * opened or closed again meanwhile. */
+    watch() {
+        this.patch.open();
+        if (this._isOpen) {
+            this._isOpen = false;
+            const leave = this._leave = {};
+            this._writeChain.then(() => {
+                if (this._leave === leave) {
+                    this._leave = null;
+                    this._dropRender();
+                    this._startFile();
+                    this.emit('change');
+                }
+            });
+            this.emit('change');
+        } else if (!this._leave) {
+            this._startFile();
+        }
+    }
+
+    /* Close both and stop reading the file; the tools keep running. */
     close() {
+        this._leave = null;
+        this._dropRender();
+        this._stopFile();
+        this.patch.close();
+        this._forget();
+        clearTimeout(this._wakeTimer);
+        this.emit('change');
+    }
+
+    /* The render's control socket closed, and what was asked of it dropped. */
+    _dropRender() {
         clearTimeout(this._askedPosTimer);
         clearTimeout(this._turnCardExample);
         this._turnCardExample = null;
         this._askedPos = null;
+        this._askedShownOn = null;
         this._stored = null;
         this._isOpen = false;
         this._storedShown(null, true);
         this._clearAskedHud();
         this._clearAskedMirror();
         this.render.close();
-        this.patch.close();
         this.renderStatus = null;
-        this._forget();
-        clearTimeout(this._wakeTimer);
-        this.emit('change');
+    }
+
+    /* True while watching (watch(), not open()) with the control socket given back: the status file read. */
+    watching() {
+        return !!this._file;
+    }
+
+    /* The render's link as its status is read: the control socket's, or
+     * while watching the status file's: 'down' until its first read, 'up'
+     * with a status, 'absent' without the file, 'failed' for one that cannot
+     * be read, holds no status, or shows the map but was not written again
+     * for STATUS_STALE_MS (the render has stopped). */
+    _renderLink() {
+        return this._file ? this._file.link : this.render.link;
+    }
+
+    _startFile() {
+        if (!this._file) {
+            this._file = { link: 'down', key: null, timer: null };
+            this._readFile(this._file);
+        }
+    }
+
+    _stopFile() {
+        if (this._file) {
+            clearTimeout(this._file.timer);
+            this._file = null;
+            this.renderStatus = null;
+        }
+    }
+
+    /* One read of the status file (its age, then its text); the next one
+     * STATUS_READ_MS later, while still watching. */
+    _readFile(f) {
+        const done = (link, text, mtimeMs) => {
+            if (this._file !== f) {
+                return;
+            }
+            this._fileRead(f, link, text, mtimeMs);
+            f.timer = setTimeout(() => this._readFile(f), this._statusReadMs);
+        };
+        fs.stat(this._statusPath, (err, st) => {
+            if (err) {
+                done(err.code === 'ENOENT' ? 'absent' : 'failed');
+                return;
+            }
+            fs.readFile(this._statusPath, 'utf8', (err2, text) => {
+                if (err2) {
+                    done(err2.code === 'ENOENT' ? 'absent' : 'failed');
+                } else {
+                    done('up', text, st.mtimeMs);
+                }
+            });
+        });
+    }
+
+    /* The file's read: its status in effect when it holds one and is not a
+     * stale showing; 'change' only when the link or the status changed. */
+    _fileRead(f, link, text, mtimeMs) {
+        let msg = null;
+        if (link === 'up') {
+            try {
+                msg = JSON.parse(text);
+            } catch (e) {
+                msg = null;
+            }
+            if (!msg || msg.ev !== 'status' || (msg.state === 'showing' && Date.now() - mtimeMs > STATUS_STALE_MS)) {
+                link = 'failed';
+                msg = null;
+            }
+        }
+        const key = msg ? `up\n${text}` : link;
+        if (key === f.key) {
+            return;
+        }
+        if (link !== f.link) {
+            this._log.info(`${this._statusPath}: ${link}`);
+        }
+        f.key = key;
+        f.link = link;
+        if (msg) {
+            this._onRender(msg);
+        } else {
+            this.renderStatus = null;
+            this.emit('change');
+        }
     }
 
     connectedRender() {
         return this.render.connected();
+    }
+
+    /* The control socket connected and the page's to act on: open(), not
+     * while watch() waits for the writes already asked to give it back. */
+    _renderOwn() {
+        return this._isOpen && this.render.connected();
+    }
+
+    /* A command to the render the page asks for: only after open(), not while watch() gives the socket back. */
+    _send(msg) {
+        if (this._isOpen) {
+            this.render.send(msg);
+        }
     }
 
     connectedPatch() {
@@ -799,7 +960,7 @@ class WazeClusterControl extends EventEmitter {
     /* A choice goes to the render and is saved by patchd, for the driver
      * profile's settings in effect: both connected, the profile settled. */
     canChooseShownOn() {
-        return this.render.connected() && this.connectedPatch() && this.clusterOn() !== null && this.hudOn() !== null &&
+        return this._renderOwn() && this.connectedPatch() && this.clusterOn() !== null && this.hudOn() !== null &&
             !!this._writeTarget();
     }
 
@@ -832,7 +993,7 @@ class WazeClusterControl extends EventEmitter {
      * with a render that does not say, or a code the app does not know, by the HUD feed's state as before. */
     _hudState() {
         const on = this.hudOn();
-        if (this.render.link !== 'up' || on === null) {
+        if (this._renderLink() !== 'up' || on === null) {
             return t('Unavailable');
         }
         if (!on) {
@@ -1090,7 +1251,7 @@ class WazeClusterControl extends EventEmitter {
      * before it), null while it has not said. */
     hudTurnCardSupported() {
         const rs = this.renderStatus;
-        return this.render.link === 'up' && rs ? rs.hud_turn_card === 0 || rs.hud_turn_card === 1 : null;
+        return this._renderLink() === 'up' && rs ? rs.hud_turn_card === 0 || rs.hud_turn_card === 1 : null;
     }
 
     /* The setting: true while on, false while off, null while not known. */
@@ -1100,7 +1261,7 @@ class WazeClusterControl extends EventEmitter {
 
     /* The setting goes to the render alone (it saves it), whatever the HUD shows now. */
     canSetHudTurnCard() {
-        return this.render.connected() && this.hudTurnCard() !== null;
+        return this._renderOwn() && this.hudTurnCard() !== null;
     }
 
     /* Flips it; the render's next status shows it. */
@@ -1288,7 +1449,7 @@ class WazeClusterControl extends EventEmitter {
         if (on === 'off') {
             return t('Turned off in {0}', t('Show on'));
         }
-        const link = this.render.link, rs = this.renderStatus;
+        const link = this._renderLink(), rs = this.renderStatus;
         const early = this._uptime() < BOOT_WAIT_S;
         if (link === 'down' || (link === 'up' && !rs)) {
             return t('Connecting…');
@@ -1375,7 +1536,7 @@ class WazeClusterControl extends EventEmitter {
         if ((!this._inEffect.carplay && !this._inEffect.androidAuto) || this.clusterOn() === false) {
             return t('Off');
         }
-        if (this.render.link !== 'up') {
+        if (this._renderLink() !== 'up') {
             return t('Unavailable');
         }
         const rs = this.renderStatus;
@@ -1443,7 +1604,7 @@ class WazeClusterControl extends EventEmitter {
     nextTurnCard() {
         if (this.canSetTurnCard()) {
             const next = TURN_CARD_MODES[(TURN_CARD_MODES.indexOf(this.turnCard()) + 1) % TURN_CARD_MODES.length];
-            this.render.send({ cmd: 'turn_card', mode: next });
+            this._send({ cmd: 'turn_card', mode: next });
         }
     }
 
@@ -1454,7 +1615,7 @@ class WazeClusterControl extends EventEmitter {
     /* An example manoeuvre on the card for TURN_CARD_EXAMPLE_MS, to see
      * where it lands on the cluster. */
     showTurnCardExample() {
-        if (!this.canShowTurnCardExample()) {
+        if (!this._isOpen || !this.canShowTurnCardExample()) {
             return;
         }
         this.render.send({ cmd: 'maneuver', kind: 'left', distance: '200 m', road: t('Example street') });
@@ -1472,7 +1633,7 @@ class WazeClusterControl extends EventEmitter {
      * follows it: none with a render without it. */
     mirrorSupported() {
         const rs = this.renderStatus;
-        return this.render.link === 'up' && rs ? typeof rs.mirror === 'string' : null;
+        return this._renderLink() === 'up' && rs ? typeof rs.mirror === 'string' : null;
     }
 
     /* The cluster's choice: 'off' (the phone's map) or 'carplay' (the copy
@@ -1510,7 +1671,7 @@ class WazeClusterControl extends EventEmitter {
      * it has goes again while the copy has failed: that is what takes the render out of it (after too
      * many failures, or the render's restart during the copy). */
     setMirror(mode) {
-        if (MIRROR_MODES.indexOf(mode) < 0 || !this.canChooseMirror() ||
+        if (!this._isOpen || MIRROR_MODES.indexOf(mode) < 0 || !this.canChooseMirror() ||
                 (mode === this.mirrorMode() && this.renderStatus.mirror_state !== 'failed')) {
             return;
         }
@@ -1647,7 +1808,7 @@ class WazeClusterControl extends EventEmitter {
         if (this.canSetMirror()) {
             const crops = this.mirrorTuneSupported() ? MIRROR_CROPS : MIRROR_OLD_CROPS;
             const i = crops.indexOf(this.renderStatus.mirror_crop);
-            this.render.send({ cmd: 'mirror', crop: crops[i < 0 ? 0 : (i + 1) % crops.length] });
+            this._send({ cmd: 'mirror', crop: crops[i < 0 ? 0 : (i + 1) % crops.length] });
         }
     }
 
@@ -1698,7 +1859,7 @@ class WazeClusterControl extends EventEmitter {
 
     zoomMirror(step) {
         if (this.canZoomMirror(step)) {
-            this.render.send({ cmd: 'mirror', zoom: step > 0 ? '+1' : '-1' });
+            this._send({ cmd: 'mirror', zoom: step > 0 ? '+1' : '-1' });
         }
     }
 
@@ -1714,7 +1875,7 @@ class WazeClusterControl extends EventEmitter {
 
     shiftMirror(dir) {
         if (this.canShiftMirror(dir)) {
-            this.render.send({ cmd: 'mirror', shift: dir });
+            this._send({ cmd: 'mirror', shift: dir });
         }
     }
 
@@ -1726,10 +1887,10 @@ class WazeClusterControl extends EventEmitter {
     resetMirrorTune() {
         if (this.canResetMirrorTune()) {
             if (this.mirrorZoom() !== 0) {
-                this.render.send({ cmd: 'mirror', zoom: '0' });
+                this._send({ cmd: 'mirror', zoom: '0' });
             }
             if (this.mirrorShift().some((v) => v !== 0)) {
-                this.render.send({ cmd: 'mirror', shift: 'reset' });
+                this._send({ cmd: 'mirror', shift: 'reset' });
             }
         }
     }
@@ -1744,14 +1905,14 @@ class WazeClusterControl extends EventEmitter {
         if (this.canSetMirror()) {
             const v = this.renderStatus.mirror_fps;
             const next = MIRROR_FPS.find((f) => typeof v === 'number' && f > v) || MIRROR_FPS[0];
-            this.render.send({ cmd: 'mirror', fps: String(next) });
+            this._send({ cmd: 'mirror', fps: String(next) });
         }
     }
 
     /* The test: the copy for MIRROR_TEST_MIN minutes whatever the centre screen shows; again, it stops. */
     testMirror() {
         if (this.canSetMirror()) {
-            this.render.send({ cmd: 'mirror', test: this.mirrorTesting() ? '0' : String(MIRROR_TEST_MIN) });
+            this._send({ cmd: 'mirror', test: this.mirrorTesting() ? '0' : String(MIRROR_TEST_MIN) });
         }
     }
 
@@ -1776,7 +1937,7 @@ class WazeClusterControl extends EventEmitter {
      * field, false for one without, null while it has not said. */
     snapshotSupported() {
         const rs = this.renderStatus;
-        return this.render.link === 'up' && rs ? typeof rs.snapshot === 'string' : null;
+        return this._renderLink() === 'up' && rs ? typeof rs.snapshot === 'string' : null;
     }
 
     /* Taken while the render has it and is not taking one (a press while it
@@ -1787,7 +1948,7 @@ class WazeClusterControl extends EventEmitter {
 
     takeSnapshot() {
         if (this.canSnapshot()) {
-            this.render.send({ cmd: 'snapshot' });
+            this._send({ cmd: 'snapshot' });
         }
     }
 
@@ -1853,7 +2014,7 @@ class WazeClusterControl extends EventEmitter {
     toggleGuidance() {
         const hide = this.hideGuidance();
         if (hide !== null && !this.guidanceUnavailable()) {
-            this.render.send({ cmd: 'guide', hide: hide ? 0 : 1 });
+            this._send({ cmd: 'guide', hide: hide ? 0 : 1 });
         }
     }
 
@@ -2283,7 +2444,7 @@ class WazeClusterControl extends EventEmitter {
 
 module.exports = {
     WazeClusterControl, LineSocket,
-    RENDER_PATH, PATCH_PATH, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
+    RENDER_PATH, PATCH_PATH, STATUS_PATH, STATUS_STALE_MS, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
     SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, BOOT_WAIT_S, renderCommands,
     MIRROR_MODES, MIRROR_CROPS, MIRROR_FPS, MIRROR_TEST_MIN, MIRROR_DETAIL_ROWS, MIRROR_DETAIL_CHARS,
     MIRROR_OLD_CROPS, MIRROR_ZOOM_MAX, MIRROR_SHIFT_MAX, APPLY, TEST_VIEWS, SNAPSHOT_ROWS

@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Zemljevidi na armaturi",
-    "description": "V ozadju poganja zemljevid na armaturi. Namesti se skupaj z aplikacijo Zemljevidi na armaturi, v kateri ga upravljate."
+    "description": "V ozadju poganja zemljevid na armaturi. Namesti se skupaj z aplikacijo Zemljevidi na armaturi. Upravljate ga v Cat Clusters › Map ali v aplikaciji Zemljevidi na armaturi."
   },
   "robertn_waze_cluster": {
     "title": "Zemljevidi na armaturi",
-    "description": "Prikaže zemljevid CarPlay ali Android Auto na armaturi in po želji na HUD. Na podprtih avtomobilih se vklopi sam po namestitvi in ponovnem zagonu enote."
+    "description": "Prikaže zemljevid CarPlay ali Android Auto na armaturi in po želji na HUD. Na podprtih avtomobilih se vklopi sam po namestitvi in ponovnem zagonu enote. Nastavitve zemljevida so v Cat Clusters › Map."
   }
 }

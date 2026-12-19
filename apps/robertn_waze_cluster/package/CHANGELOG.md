@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+The main page points to Cat Clusters, where the map's settings are now:
+under the map's line, **Map settings: Cat Clusters › Map** (in Russian
+«Настройки карты — в Cat Clusters › Карта»), then **Patch** and **Restart
+head unit** only when they are needed, and **More: Android Auto, drivers,
+logs**. **Show on**, **On the cluster** and **Hide BMW's turn box** move to
+the top of **More**, which keeps everything else as before, for a car
+without Cat Clusters too. The main page no longer holds the map service's
+control connection, which takes one app at a time, so Cat Clusters' Map
+can control the map while it is shown: its line comes from the map
+service's status file and the patch service. Only a driver change to one
+with other map settings still takes the connection for about a second, as
+while the app is closed. The More page takes the connection while it is
+shown, the Logs page does not. The Store's description, in every language,
+adds that the map's settings are in Cat Clusters' Map.
+
 ## 0.7.7
 
 With the waze-on-cluster released with it, **HUD map** under **More** says

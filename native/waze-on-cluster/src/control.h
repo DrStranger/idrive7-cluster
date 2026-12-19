@@ -11,6 +11,8 @@
 // 2026-12-18, DrStranger: the speed camera under the HUD's arrow in the status (hud_cam).
 // 2026-12-18, DrStranger: the HUD map only while a navigation guides: its command (hud_map), the status's
 // hud_map_when and hud_why's no_route, route_wait and route_soon.
+// 2026-12-19, DrStranger: the status's turn fields of format 2 (turn_v, turn_kind, turn_m, turn_m_exact,
+// turn_m_age_ms, turn_angle, turn_side, route_state, turn2, turn2_gap_m).
 /* The control socket: newline-delimited JSON between its owner (the app)
  * and the tool (README.md "Using it").
  *
@@ -63,6 +65,9 @@
  *                   "hud_cam":"on"|"none"|"no_room"|"no_map"|"stale"|"absent"|"bad",
  *                   "turn":"none"|"straight"|"left"|...,"turn_exit_deg":...,"turn_dist":...,
  *                   "turn_src":"carplay"|"aa"|"bmw"|"","turn_age_ms":...,
+ *                   "turn_v":2,"turn_kind":"none"|"left"|...,"turn_m":...,"turn_m_exact":0|1,
+ *                   "turn_m_age_ms":...,"turn_angle":-179..180|null,"turn_side":"right"|"left"|"",
+ *                   "route_state":"guiding"|"rerouting"|"","turn2":"none"|"left"|...,"turn2_gap_m":...,
  *                   ["source":"phone"|"mirror","mirror":"off"|"carplay"|"test",
  *                   "mirror_state":"off"|"waiting"|"starting"|"showing"|"retrying"|"failed",
  *                   "mirror_why":""|"other"|"unknown"|"not_hosted"|"cluster_off"|"no_grabber"|
@@ -97,6 +102,11 @@
  *                  bad (the file's state), on (drawn), none (the file fresh, no camera); no
  *                  field from a render before 0.18;
  *                  turn*: the navigation's next manoeuvre, in every line (turn_status.h);
+ *                  turn_v and the fields after it, route_state included: format 2 of them, what
+ *                  the navigation says beyond the card (the metres to it, exact or read from the
+ *                  distance shown, and their age; the road's angle; the side traffic keeps to;
+ *                  guiding or rerouting; the manoeuvre after it and the metres to that one); a
+ *                  line without turn_v has format 1, the five fields before it;
  *                  hud_width_pct: the size in effect, held to hud_max_pct, the widest the
  *                  renderer's HUD shows: 100 on the F Series HUD, 85 on the others; there
  *                  only once the HUD map's feed knows the HUD's size; hud_x/hud_y: where the

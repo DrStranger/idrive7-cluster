@@ -9,7 +9,8 @@
 // (hud_cam_plate, M1-M8: the tall card, one layer, only what changed, hud_cam, no_room by the HUD's size); the HUD
 // card the tall one in hud_turn_arrow and hud_arrow_refused; the status line itself (status_line, M9).
 // 2026-12-18, DrStranger: the HUD map only while a navigation guides (hud_route, HR1-HR12: the gate before the HUD's
-// feed and its card, hud_route_pass, the status's hud_map_when).
+// feed and its card, hud_route_pass, the status's hud_map_when). 2026-12-19, DrStranger: the turn fields of format 2
+// in the status line (M10).
 /* Host test of the map feed (map_feed.h) against the shared cluster renderer
  * (cluster-render, the CR tree) on fake display backends, over its socket:
  * - the map is a contending content layer on the map target, covering the
@@ -3511,6 +3512,52 @@ static void hud_cam_plate()
         ok("M9 the status line: \"hud_cam\" once, right after \"hud_card\", before the turn fields, as the status "
            "has it (on, none, no_map, no_room, stale, absent)",
            all && seen == std::set<std::string>({"on", "none", "no_map", "no_room", "stale", "absent"}));
+    }
+
+    /* M10: the turn fields of format 2 (turn_status.h) in the status line,
+     * right after turn_age_ms and before the snapshot's, each once, read
+     * back by parse_flat_json (turn_angle's null too) */
+    {
+        const std::string snap = ",\"snapshot\":\"none\",\"snapshot_detail\":\"\"";
+        TurnStatus turn;
+        const std::string none = status_line(lines[0], "bottom", "", std::string(), snap, turn.fields(-1, 1000, json_escape));
+        Maneuver g;
+        g.kind = Maneuver::Left;
+        g.distance = "300 m";
+        g.road = "Rua Exemplo";
+        turn.set(g, 1000);
+        TurnFacts f;
+        f.kind = Maneuver::Left;
+        f.metres = 287;
+        f.exact = true;
+        f.metres_at = 584;
+        f.has_angle = true;
+        f.angle = -92;
+        f.side = TurnFacts::KeepsRight;
+        f.state = TurnFacts::Guiding;
+        f.next = Maneuver::Right;
+        f.next_gap = 140;
+        turn.set_facts(f);
+        const std::string left = status_line(lines[0], "bottom", "", std::string(), snap, turn.fields(0, 1004, json_escape));
+        std::map<std::string, std::string> jn, jl;
+        const auto once = [](const std::string &l, const std::string &part) {
+            const size_t at = l.find(part);
+            return at != std::string::npos && l.find(part, at + 1) == std::string::npos;
+        };
+        const std::string v2 = ",\"turn_age_ms\":4,\"turn_v\":2,\"turn_kind\":\"left\",\"turn_m\":287,\"turn_m_exact\":1,"
+                               "\"turn_m_age_ms\":420,\"turn_angle\":-92,\"turn_side\":\"right\",\"route_state\":\"guiding\","
+                               "\"turn2\":\"right\",\"turn2_gap_m\":140";
+        const size_t at = left.find(v2);
+        ok("M10 the status line: CarPlay's left, format 2's fields right after turn_age_ms, in order, before the "
+           "snapshot's, each once",
+           at != std::string::npos && left.find("\"snapshot\"") > at && once(left, "\"turn_v\"") &&
+               once(left, "\"turn_m\"") && once(left, "\"turn2\"") && left.find("Rua Exemplo") == std::string::npos);
+        ok("M10 parse_flat_json reads them back, the none line's turn_angle as null",
+           parse_flat_json(left, &jl) && jl["turn_v"] == "2" && jl["turn_m"] == "287" && jl["turn_angle"] == "-92" &&
+               jl["turn2_gap_m"] == "140" && jl["route_state"] == "guiding" && parse_flat_json(none, &jn) &&
+               jn["turn_v"] == "2" && jn["turn_kind"] == "none" && jn["turn_angle"] == "null" && jn["turn_m"] == "-1" &&
+               jn["turn_side"].empty() && jn["turn2"] == "none" &&
+               none.find(",\"turn_age_ms\":-1,\"turn_v\":2,") != std::string::npos);
     }
 }
 

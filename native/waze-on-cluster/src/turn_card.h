@@ -2,7 +2,8 @@
 // Changes in the fork (GPLv3 section 5a): 2026-12-15, DrStranger: the HUD's turn arrow (render_hud_card,
 // hud_card_place) and the kinds' names (maneuver_kind_name). 2026-12-18, DrStranger: a speed camera under the HUD's
 // arrow (HudCam, the tall HUD card: render_hud_card with a camera, hud_card_size_tall, hud_card_place's tall,
-// hud_cam_lines, hud_cam_dist).
+// hud_cam_lines, hud_cam_dist). 2026-12-19, DrStranger: what the navigation says of a manoeuvre beyond what the
+// card draws (TurnFacts), for the status line's turn fields of format 2; nothing drawn changes.
 /* The turn card: the next manoeuvre (an arrow, the distance to it and the
  * road it leads to) as a small RGBA picture drawn over the cluster map
  * (MapFeed::set_card), below the phone's own UI or over the top of it, as
@@ -80,6 +81,48 @@ struct Maneuver {
                arrival == o.arrival && remaining == o.remaining;
     }
     bool operator!=(const Maneuver &o) const { return !(*this == o); }
+};
+
+/* What the navigation says of its next manoeuvre beyond what the card
+ * draws, for the status line's turn fields (turn_status.h) and nothing
+ * else: never drawn, never part of a Maneuver, so the card and the HUD's
+ * arrow change only as before.
+ *
+ *   kind       the card's kind, except a roundabout where traffic keeps
+ *              left: the card draws that one as the plain mark (Other), here
+ *              it is a Roundabout
+ *   metres     to it, -1 not known; exact: the phone's own count (CarPlay's
+ *              distance to the next manoeuvre), else read from the distance
+ *              as shown; metres_at: when they came (steady clock, ms)
+ *   angle      the road it leads to, degrees clockwise from straight ahead,
+ *              -179..180 (has_angle false: not known); a roundabout's: its
+ *              exit's
+ *   side       the side traffic keeps to there
+ *   state      the route: guiding, or finding it again (recalculating,
+ *              loading, locating)
+ *   next       the manoeuvre after it, named as kind (None: none known),
+ *              next_gap the metres from this one to it, -1 not known */
+struct TurnFacts {
+    enum Side { SideUnknown, KeepsRight, KeepsLeft };
+    enum State { StateUnknown, Guiding, Rerouting };
+    Maneuver::Kind kind = Maneuver::None;
+    int64_t metres = -1;
+    bool exact = false;
+    int64_t metres_at = 0;
+    bool has_angle = false;
+    int angle = 0;
+    Side side = SideUnknown;
+    State state = StateUnknown;
+    Maneuver::Kind next = Maneuver::None;
+    int64_t next_gap = -1;
+
+    bool operator==(const TurnFacts &o) const
+    {
+        return kind == o.kind && metres == o.metres && exact == o.exact && metres_at == o.metres_at &&
+               has_angle == o.has_angle && angle == o.angle && side == o.side && state == o.state && next == o.next &&
+               next_gap == o.next_gap;
+    }
+    bool operator!=(const TurnFacts &o) const { return !(*this == o); }
 };
 
 /* The kind by its name on the control socket ("straight", "slight_left",

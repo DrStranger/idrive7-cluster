@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Changes in the fork (GPLv3 section 5a): 2026-12-19, DrStranger: an event's metres (route_box_metres) and what the
+// events say beyond the card (event_facts, route_box_facts), for the status line's turn fields of format 2.
 /* The BMW navigation's route box: the next manoeuvres it shows on each
  * screen, as GuidanceEventList (SOME/IP 0xFB1B, major 5, instance 0x0080)
  * sends them in its event 0x8002, and the turn card's manoeuvre made of the
@@ -103,6 +105,10 @@ bool event_known(uint32_t kind, uint32_t direction);
 std::string route_box_distance(const std::string &distance, uint32_t unit);
 /* Whether route_box_distance knows unit (0, 1 or 4). */
 bool unit_known(uint32_t unit);
+/* The metres distance says: its number ("300", "1,5" or "1.5") times its
+ * unit's (4 metres, 1 kilometres), rounded; -1 for a blank one, one that is
+ * not such a number, and any other unit. */
+int64_t route_box_metres(const std::string &distance, uint32_t unit);
 
 /* The turn card's manoeuvre for a screen's events: the first one's; none
  * when every slot is empty. A roundabout's exit_deg is its exit angle from
@@ -114,6 +120,21 @@ bool unit_known(uint32_t unit);
 bool route_box_maneuver(const std::vector<RouteBoxEvent> &events, Maneuver *out);
 /* One event as the card shows it (route_box_maneuver's for the first). */
 Maneuver event_maneuver(const RouteBoxEvent &e);
+/* What one event says beyond the card (turn_card.h TurnFacts): its kind as
+ * event_maneuver's, but a roundabout with an exit angle whatever its
+ * direction (where traffic keeps left: the card's plain mark); its metres
+ * (route_box_metres; metres_at left to the caller); a roundabout's exit
+ * angle from -179 to 180 and the side traffic keeps to there (its u32
+ * after the exit: 2 right, any other left); other kinds no angle and no
+ * side. No state, no next. */
+TurnFacts event_facts(const RouteBoxEvent &e);
+/* The facts of a screen's events for the card's manoeuvre
+ * (route_box_maneuver): the first event's (event_facts), its metres timed
+ * at, and the next non-empty event after it as next, the metres between
+ * them its metres less the first's when both are known and that is not
+ * negative. None (kind None) when the first slot is empty or there is no
+ * event. The route's state is the caller's (guided_card.h). */
+TurnFacts route_box_facts(const std::vector<RouteBoxEvent> &events, int64_t at);
 /* A road as the card shows it (route_box_maneuver). */
 std::string road_text(const std::string &t);
 

@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Mapy na přístrojovém štítu",
-    "description": "Na pozadí spouští mapu na přístrojovém štítu. Instaluje se s aplikací Mapy na přístrojovém štítu, ve které ho ovládáte."
+    "description": "Na pozadí spouští mapu na přístrojovém štítu. Instaluje se s aplikací Mapy na přístrojovém štítu. Ovládáte ho v Cat Clusters › Map nebo v aplikaci Mapy na přístrojovém štítu."
   },
   "robertn_waze_cluster": {
     "title": "Mapy na přístrojovém štítu",
-    "description": "Zobrazí mapu CarPlay nebo Android Auto na přístrojovém štítu a podle volby i na HUD. U podporovaných vozů se zapne sám po instalaci a restartu hlavní jednotky."
+    "description": "Zobrazí mapu CarPlay nebo Android Auto na přístrojovém štítu a podle volby i na HUD. U podporovaných vozů se zapne sám po instalaci a restartu hlavní jednotky. Nastavení mapy najdete v Cat Clusters › Map."
   }
 }

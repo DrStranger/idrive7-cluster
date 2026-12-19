@@ -5,10 +5,10 @@
   },
   "waze-on-cluster": {
     "title": "Bản đồ trên bảng đồng hồ",
-    "description": "Chạy bản đồ trên bảng đồng hồ ở chế độ nền. Được cài cùng ứng dụng Bản đồ trên bảng đồng hồ, nơi bạn điều khiển nó."
+    "description": "Chạy bản đồ trên bảng đồng hồ ở chế độ nền. Được cài cùng ứng dụng Bản đồ trên bảng đồng hồ. Bạn điều khiển nó trong Cat Clusters › Map hoặc trong ứng dụng Bản đồ trên bảng đồng hồ."
   },
   "robertn_waze_cluster": {
     "title": "Bản đồ trên bảng đồng hồ",
-    "description": "Hiển thị bản đồ CarPlay hoặc Android Auto trên bảng đồng hồ, và trên HUD nếu bạn chọn. Trên xe được hỗ trợ, tự bật sau khi cài đặt và khởi động lại hệ thống."
+    "description": "Hiển thị bản đồ CarPlay hoặc Android Auto trên bảng đồng hồ, và trên HUD nếu bạn chọn. Trên xe được hỗ trợ, tự bật sau khi cài đặt và khởi động lại hệ thống. Cài đặt bản đồ nằm trong Cat Clusters › Map."
   }
 }

@@ -17,6 +17,8 @@
 // line itself (status_line) moved to map_feeds.cpp, where map_feed_test reads it.
 // 2026-12-18, DrStranger: the HUD map only while a navigation guides (hud_map_when; hud_route.h): its command,
 // setting and gate, status.json written at once when it changes.
+// 2026-12-19, DrStranger: the turn fields of format 2 (turn_status.h): what the navigation says of its manoeuvre
+// beyond the card, handed to the status each pass with the manoeuvre (turn_pass).
 /* waze-on-cluster: decode the captured CarPlay 2nd-screen H.264 (the Waze/Maps
  * cluster map) and hand it to the shared cluster renderer (cluster-render),
  * which draws it in a cluster slot. The service runs from boot, so it decodes
@@ -226,6 +228,9 @@ public:
         turn_.set(m, now_ms());
         show_maneuver();
     }
+    /* What the navigation says of its manoeuvre beyond the card
+     * (GuidanceLink::take), each pass: for the status line only. */
+    void set_turn_facts(const TurnFacts &f) { turn_.set_facts(f); }
     /* The status line's turn fields: the navigation's manoeuvre (not the
      * app's example), source as GuidanceLink::source() says. */
     std::string turn_fields(int source, int64_t now) const { return turn_.fields(source, now, json_escape); }
@@ -523,9 +528,8 @@ int serve(Config cfg)
             control.on_listen_readable();
             control_ev = true;
         }
-        Maneuver next;
-        if (guided && guidance.take(&next))   /* each pass: it also subscribes once due */
-            server.set_guided(next);
+        if (guided)   /* each pass: take() also subscribes once due */
+            turn_pass(guidance, server);
         const int64_t now = now_ms();
         server.tick(now);
         /* the camera under the HUD's arrow, gone as soon as its file is stale */

@@ -12,23 +12,31 @@
 // 2026-12-15, DrStranger: Test variant and its hint gone again; under Screen copy the fine-tune (the
 // scale and shift line, Larger, Smaller, Higher, Lower, Reset) while the copy is chosen, with a
 // render that has it; under HUD the Turn arrow on the HUD checkbox and its line.
+// 2026-12-19, DrStranger: the main page points to Cat Clusters' Map: the map's line, Map settings (where they are), Patch
+// and the restart only when needed, the Wi-Fi line and More: Android Auto, drivers, logs; Show on, On the cluster and Hide
+// BMW's turn box move to the top of the More page; the render's control socket only while the More page shows (the main
+// and Logs pages read the render's status file and talk to patchd alone).
 /**
  * robertn_waze_cluster - the control panel for the native
  * waze-on-cluster tool, which puts the CarPlay cluster map on the instrument
  * cluster. It drives the tool entirely from the HMI, so no shell is needed.
  *
- * The main page, one LT_State_Wide list, no section headers: Cluster map
- * (the map in a few plain words, waze_cluster_control.js summary(); no
- * focus), Show on (a drop-down of Cluster, HUD, both and Off; the first
- * row the controller stops on), On the cluster (a drop-down of the phone's
- * map and the copy of the CarPlay screen; shown only while the render has the
- * copy and Show on includes the cluster), the Hide BMW's turn box checkbox (the
- * render's setting; a press asks the render to flip it), Patch (CarPlay's,
- * shown only while its state asks for it: canFix), Restart head unit and
- * the Restart row, the line to turn the iPhone's Wi-Fi off and on (2.4
- * GHz), and More: HUD, CarPlay, logs, which opens the More page.
+ * The main page, one LT_State_Wide list, no section headers, points to Cat
+ * Clusters, where the map's settings are: Cluster map (the map in a few
+ * plain words, waze_cluster_control.js summary(); no focus), Map settings
+ * (Cat Clusters › Map; no focus), Patch (CarPlay's, shown only while its
+ * state asks for it: canFix), Restart head unit and the Restart row, the
+ * line to turn the iPhone's Wi-Fi off and on (2.4 GHz), and More: Android
+ * Auto, drivers, logs, which opens the More page. It takes no render
+ * control socket: the map's line comes from the render's status file and
+ * patchd (waze_cluster_control.js watch()).
  *
- * The More page (a child of the main page): General with the turn card's
+ * The More page (a child of the main page): General with Show on (a
+ * drop-down of Cluster, HUD, both and Off; the first row the controller
+ * stops on), On the cluster (a drop-down of the phone's map and the copy of
+ * the CarPlay screen; shown only while the render has the copy and Show on
+ * includes the cluster), the Hide BMW's turn box checkbox (the render's
+ * setting; a press asks the render to flip it), the turn card's
  * rows and the line under them (what to change while a cluster setting
  * keeps the card's manoeuvres away; that there is no card while a Cat
  * Clusters theme hosts the map, which greys the card's rows) and Own
@@ -78,10 +86,13 @@
  * the patch, Zoom and the turn card while the patch is planned
  * (canEnableAa, canDisableAa, canZoom, canToggleCard);
  * capture is enabled while the patch daemon is
- * reachable. The app connects both sockets while one of its pages is visible
- * and closes them when it is hidden or the app shuts down; the tools keep
- * running. Moving between its pages hides one before the other shows, so a
- * hide counts only after HIDE_SETTLE_MS. waze_cluster_control.js holds the
+ * reachable. The app connects patchd's socket while one of its pages is
+ * visible, and the render's control socket (one client at a time) only while
+ * the More page is the page shown; the main and Logs pages read the render's
+ * status file instead. It closes them when it is hidden or the app shuts
+ * down; the tools keep running. Moving between its pages hides one before
+ * the other shows, so a hide counts only after HIDE_SETTLE_MS, and the
+ * sockets follow the page shown last. waze_cluster_control.js holds the
  * protocol.
  *
  * Every word on the pages is in the HMI's display language (src/i18n.js),
@@ -116,6 +127,7 @@ const logger = logging.getSDKLogger();
 const STATE_NAME = 'ST_OnlineApps_WazeCluster';
 const STATUS_NAME = 'wocStatus';
 const MAP_NAME = 'wocMap';
+const POINTER_NAME = 'wocPointer';
 const ENABLE_NAME = 'wocEnable';
 const DISABLE_NAME = 'wocDisable';
 const RESTART_NAME = 'wocRestart';
@@ -311,7 +323,7 @@ class WazeClusterApp extends OnlineApp {
         if (!this._state || !this._moreState || !this._logsState) {
             return Promise.reject(new Error(`uiDescription has no ${STATE_NAME}, ${MORE_STATE} or ${LOGS_STATE}`));
         }
-        const names = [STATUS_NAME, MAP_NAME, RESTART_STATUS_NAME, ENABLE_NAME, DISABLE_NAME, WIFI_NAME, WIFI_HINT_NAME, AA_STATUS_NAME,
+        const names = [STATUS_NAME, MAP_NAME, POINTER_NAME, RESTART_STATUS_NAME, ENABLE_NAME, DISABLE_NAME, WIFI_NAME, WIFI_HINT_NAME, AA_STATUS_NAME,
             AA_ENABLE_NAME, AA_DISABLE_NAME, AA_ZOOM_NAME, AA_ZOOM_OUT_NAME, AA_ZOOM_IN_NAME, AA_CARD_NAME, RESTART_NAME, GUIDE_NAME, TURN_CARD_NAME, TURN_CARD_SHOW_NAME, TURN_CARD_HINT_NAME,
             HEAD_GENERAL_NAME, HEAD_HUD_NAME, SHOW_ON_NAME, PROFILE_NAME, PROFILE_STATUS_NAME, HUD_NAME, HUD_KEEP_NAME, HUD_SIZE_NAME, HUD_POS_NAME]
             .concat(Object.values(HUD_MOVE_NAMES), [HUD_CENTRE_NAME, CAPTURE_NAME, CAPTURE_STATUS,
@@ -610,7 +622,8 @@ class WazeClusterApp extends OnlineApp {
             const wasVisible = this._visible;
             this._sawForeground = true;
             this._setVisible(true);
-            if (this._control.connectedPatch() && !this._profiles.loading() && (page === 'main' || !wasVisible)) {
+            /* the driver profile's settings, for the More page's Show on and HUD rows */
+            if (this._control.connectedPatch() && !this._profiles.loading() && (page === 'more' || !wasVisible)) {
                 this._profiles.load();
             }
         } else if (!this._pages.main && !this._pages.more && !this._pages.logs) {
@@ -627,14 +640,20 @@ class WazeClusterApp extends OnlineApp {
             this._logs.close();
             Object.keys(this._armed).forEach((name) => this._disarm(name));
         }
-        if (this._shutdownPromise || this._visible === visible) {
+        if (this._shutdownPromise) {
+            return;
+        }
+        if (this._visible === visible) {
+            if (visible) {
+                this._connect();
+            }
             return;
         }
         this._visible = visible;
         logger.info(`page ${visible ? 'visible' : 'hidden'}`);
         this._reportVisibilityStatus(visible);
         if (visible) {
-            this._control.open();
+            this._connect();
             /* back from an overlay or another app on the Logs page, which
              * says nothing of its own */
             if (this._shownPage === 'logs') {
@@ -644,6 +663,17 @@ class WazeClusterApp extends OnlineApp {
             }
         } else {
             this._control.close();
+        }
+    }
+
+    /* The sockets of the page shown last: both on the More page, whose rows
+     * act through the render; on the main and Logs pages patchd's and the
+     * render's status file, so the render's control socket stays free. */
+    _connect() {
+        if (this._shownPage === 'more') {
+            this._control.open();
+        } else {
+            this._control.watch();
         }
     }
 
@@ -736,7 +766,8 @@ class WazeClusterApp extends OnlineApp {
             [HUD_MOVE_NAMES.left, t('Move left')], [HUD_MOVE_NAMES.right, t('Move right')], [HUD_MOVE_NAMES.up, t('Move up')],
             [HUD_MOVE_NAMES.down, t('Move down')], [HUD_CENTRE_NAME, t('Centre')],
             [RESTART_NAME, t('Restart head unit')], [RESTART2_NAME, t('Restart head unit')],
-            [MORE_NAME, t('More: HUD, CarPlay, logs')], [HEAD_CHECKS_NAME, t('For checks')],
+            [MORE_NAME, t('More: Android Auto, drivers, logs')], [HEAD_CHECKS_NAME, t('For checks')],
+            [POINTER_NAME, t('Map settings: Cat Clusters › Map')],
             [AA_MORE_NAME, this._aaOpen ? t('Android Auto: hide') : t('Android Auto: show')]].forEach(([name, text]) => this._write(name, text));
         this._write(STATUS_NAME, c.statusText());
         this._write(MAP_NAME, c.summary());
