@@ -649,6 +649,7 @@ private:
         bool composited = false;   /* a video drawn by its target's composite */
         bool placed = false;       /* a video the plans have placed (reconcile) */
         bool composable = false;   /* a video's composability, as the last plan took it */
+        bool unhosted = false;     /* a video that waits for a host to place it (unhosted()) */
         /* A layer of its own: what its target's last flush that went shows
          * of it. held: the scene keeps showing that while the change the
          * client made (params, drawn, order: always what it set) waits to
@@ -990,13 +991,32 @@ private:
      * into): a producer leaves into a moment after its host ended, waits or
      * went, or the theme died, and its video keeps this until then. */
     std::map<std::pair<int, int>, Contour> last_contours_;
+    /* The same pairs, of every host that was in force since the service
+     * started, with a contour or without. */
+    std::set<std::pair<int, int>> hosted_into_;
+    void note_host(int hosted, int into, const Host &h);   /* one in force now, into both */
+    /* The host in force of owner's video on target ti with params p; null:
+     * none. */
+    const Host *host_for(int ti, uint64_t owner, const LayerParams &p) const;
+    /* e's video is marked as hosted where no host has shown its target yet:
+     * a producer's client sent it again to a service started anew. With no
+     * host nobody knows its contour, so it is not drawn, nor the target
+     * taken for it, until a host has one or has the video in its rect. False
+     * where the display has no contours. */
+    bool unhosted(const Entry &e) const;
     /* The contour of owner's video on target ti with params p, drawn at
      * shown in the scene. */
-    Contour contour_for(int ti, uint64_t owner, const LayerParams &p, const Rect &shown);
+    Contour contour_for(int ti, uint64_t owner, const LayerParams &p, const Rect &shown) const;
+    /* Video e given it, where the scene has it now; whether it has one. */
+    bool fit_contour(Entry &e, uint32_t id);
+    /* The last contours no video is drawn with, or may be held with, now
+     * that a host without one has its producer's. */
+    void forget_contours();
     /* Every video given its host's contour, attached or not, so a scene
      * published or a layer attached next has it from its first flush; the
-     * composite left by those that have one. */
-    void arrange_contours();
+     * composite left by those that have one. True when a video that waited
+     * for a host has one now: to be arranged again. */
+    bool arrange_contours();
     /* Whether e's video has one; and its composability with it. */
     static bool contoured(const Entry &e);
     /* Layer id is drawn, as t's arrangement has it. The composite knows no

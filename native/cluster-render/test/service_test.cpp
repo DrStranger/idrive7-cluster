@@ -3394,6 +3394,7 @@ struct FollowingProducer {
     Events e;
     uint32_t video = 0;
     int made = 0;   /* video layers, over its life */
+    bool marks = true;
     explicit FollowingProducer(const std::string &path) : c("producer", path)
     {
         e.wire(c);
@@ -3409,12 +3410,16 @@ struct FollowingProducer {
         if (!h.into.empty() && h.shown) {
             l = cr::LayerOptions();
             l.target = h.into;
-            l.hosted = "map";
+            l.hosted = marks ? "map" : "";
             l.x = h.x; l.y = h.y; l.w = h.w; l.h = h.h;
         }
         video = c.video(l, cr::VideoOptions());
         made++;
-        const std::vector<uint8_t> f = atlas(1);
+        draw(1);
+    }
+    void draw(int seed)
+    {
+        const std::vector<uint8_t> f = atlas(seed);
         c.frame(video, f.data(), f.size(), 1);
     }
 };
@@ -3627,6 +3632,47 @@ static void hosting_contours()
     r.pump(6000);
     ok("contour: the service restarted, the theme and the producer back: with it, and in no flush without it",
        masked > 0 && !whole && hole == open && p.c.hosts.count("map") && p.e.layer[p.video] == "shown");
+
+    /* The same with the theme late: this producer stays in the panel until
+     * it hears of a host, and its client library sends its video there
+     * again to the new service, which knows of no host and no contour. */
+    auto play = [&](int ms) {
+        for (int i = 0; i < ms / 100; i++) {
+            p.draw(i);
+            r.pump(100);
+        }
+    };
+    auto waits = [&] {
+        return p.e.layer[p.video] == "waiting" && !masked && !whole && p.e.target["panel"] != "shown" &&
+               has(r.svc->server().status_text(r.now), "no host of map on panel yet");
+    };
+    for (int late : {1000, 3000}) {
+        whole = masked = 0;
+        r.svc.reset();
+        t.reset();
+        r.pump(300);
+        r.start();
+        play(late);
+        const bool alone = waits();
+        t.reset(new Raw(r.path));
+        t->send(hello);
+        t->send(layer);
+        play(200);
+        const bool still = !masked && !whole;
+        t->send(host(outline + look));
+        play(3000);
+        ok(late == 1000 ? "contour: restarted, the theme back after 1 s: the map waits for its host, whole in no flush"
+                        : "contour: after 3 s: likewise",
+           alone && still && masked > 0 && !whole && hole == open && p.e.layer[p.video] == "shown");
+    }
+    whole = masked = 0;
+    r.svc.reset();
+    t.reset();
+    r.pump(300);
+    r.start();
+    play(12000);
+    ok("contour: the theme never back: the map drawn in no flush, the panel not taken for it, its client told why",
+       waits());
 }
 
 /* The same for a scene's host. */
@@ -3676,6 +3722,20 @@ static void hosting_contours_from_a_scene()
     t.send("{\"op\":\"drop\",\"ref\":3}");
     r.pump(1500);
     ok("contour: the scene gone: whole on the panel in no flush", !whole && p.e.target["map"] == "shown");
+
+    /* A producer that marks nothing: a scene's host has the videos in its
+     * rect, no others. */
+    p.marks = false;
+    whole = masked = 0;
+    t.send("{\"op\":\"scene\",\"ref\":4,\"target\":\"panel\",\"file\":\"" + gauge + "\",\"sha256\":\"" + sha256_file(gauge) +
+           "\",\"layers\":1}");
+    r.pump(1500);
+    std::string again = at + ",\"contour\":\"300,100 1600,100 960,700\",\"contour_feather\":30}";
+    again.replace(again.find("\"ref\":3"), 7, "\"ref\":4");
+    t.send(again);
+    r.pump(1500);
+    ok("contour: a video no producer marked, in the rect of a scene's host: with its contour",
+       p.c.hosts.count("map") && p.e.layer[p.video] == "shown" && masked > 0 && !whole);
 }
 
 static void holding_into()

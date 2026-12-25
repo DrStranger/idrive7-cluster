@@ -602,6 +602,7 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
     v->params = lp;
     v->set_contour(contour, contour_fx_);   /* its quads are made with it (reconcile) */
     e.owner = owner;
+    e.unhosted = unhosted(e);
     e.pixel_bytes = bytes;
     reconcile();
     return id;
@@ -2362,7 +2363,8 @@ void Compositor::arrange(int64_t now_ms)
             it.klass = p.klass;
             it.z = p.z;
             it.seq = l.seq();
-            it.visible = p.visible && e.error.empty() && !s.refused && !s.aref;
+            e.unhosted = unhosted(e);
+            it.visible = p.visible && e.error.empty() && !s.refused && !s.aref && !e.unhosted;
             it.ready = s.ready && s.have;
             it.exclusive = p.exclusive;
             it.prewarm = p.prewarm;
@@ -2379,7 +2381,13 @@ void Compositor::arrange(int64_t now_ms)
         arrange_layer_hosts();
     else
         held_into_.clear();
-    arrange_contours();
+    if (arrange_contours()) {
+        /* A host has a video that waited for one: into the arrangement now,
+         * nothing may wake the service soon. Once each: not unhosted again. */
+        mark_arrangement_dirty();
+        arrange(now_ms);
+        return;
+    }
     for (size_t ti = 0; ti < targets_.size(); ti++) {
         Target &t = targets_[ti];
         if (const uint32_t sc = content((int)ti)) {
@@ -2463,10 +2471,10 @@ bool Compositor::draws(const Target &t, uint32_t id, const Entry &e) const
     return listed(t.arr.drawn, id) && assets_clean(e) && !(e.composited && contoured(e));
 }
 
-Contour Compositor::contour_for(int ti, uint64_t owner, const LayerParams &p, const Rect &shown)
+const Host *Compositor::host_for(int ti, uint64_t owner, const LayerParams &p) const
 {
-    /* Its host: the scene that shows the target it is marked with, or with
-     * no mark the one whose rect holds it; else the live one from layers. */
+    /* The scene that shows the target it is marked with, or with no mark
+     * the one whose rect holds it; else the live one from layers. */
     const int hosted = p.hosted.empty() ? -1 : slots_->index(p.hosted);
     const Host *host = nullptr;
     for (const auto &kv : scenes_)
@@ -2474,55 +2482,117 @@ Contour Compositor::contour_for(int ti, uint64_t owner, const LayerParams &p, co
             for (const auto &h : kv.second.hosts)
                 if (h.second.shown && (p.hosted.empty() ? inside(p.rect, h.second.rect) : h.first == hosted))
                     host = &h.second;
+    for (const auto &kv : layer_hosts_)
+        if (!host && hosted >= 0 && kv.first.first == hosted && kv.second.live && kv.second.into == ti &&
+            kv.second.owner != owner && kv.second.host.shown)
+            host = &kv.second.host;
+    return host;
+}
+
+bool Compositor::unhosted(const Entry &e) const
+{
+    const LayerParams &p = e.layer->params;
+    if (e.layer->layer_kind() != LayerKind::Video || p.hosted.empty() || !gpu_->contours())
+        return false;
+    const int ti = e.layer->target(), hosted = slots_->index(p.hosted);
+    if (hosted < 0 || hosted == ti)
+        return false;
+    if (!hosted_into_.count(std::make_pair(hosted, ti)))
+        return true;
+    if (!e.unhosted)
+        return false;
+    /* It waited: until a host places it, by its contour or its rect. */
+    const Host *host = host_for(ti, e.owner, p);
+    return !host || !(host->contour.on() || inside(p.rect, host->rect));
+}
+
+Contour Compositor::contour_for(int ti, uint64_t owner, const LayerParams &p, const Rect &shown) const
+{
+    const int hosted = p.hosted.empty() ? -1 : slots_->index(p.hosted);
+    const Host *host = host_for(ti, owner, p);
     if (hosted < 0)
         return host ? host->contour : Contour();
-    for (const auto &kv : layer_hosts_)
-        if (!host && kv.first.first == hosted && kv.second.live && kv.second.into == ti && kv.second.owner != owner &&
-            kv.second.host.shown)
-            host = &kv.second.host;
     if (host && host->contour.on())
         return host->contour;
     /* No host now, or one without a contour that the producer has not
      * followed yet (its video is not in that host's rect): what is drawn is
      * still the last host's picture. */
     auto last = last_contours_.find(std::make_pair(hosted, ti));
-    if (last == last_contours_.end())
+    if (last == last_contours_.end() || (host && inside(p.rect, host->rect) && inside(shown, host->rect)))
         return Contour();
-    if (host && inside(p.rect, host->rect) && inside(shown, host->rect)) {
-        last_contours_.erase(last);
-        return Contour();
-    }
     return last->second;
 }
 
-void Compositor::arrange_contours()
+bool Compositor::fit_contour(Entry &e, uint32_t id)
+{
+    VideoLayer *v = static_cast<VideoLayer *>(e.layer.get());
+    const int ti = v->target();
+    const Contour c = contour_for(ti, e.owner, v->params, v->drawn_params().rect);
+    if (c.on() && edge_for(ti, e).on())
+        contour_edge_effects();
+    if (v->set_contour(c, contour_fx_) && v->attached()) {
+        targets_[ti].dirty = true;
+        mark(e, id, targets_[ti]);
+    }
+    return c.on();
+}
+
+void Compositor::forget_contours()
+{
+    if (last_contours_.empty())
+        return;
+    /* A last contour goes once a host without one has a video of its
+     * producer where the display shows it, and none is drawn elsewhere. */
+    std::set<std::pair<int, int>> followed, needed;
+    for (const auto &kv : layers_) {
+        const Entry &e = kv.second;
+        const LayerParams &p = e.layer->params;
+        if (e.layer->layer_kind() != LayerKind::Video || p.hosted.empty())
+            continue;
+        const int ti = e.layer->target();
+        const Host *host = host_for(ti, e.owner, p);
+        if (!host || host->contour.on())
+            continue;
+        const bool there = inside(p.rect, host->rect) && inside(e.layer->drawn_params().rect, host->rect) &&
+                           (!e.flushed.drawn || !e.layer->attached() || inside(e.flushed.rect, host->rect));
+        (there ? followed : needed).insert(std::make_pair(slots_->index(p.hosted), ti));
+    }
+    for (const auto &at : followed)
+        if (!needed.count(at))
+            last_contours_.erase(at);
+}
+
+void Compositor::note_host(int hosted, int into, const Host &h)
+{
+    if (!h.shown)
+        return;
+    hosted_into_.insert(std::make_pair(hosted, into));
+    if (h.contour.on())
+        last_contours_[std::make_pair(hosted, into)] = h.contour;
+}
+
+bool Compositor::arrange_contours()
 {
     for (const auto &kv : scenes_)
         if (drawable(kv.first, kv.second))
             for (const auto &h : kv.second.hosts)
-                if (h.second.shown && h.second.contour.on())
-                    last_contours_[std::make_pair(h.first, kv.second.target)] = h.second.contour;
+                note_host(h.first, kv.second.target, h.second);
     for (const auto &kv : layer_hosts_)
-        if (kv.second.live && kv.second.host.shown && kv.second.host.contour.on())
-            last_contours_[std::make_pair(kv.first.first, kv.second.into)] = kv.second.host.contour;
-    bool leaves = false;
+        if (kv.second.live)
+            note_host(kv.first.first, kv.second.into, kv.second.host);
+    bool leaves = false, placed = false;
     for (auto &kv : layers_) {
         Entry &e = kv.second;
         if (e.layer->layer_kind() != LayerKind::Video)
             continue;
-        VideoLayer *v = static_cast<VideoLayer *>(e.layer.get());
-        const int ti = v->target();
-        const Contour c = contour_for(ti, e.owner, v->params, v->drawn_params().rect);
-        if (c.on() && edge_for(ti, e).on())
-            contour_edge_effects();
-        if (v->set_contour(c, contour_fx_) && v->attached()) {
-            targets_[ti].dirty = true;
-            mark(e, kv.first, targets_[ti]);
-        }
-        leaves = leaves || (e.composited && c.on());
+        const bool on = fit_contour(e, kv.first);
+        leaves = leaves || (e.composited && on);
+        placed = placed || (e.unhosted && !unhosted(e));
     }
+    forget_contours();
     if (leaves)
         reconcile();
+    return placed;
 }
 
 uint32_t Compositor::fps_cap(uint64_t owner, const FpsRequest **by) const
@@ -3442,6 +3512,8 @@ void Compositor::commit(int ti, Target &t)
                 l.arrange(f.drawn, f.order);
                 e.held = true;
                 t.held_n++;
+                if (l.layer_kind() == LayerKind::Video)
+                    fit_contour(e, kv.first);   /* its last host's again, there */
             } else if (!e.eval_held && e.held) {
                 l.hold_scene(nullptr);
                 l.place();
@@ -3449,8 +3521,8 @@ void Compositor::commit(int ti, Target &t)
                 e.held = false;
                 t.held_n--;
                 t.dirty = true;
-                if (contoured(e))
-                    mark_arrangement_dirty();   /* it may be in its new host's rect now (contour_for) */
+                if (l.layer_kind() == LayerKind::Video)
+                    fit_contour(e, kv.first);   /* its host's now */
             }
             if (!e.held && l.start_pending())
                 t.dirty = true;
@@ -3500,6 +3572,7 @@ void Compositor::settle(int ti, Target &t, bool ok)
     /* What the flush showed of the layers whose look changed: their look,
      * but a held one's (it stays in the list). */
     size_t kept = 0;
+    bool moved = false;
     for (uint32_t id : t.touched) {
         auto it = layers_.find(id);
         if (it == layers_.end() || it->second.layer->target() != ti)
@@ -3512,8 +3585,11 @@ void Compositor::settle(int ti, Target &t, bool ok)
         e.flushed = look_of(e);
         e.flushed.animating = e.layer->animations_started();
         e.touched = false;
+        moved = moved || !e.layer->params.hosted.empty();
     }
     t.touched.resize(kept);
+    if (moved)
+        forget_contours();
     if (!t.fade_held)
         t.flushed_fade = t.applied;
 }
@@ -3641,6 +3717,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
         return LayerState::Hidden;
     if (!l.ready(now_ms_) || !assets_have(e))
         return LayerState::Stalled;
+    if (e.unhosted) {
+        *reason = "no host of " + l.params.hosted + " on " + slots_->targets()[l.target()].name + " yet";
+        return LayerState::Waiting;
+    }
     if (e.fx_wait && shaders_turn(l.target())) {
         *reason = kShaderWaitReason;
         return LayerState::Waiting;

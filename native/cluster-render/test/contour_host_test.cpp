@@ -12,7 +12,13 @@
  *   the same buffers in one flush, no frame without the picture;
  * - the host ended, its client gone, or a host without a contour in its
  *   place: a video still where the last host put it keeps that contour,
- *   until it is in the new host's rect;
+ *   until it is in the new host's rect; neither a host that waits nor a
+ *   hidden one changes that;
+ * - its move into that rect held back, as another video's is: with the
+ *   contour as long as it is where it was;
+ * - marked, where no host has shown the target yet (the service started
+ *   again, and the producer's client sent its layers again): not drawn, and
+ *   the target not taken for it, until a host has it;
  * - the scene lost and published again: its first flush has it;
  * - the edge on the picture too, and no edge where its shader is refused;
  * - a masked video covers nothing: the video under it is written whole;
@@ -28,6 +34,7 @@
  *   the shader it always had. */
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -427,6 +434,15 @@ void after_the_host()
     ok("that theme's host ended, the first one's live again: its contour, wherever the video is",
        !r.whole && r.masked && r.alpha(401.5f, 101.5f) == 0);
     r.comp->remove_owner(kTheme);
+    r.run(50);
+    r.host(kTheme2, Contour(), other);
+    r.run(100);
+    r.clear();
+    r.comp->unhost_layers(kTheme2, r.map);
+    r.v(id)->offer(frame(6).data(), r.now);
+    r.run(100);
+    ok("the first theme gone, hosted by the other, that host ended: whole as that one had it, the old contour forgotten",
+       r.whole && !r.masked && r.alpha(401.5f, 101.5f) == 1);
     r.comp->remove_owner(kTheme2);
     r.run(50);
     ok("a video no host has placed: as it always was", [&] {
@@ -437,6 +453,147 @@ void after_the_host()
         r.run(100);
         return own && r.whole > 0 && r.alpha(1.5f, 1.5f) == 1;
     }());
+}
+
+/* A producer that makes its next video before it drops the last one. */
+void two_videos()
+{
+    const Rect other = R(700, 200, W, H);
+    Rig r(3);
+    r.theme(kTheme);
+    r.host(kTheme, outline());
+    r.step();
+    const uint32_t old = r.video();
+    r.run(200);
+    r.theme(kTheme2, Klass::Alert);
+    r.host(kTheme2, Contour(), other);
+    r.step();
+    r.video(other);
+    r.run(200);
+    int at_old = 0;
+    std::function<void(const FakeGraph &)> look = r.gpu.watch;
+    r.gpu.watch = [&](const FakeGraph &g) {
+        look(g);
+        if (g.name == "panel")
+            for (int q : r.quads)
+                at_old += !r.contoured(g.shown.quads.at(q).effect) && g.shown.quads.at(q).r == kPlace;
+    };
+    r.v(old)->offer(frame(5).data(), r.now);
+    r.host(kTheme2, Contour(), R(690, 190, W + 20, H + 20));
+    r.run(200);
+    ok("a second video in the rect of a host without a contour: the first one, where it was, keeps the last host's",
+       r.whole && !at_old);
+}
+
+/* A hosted video there before any host: the service is a new one, and the
+ * producer's client sent it its layers again. */
+void before_the_host()
+{
+    Rig r;
+    const uint32_t id = r.video();
+    r.run(300);
+    ok("no host yet: the video waits, and the target is not taken for it",
+       r.state(id) == LayerState::Waiting && r.err == "no host of map on panel yet" && !r.g());
+    r.theme(kTheme);
+    r.clear();
+    r.v(id)->offer(frame(2).data(), r.now);
+    r.run(500);
+    ok("a theme's layer, still no host: likewise", !r.whole && !r.masked && r.quads.empty() && r.state(id) == LayerState::Waiting);
+    Contour c = outline();
+    r.host(kTheme, c, kPlace, false);
+    r.run(100);
+    ok("a host that shows it nowhere: likewise", !r.whole && !r.masked && r.state(id) == LayerState::Waiting);
+    r.host(kTheme, c);
+    r.step();
+    r.step();
+    ok("its host: drawn at once, with the contour", r.masked && !r.whole && !r.bad && r.cut() &&
+                                                        r.state(id) == LayerState::Shown);
+    r.clear();
+    r.comp->remove_owner(kTheme);
+    r.run(100);
+    ok("and as ever from then on: the host gone, the contour kept", !r.whole && !r.none && r.cut());
+
+    /* The first host is another theme's, with no contour, elsewhere. */
+    const Rect other = R(400, 100, W, H);
+    Rig n;
+    n.theme(kTheme2);
+    const uint32_t old = n.video();
+    n.host(kTheme2, Contour(), other);
+    n.run(200);
+    ok("a host without a contour, the video not in its rect: not drawn whole over the target",
+       !n.whole && !n.masked && n.state(old) == LayerState::Waiting);
+    LayerParams p = n.v(old)->params;
+    p.rect = other;
+    n.v(old)->params = p;
+    n.comp->changed(n.v(old));
+    n.run(50);
+    ok("moved there: whole", n.whole && n.state(old) == LayerState::Shown && n.alpha(401.5f, 101.5f) == 1);
+    n.host(kTheme2, Contour(), R(500, 120, 900, 400));
+    n.clear();
+    n.v(old)->offer(frame(3).data(), n.now);
+    n.run(100);
+    ok("that host moved, the video not yet: drawn as it always was", n.whole && !n.none);
+
+    Rig own;
+    LayerParams at_home = own.params(Klass::Content, R(0, 0, W, H));
+    at_home.hosted = "map";
+    const uint32_t home = own.comp->add_video(kProducer, own.map, at_home, VideoParams(), own.now, &own.err);
+    own.v(home)->offer(frame(1).data(), own.now);
+    own.step();
+    ok("marked on the target itself: no host needed", home && own.gpu.graph("map") && own.state(home) != LayerState::Stalled &&
+                                                          own.err.find("no host") == std::string::npos);
+    Rig eight;
+    eight.gpu.no_contours = true;
+    eight.theme(kTheme);
+    const uint32_t there = eight.video();
+    eight.run(100);
+    ok("a display without contours (iDrive 8): as it always was", eight.whole && eight.state(there) == LayerState::Shown);
+}
+
+/* What is no host in force: the video still there keeps the last one's. */
+void not_in_force()
+{
+    const Contour first = outline("700,572,520,128"), others = outline("400,250,200,200");
+    auto kept = [](Rig &r) { return !r.whole && !r.none && r.cut() && r.alpha(960.5f, 640.5f) == 0 && r.alpha(500.5f, 350.5f) == 1; };
+    {
+        Rig r;
+        r.theme(kTheme);
+        r.host(kTheme, first);
+        r.step();
+        r.video();
+        r.run(200);
+        r.host(kTheme2, others);   /* no layer of its own over it */
+        r.run(50);
+        r.clear();
+        r.comp->unhost_layers(kTheme, r.map);
+        r.run(100);
+        ok("another client's host that waits: not its contour", kept(r));
+    }
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, first);
+    r.step();
+    r.video();
+    r.run(200);
+    r.clear();
+    r.host(kTheme, others, kPlace, false);
+    r.run(100);
+    ok("the host hidden, with another contour: the video still there keeps the one it had", kept(r));
+    r.host(kTheme, Contour(), kPlace, false);
+    r.run(100);
+    ok("hidden, with none: likewise", kept(r));
+    Host h;
+    h.rect = kPlace;
+    h.src = R(0, 0, W, H);
+    h.shown = false;
+    h.hide = true;
+    r.comp->host_layers(kTheme, r.panel, r.map, h, &r.err);
+    r.run(100);
+    ok("hosted and hidden (hide), so live: likewise", kept(r) && r.comp->layer_hosts().begin()->second.live);
+    h.contour = others;
+    r.comp->host_layers(kTheme, r.panel, r.map, h, &r.err);
+    r.run(100);
+    ok("the same with another contour: likewise", kept(r));
 }
 
 void again()
@@ -880,6 +1037,56 @@ void held()
        waits && !r.whole && r.masked && !r.bad && !r.none && r.v(id)->drawn_params().rect == r.v(id)->params.rect);
 }
 
+/* The hosted video waits too when another's change does and is to be drawn
+ * where the hosted one goes from. Its host has given way meanwhile to one
+ * without a contour, where the video goes to. */
+void held_with_another()
+{
+    const Rect at = R(400, 100, W, H), to = R(700, 200, W, H), off = R(420, 120, SW, SH);
+    Rig r(3, 1000000);
+    r.theme(kTheme);
+    const uint32_t low = under(r);
+    VideoParams small;
+    small.w = SW;
+    small.h = SH;
+    const uint32_t cover = r.comp->add_video(kOther, r.panel, r.params(Klass::Content, R(480, 160, SW, SH)), small, r.now, &r.err);
+    r.v(cover, kOther)->offer(frame(2, SW, SH).data(), r.now);
+    r.host(kTheme, outline(), at);
+    r.step();
+    const uint32_t id = r.video(at);
+    r.run(2000);
+    int old_place = 0, new_place = 0;   /* flushes with it whole */
+    std::function<void(const FakeGraph &)> look = r.gpu.watch;
+    r.gpu.watch = [&](const FakeGraph &g) {
+        look(g);
+        if (g.name == "panel")
+            for (int q : r.quads)
+                if (!r.contoured(g.shown.quads.at(q).effect))
+                    (g.shown.quads.at(q).r == to ? new_place : old_place)++;
+    };
+    auto move = [&](uint32_t v, uint64_t owner, const Rect &rect) {
+        LayerParams p = r.v(v, owner)->params;
+        p.rect = rect;
+        r.v(v, owner)->params = p;
+        r.comp->changed(r.v(v, owner));
+    };
+    /* the one under the other changes unseen, the hosted one spends the budget */
+    for (int i = 0; i < 400 && r.comp->pacer().allowance() > 0; i++) {
+        r.v(low, kOther)->offer(frame(i + 3, SW, SH).data(), r.now);
+        r.v(id)->offer(frame(i + 3).data(), r.now);
+        r.step(1);
+    }
+    r.clear();
+    move(cover, kOther, off);
+    move(id, kProducer, to);
+    r.host(kTheme, Contour(), to);
+    r.step(1);
+    const bool waits = r.comp->held_layers(r.panel) == 2 && r.v(id)->drawn_params().rect == at;
+    r.run(4000);
+    ok("a move held back into the rect of a host without a contour: with the last one's where it is, whole only there",
+       waits && !old_place && new_place && !r.none && r.v(id)->drawn_params().rect == to && r.alpha(701.5f, 201.5f) == 1);
+}
+
 }  // namespace
 
 int main()
@@ -887,6 +1094,9 @@ int main()
     first_frames();
     live();
     after_the_host();
+    two_videos();
+    before_the_host();
+    not_in_force();
     again();
     edges();
     bands();
@@ -895,6 +1105,7 @@ int main()
     refusals();
     turned();
     held();
+    held_with_another();
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }
