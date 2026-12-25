@@ -38,5 +38,8 @@ source of the mgu Store (channel: releases), beside [DrStranger/idrive7-apps](ht
   2026-12-19: Maps on cluster's main page points to Cat Clusters › Map, and its main and Logs pages read the render's
   status.json instead of taking its control socket; the Store texts of waze-on-cluster and Maps on cluster name Cat
   Clusters › Map: Maps on cluster and waze-on-cluster (their CHANGELOGs).
+  2026-12-25: a host's contour, the map on the cluster drawn only inside an outline with holes left clear, after
+  upstream's pull requests #179 (zhangyang) and #365 (sorinacio): cluster-render
+  (native/cluster-render/PROTOCOL.md "A host's contour").
 
 All of it stays GPL-3.0-or-later (the client parts of cluster-render MPL-2.0), as upstream.

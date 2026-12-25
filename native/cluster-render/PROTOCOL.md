@@ -57,7 +57,7 @@ lacks.
 | `stop` | `ref`, `anim` |
 | `scene` | `ref`, `target`, `file`, `res`, `sha256`, `contend`, `layers`, `layers_order`, `over_order` ([below](#scene-files)); sent again with its ref, another file in place |
 | `edit` | `ref` (a scene), `lines` ([below](#scene-edits)) |
-| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)) |
+| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)); optional `contour`, `contour_round`, `contour_feather`, `contour_holes`, `contour_hole_feather` ([below](#a-hosts-contour)), to a service whose hello has `host_contour` 1 |
 | `unhost` | `ref` or `into`, `target`: that host of `target` ends; to a service whose hello has `host_layers` 1 |
 | `cutout` | `target`, `id` (0-255, default 0), `x`, `y`, `w`, `h`: none of the service's layers on the target draw inside the rect ([below](#cut-outs)); the same `id` again moves it; without `w` and `h`, or either 0, it goes; to a service whose hello has `cutout` 1 |
 | `hud_probe` | `slot`, `scene` (default: the HUD's own), `ms` (1000-15000), `id` (optional), `parked` (must be 1): target `hud` shown for at most `ms` in another slot of the car's HUD, or with another allowed scene id, then back in its own slot by itself, on a parked car only ([below](#probing-the-huds-slots)); to a service whose hello has `hud_probe` 1 |
@@ -917,12 +917,71 @@ videos only, and not for videos the target draws through one composite.
 Send them only to a service whose hello has `host_edge` 1 (an older one
 ignores them, and draws no edge).
 
+### A host's contour
+
+A host (from a scene or from layers) may show the hosted picture only inside
+an outline in its target, fading out towards it, with holes left clear, so
+what lies under the target's scene, or under the picture in it, shows round
+it and through the holes. All in the pixels of the target the picture is
+hosted on, whatever the rect:
+
+| Field | |
+| --- | --- |
+| `contour` | the outline: 3 to 16 points `x,y`, separated by spaces, of a convex polygon, either way round; it may run past the target. Points on a straight line between their neighbours count for nothing. Empty or absent: none |
+| `contour_round` | 0 to 400: its corners rounded by arcs of this radius, at most 99% of that of the largest circle inside the outline; 0 (default): sharp |
+| `contour_feather` | 0 to 240: the picture's alpha is 0 on the outline and outside it, 1 from this many px inside, smooth between; below 1 (default 0) it is 1 px |
+| `contour_holes` | up to 4 `x,y,w,h`, separated by spaces: the alpha is 0 in each. With no `contour`, the holes alone are cut out |
+| `contour_hole_feather` | 0 to 80: and rises to 1 over this many px round it; below 1 (default 0) over 1 px |
+
+Numbers are plain decimals (no exponent), coordinates from -4096 to 8192, a
+hole's sides more than 0. At a distance *t* from the outline inwards, in
+parts of the feather, the alpha is *t* * *t* * (3 - 2 * *t*); a hole's is
+the same with the distance from it, and the two are multiplied, with the
+picture's own opacity and its fade. The colours do not change.
+
+It applies to the videos the host's edge does, and to the edge: those of the
+hosted producer, marked with the layer field `hosted`, and for a scene's
+host also another client's unmarked ones inside the rect. The producer sends
+nothing for it and is told nothing (the `host` event does not carry it).
+Where the edge fades in over the picture's own rows, both have the contour's
+alpha, so the two together cover a little more there than it says.
+
+- **Never without it.** A video that gets its place from such a host has the
+  contour in the first flush it is drawn in, in a scene published again too.
+  It keeps the last contour it was hosted with when the host ends, waits or
+  hides, or its client goes, until the producer has moved or dropped it, or
+  another host without a contour has it in its rect: a producer follows its
+  host a moment later.
+- **Changed at once.** The same `host` again with other contour fields
+  changes only them, at the next flush: the producer's layer, its picture
+  and its upload stay as they are. So a warning's place can be cleared by
+  sending the host with a hole there.
+- **Refused by field.** A contour that cannot be taken refuses the whole
+  `host`, and unlike any other refusal it ends nothing: the client's host in
+  force goes on as it was. The `error` event has `field` (the field
+  refused, which `reason` begins with), `value` (what it was, at most 512
+  bytes of it) and `kept` (1: this client's host of `target` is in force;
+  0: it has none).
+- **Its cost.** A video with a contour covers nothing: what is under it is
+  drawn, and its changes are uploaded. It is not drawn through a target's
+  one composite of its videos, so it needs video buffers of its own (while
+  there are none, it is not drawn, and says it waits for them). A video
+  without a contour is drawn by the same shaders as before.
+- **Not taken by the display.** `host_contour` is 1 once the display took
+  the shaders that draw it, 0 when it refused them, and absent on a display
+  that has none of it (iDrive 8) and from older services, which ignore the
+  fields and show the whole picture: send a host with a contour only where
+  it is 1 (the Node client sends it nowhere else). A service that says 0
+  refuses it (`contour is not drawn on this display`). Should the display
+  refuse a video's contour later, that video is not drawn, and is `error`.
+
 ### Hosting from layers
 
 A client that draws a target with layers only (a cluster theme on `panel`)
 hosts another target there with no scene file: `host` with `into`, the
 target its layers are on, in place of `ref` (not both: refused). Every other
-field, the `host` event, the part, the edge and `others_fps` are as
+field, the `host` event, the part, the edge, the
+[contour](#a-hosts-contour) and `others_fps` are as
 [above](#hosting-another-target); `w`, `h`, `src_w` and `src_h` are at least
 64 and 32 (smaller is refused: the producer draws nothing smaller). A
 producer that follows the event puts its layer in `into` at the rect, as
@@ -990,7 +1049,7 @@ target's name, so the service knows it.
   meant to be seen through the rect is cut out or transparent there. A
   producer that does not mark its layer (a waze-on-cluster that doesn't
   send `hosted`) is drawn in the rect at its own place in the stack, and
-  the host's edge is not drawn on it either. A client that hosts nothing,
+  neither the host's edge nor its contour is drawn on it. A client that hosts nothing,
   or whose host is not eligible, never moves the picture.
 - **`hosting` event.** The client is told whether its host is live, and
   while it is not, why: `it shows the target nowhere (shown 0)`, `no layer
@@ -1267,14 +1326,14 @@ Every JSON message has `ev`.
 
 | ev | Fields | When |
 |---|---|---|
-| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`), `hud_probe` (1: takes [`hud_probe`](#probing-the-huds-slots): iDrive 7, a `hud` target, the setting `hud_probe` 1, probes not turned off; 0: known but not available (iDrive 8, `hud_probe = 0` (on by default in this fork), no `hud` target, turned off until cluster-render restarts after the display service went away during a probe or after 30 probes, or the probe memory unusable); absent from older services, which answer `unknown op`), `hud_probe_range` (the slots a probe may try, `0x350-0x37f` with the F Series HUD, `0x300-0x33f` with the standard one; empty until the HUD's slot is decided, `hud_slot = auto`, and while `hud_probe` is 0. Both are the hello's: a client that connected before the HUD's slot was decided, which the auto move does not close when it has nothing on `hud`, finds the range in the status line `hud probe: on, slots ...` or in a refusal's `outside the HUD's slots ...`, or connects again) | after the client's hello |
+| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `host_contour` (1: draws a [host's contour](#a-hosts-contour); 0 where the display refused its shaders; absent on iDrive 8 and from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`), `hud_probe` (1: takes [`hud_probe`](#probing-the-huds-slots): iDrive 7, a `hud` target, the setting `hud_probe` 1, probes not turned off; 0: known but not available (iDrive 8, `hud_probe = 0` (on by default in this fork), no `hud` target, turned off until cluster-render restarts after the display service went away during a probe or after 30 probes, or the probe memory unusable); absent from older services, which answer `unknown op`), `hud_probe_range` (the slots a probe may try, `0x350-0x37f` with the F Series HUD, `0x300-0x33f` with the standard one; empty until the HUD's slot is decided, `hud_slot = auto`, and while `hud_probe` is 0. Both are the hello's: a client that connected before the HUD's slot was decided, which the auto move does not close when it has nothing on `hud`, finds the range in the status line `hud probe: on, slots ...` or in a refusal's `outside the HUD's slots ...`, or connects again) | after the client's hello |
 | `layer` | `ref`, `state`, `reason` | the layer's state changed |
 | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
 | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
 | `quarantine` | `reason` | in place of the hello, to an app the [loss guard](README.md#loss-guard) keeps off the display until the next ignition cycle; nothing the client sends on that connection reaches the display. A client may stop sending until it reconnects |
 | `fps_cap` | `fps` (0: not held any more), `app` (the client whose layer holds it; empty with 0) | another client's `others_fps` holds this client's video layers to `fps` updates a second, at another rate, or no longer ([above](#bandwidth-for-a-layer)) |
 | `shm` | `ref`, `ok` (1: the layer's frames may go through its shared buffer), `reason` (why not, with 0) | the answer to `shm` |
-| `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host`, and `into` for one with `into` | a message was refused, or an edit line changed nothing |
+| `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host`, and `into` for one with `into`; `field`, `value` and `kept` for a host refused for its [contour](#a-hosts-contour) | a message was refused, or an edit line changed nothing |
 | `status` | `text` | after a status request; among its lines, one for each slot the KOMBI's latest reports name: `slot 0x203 status 2: 0x1000400 class 0 map 1, ...` (each row's content, class and map status) |
 | `hud_probe` | `id`, `slot`, `scene`, `from` (the HUD's own slot), `state` (`moving`, `asking`, `shown`, `ended`, `back`), `left_ms`, `rendering` (with `shown` and `ended`: as the `target` event's), `result` (with `ended`: `shown`, `not_shown`, `cut_short`, `display_gone`), `reason` and `shown_ms` (with `ended`), `rows` (the slot table's rows of every listed slot in the HUD's range) | to the client whose probe it is, at each step ([below](#probing-the-huds-slots)) |
 | `hosting` | `target`, `into`, `state` (`live` or `waiting`), `reason` (waiting: why), `by` (the client whose host from layers is live in its place; else empty) | to a client with a host from layers, when its state or reason changes ([above](#hosting-from-layers)) |

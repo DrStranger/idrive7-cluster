@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+On iDrive 7, an app that shows the map on its cluster screen can give it a shape: only the part inside an outline of up to 16 corners is drawn, with rounded corners and a soft edge, and up to four places inside it can be kept clear, so the cluster's own dials and warnings show around the map and through it. The shape can change at any moment without the map blinking, and the map is never drawn without it, also when the app that asked for it stops. Apps that do not ask for a shape see no change, and waze-on-cluster needs none (PROTOCOL.md "A host's contour"; the hello says `host_contour` 1).
+
 ## 0.9.8
 
 The HUD probe of another scene id in the HUD's own slot (0x373 on the F Series HUD) now asks the cluster: a slot table that still lists the HUD's own picture there right after it left is no longer taken as BMW's content, which ended those steps at once with "slot 0x373 shows 0x1000400 (stock)"; the step waits until the HUD's own picture has gone, and once the HUD's release has settled a table asked for after that decides; still listed when the step's 3 s are up, it ends with "slot 0x373 still shows 0x1000400 (hud's own, leaving) after 3000 ms" (Cat Clusters 0.28.0 reads both as the place still held, the step still to do) (PROTOCOL.md "Probing the HUD's slots").

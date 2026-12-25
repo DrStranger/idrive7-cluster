@@ -445,7 +445,9 @@ Beside the layers:
   target's content (PROTOCOL.md "Hosting another target"), with an
   optional edge: the hosted picture's top and bottom rows drawn on past its
   rect, blurred and darkened, for a picture shorter than the shape it shows
-  in.
+  in, and, on iDrive 7, an optional contour: only what is inside an outline
+  of up to 16 corners is drawn, with a soft edge, and up to four holes in it
+  stay clear (PROTOCOL.md "A host's contour").
 - **Hosting from layers** (PROTOCOL.md "Hosting from layers"): an app that
   draws a target with layers only, a cluster theme on `panel` for example,
   hosts another target there with no scene file (`host` with `into`): the

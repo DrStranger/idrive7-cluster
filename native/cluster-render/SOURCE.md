@@ -10,4 +10,11 @@ its licence texts and this file. 2026-12-13, DrStranger: the HUD slot probe
 files it changed say so at their top). 2026-12-15, DrStranger: the probe of
 another scene id in hud's own slot waits while that slot still lists hud's
 own scene, leaving (src/slots.*, test/slots_test.cpp, PROTOCOL.md).
+2026-12-25, DrStranger: a host's contour (PROTOCOL.md "A host's contour";
+src/contour.h and .cpp, test/contour_*.cpp, test/contour_ref.h and
+test/gl_host.h new, the files it changed say so at their top). It follows two
+upstream pull requests of the same licence: #179 by zhangyang (a shader's
+masked variant made from its own source) and #365 by sorinacio (the shape as
+fields of the host, the quads made again when it comes or goes, a masked
+video covering nothing).
 Upstream's work is otherwise unchanged.
