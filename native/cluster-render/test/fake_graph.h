@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 /* A renderer for host tests (graph.h): keeps every object's pending state
  * and, at each flush, copies it to what the display shows, as RAMSES
  * applies a flush whole. A test can refuse a write after some bytes or the
@@ -146,6 +147,8 @@ public:
     bool over_file = false;
     int32_t over_order = 0;
     std::function<void(uint64_t)> also_flush;
+    /* The Gpu's: called after each flush that went, with what is shown now. */
+    const std::function<void(const FakeGraph &)> *watch = nullptr;
     /* band(): the over band's first render order (over a file only). */
     bool band_on = false;
     int32_t band_base = 0;
@@ -601,6 +604,8 @@ public:
         written = 0;
         if (also_flush)
             also_flush(tag);
+        if (watch && *watch)
+            (*watch)(*this);
         return true;
     }
 
@@ -795,10 +800,14 @@ public:
     bool sequences() override { return !no_sequences; }
     bool no_cutouts = false;   /* as iDrive 8 */
     bool cutouts() override { return !no_cutouts; }
+    bool no_contours = false;  /* as iDrive 8 */
+    bool contours() override { return !no_contours; }
     std::map<std::string, FakeGraph *> live;   /* published scenes by target name */
     int scenes = 0;
+    std::function<void(const FakeGraph &)> watch;   /* after each flush of any scene that went */
     bool refuse_textures = false;         /* each new scene's immutable_texture() refused */
     std::string unknown_sampler;          /* each new scene's texture() refuses it */
+    std::string unknown_uniform;          /* each new scene's uniform() refuses it */
     bool refuse_layers = false;           /* no layers over a file scene, as a backend without them */
     bool fail_loads = false;              /* every scene file fails to load */
     int64_t *clock_us = nullptr;
@@ -910,6 +919,8 @@ public:
         g->effect_attributes = &attrs;
         g->refuse_textures = refuse_textures;
         g->unknown_sampler = unknown_sampler;
+        g->unknown_uniform = unknown_uniform;
+        g->watch = &watch;
         live[t.name] = g;
         scenes++;
         return std::unique_ptr<Graph>(g);

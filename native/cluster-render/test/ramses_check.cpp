@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 /* Runs the compositor on the unit's own libramses (TCP, no renderer) with a
  * display port that grants every request: every layer kind's objects,
  * shaders (compiled by the library's glslang), buffer writes, uniforms,
@@ -1811,6 +1812,31 @@ int main()
     ok("layers over the file: a value made in its scene, an effect's uniform linked to it",
        over_linked && comp.linked(8, edge, 0, "u_level") && comp.state(edge, &reason) == LayerState::Shown);
     if (!over_linked)
+        std::printf("     %s\n", err.c_str());
+    /* The file hosts the map where the video is, with a contour and an
+     * edge, a hole put in, then without a contour. */
+    Host masked;
+    masked.rect = hv.rect;
+    masked.src.w = 560;
+    masked.src.h = 400;
+    masked.edge.bottom = 40;
+    masked.edge.fade = 20;
+    masked.edge.dim = 60;
+    const bool shape = contour_points("700,300 800,160 1160,160 1260,300 1200,560 760,560", &masked.contour, &err);
+    masked.contour.round = 40;
+    masked.contour.feather = 30;
+    bool contour = shape && comp.contours() && comp.host(6, sc, 0, masked, &err);
+    for (int i = 0; i < 3; i++) {
+        run(100);
+        contour = contour && comp.state(hosted, &err) == LayerState::Shown && hvideo->contour().on() == (i < 2) &&
+                  (i ? true : contour_holes("900,500,200,60", &masked.contour, &err));
+        if (i == 1)
+            masked.contour = Contour();
+        contour = contour && comp.host(6, sc, 0, masked, &err);
+    }
+    ok("a host's contour: its shaders compiled, the video and its edge drawn with it, a hole put in, and without",
+       contour);
+    if (!contour)
         std::printf("     %s\n", err.c_str());
 #endif
     comp.remove_owner(8);

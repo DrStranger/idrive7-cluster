@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 #include "video_layer.h"
 
 #include <algorithm>
@@ -269,8 +270,9 @@ void VideoLayer::occluded(const Coverage &cov, const Shown &s)
 
 void VideoLayer::occlude(Coverage *cov, const Shown &s)
 {
-    /* Drawn at u_opacity, 0 until its first frame is written. */
-    if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned)
+    /* Drawn at u_opacity, 0 until its first frame is written; with a
+     * contour less than that somewhere. */
+    if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned && !contour_.on())
         cov->add(box_of(s.rect));
 }
 
@@ -413,8 +415,11 @@ bool VideoLayer::ensure_block_resources()
 bool VideoLayer::make_atlas_quads(Graph *g)
 {
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
-    atlas_quad_ = g->quad(atlas_effect_, drawn_params().rect);
-    return atlas_quad_ && g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&
+    if (!picture_effect(false))
+        return false;
+    atlas_quad_ = g->quad(picture_effect(false), drawn_params().rect);
+    return atlas_quad_ && contour_on_quad(atlas_quad_, drawn_params().rect, drawn_params().turn()) &&
+           g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&
            g->uniform(atlas_quad_, "u_size", size, 2) && g->uniform(atlas_quad_, "u_opacity", &zero, 1) &&
            g->show(atlas_quad_, false) && g->order(atlas_quad_, order_);
 }
@@ -422,8 +427,11 @@ bool VideoLayer::make_atlas_quads(Graph *g)
 bool VideoLayer::make_block_quads(Graph *g)
 {
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
-    block_quad_ = g->quad(block_effect_, drawn_params().rect);
-    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
+    if (!picture_effect(true))
+        return false;
+    block_quad_ = g->quad(picture_effect(true), drawn_params().rect);
+    return block_quad_ && contour_on_quad(block_quad_, drawn_params().rect, drawn_params().turn()) &&
+           g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
            g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&
            g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);
 }
@@ -449,6 +457,65 @@ bool VideoLayer::set_edge(const VideoEdge &e, int atlas_effect, int block_effect
     return true;
 }
 
+int VideoLayer::picture_effect(bool blocks) const
+{
+    return contour_.on() ? (blocks ? contour_fx_.block : contour_fx_.atlas) : blocks ? block_effect_ : atlas_effect_;
+}
+
+int VideoLayer::edge_effect(bool blocks) const
+{
+    return contour_.on() ? (blocks ? contour_fx_.edge_block : contour_fx_.edge_atlas) : edge_fx_[blocks];
+}
+
+bool VideoLayer::contour_on_quad(int quad, const Rect &r, const Turn &t)
+{
+    return !contour_.on() || (contour_quad(g_, quad, contour_uniforms_) && contour_place(g_, quad, ContourPlace(r, t)));
+}
+
+bool VideoLayer::set_contour(const Contour &c, const ContourEffects &fx)
+{
+    if (c == contour_ && (!c.on() || fx == contour_fx_))
+        return false;
+    const bool remake = c.on() != contour_.on() || !(fx == contour_fx_);
+    contour_ = c;
+    contour_fx_ = c.on() ? fx : ContourEffects();
+    if (c.on())
+        contour_uniforms_.set(c);
+    if (!g_)
+        return true;
+    bool ok = !remake && !contour_refused_;
+    for (int q : {atlas_quad_, block_quad_, edge_quad_[0][0], edge_quad_[0][1], edge_quad_[1][0], edge_quad_[1][1]})
+        ok = ok && (!q || contour_quad(g_, q, contour_uniforms_));
+    if (!ok)
+        remake_quads();
+    return true;
+}
+
+/* The quads made again over the buffers there are, as they were drawn: the
+ * picture's first, then its edge's over it. Without all of the picture's,
+ * none. */
+void VideoLayer::remake_quads()
+{
+    drop_quads();
+    atlas_quad_ = block_quad_ = 0;
+    bool ok = !atlas_buf_ || make_atlas_quads(g_);
+    ok = ok && (!block_buf_[0] || (make_block_quads(g_) && bank_quads(block_buf_[block_bank_])));
+    contour_refused_ = !ok;
+    if (!ok) {
+        drop_quads();
+        atlas_quad_ = block_quad_ = 0;
+        return;
+    }
+    show_quads(blocks_shown_);
+    set_opacity();
+    make_edge_quads();
+}
+
+std::string VideoLayer::refusal() const
+{
+    return contour_refused_ ? "the display refused the contour of the host it is drawn for" : std::string();
+}
+
 /* Over the picture (its order + 2), each sampling what its kind's quad
  * does, shown and faded as that is; a kind or side the renderer refuses is
  * not drawn. */
@@ -463,15 +530,16 @@ void VideoLayer::make_edge_quads()
     for (int k = p_.always_packed ? 1 : 0; k < (p_.pan_blocks && block_buf_[0] ? 2 : 1); k++)
         for (int side = 0; side < 2; side++) {
             const uint32_t past = side ? edge_.bottom : edge_.top;
-            if (!past || !edge_fx_[k])
+            if (!past || !edge_effect(k))
                 continue;
             const Rect er = side ? Rect{r.x, r.y + (int32_t)(r.h - edge_.fade), r.w, edge_.fade + past}
                                  : Rect{r.x, r.y - (int32_t)past, r.w, past + edge_.fade};
             const float e[4] = {(float)(side ? p_.h - 1 - in : in) + 0.5f, side ? -(float)edge_.fade : (float)past,
                                 side ? (float)past : -(float)edge_.fade, (float)edge_.fade};
             int &q = edge_quad_[k][side];
-            q = g_->quad(edge_fx_[k], er);
-            if (q && !(g_->texture(q, "u_image", k ? block_buf_[block_bank_] : atlas_buf_) &&
+            q = g_->quad(edge_effect(k), er);
+            if (q && !(contour_on_quad(q, er, Turn()) &&
+                       g_->texture(q, "u_image", k ? block_buf_[block_bank_] : atlas_buf_) &&
                        g_->uniform(q, "u_size", size, 2) && g_->uniform(q, "u_edge", e, 4) &&
                        g_->uniform(q, "u_look", look, 2) && g_->uniform(q, "u_opacity", &zero, 1) &&
                        g_->order(q, order_ + 2))) {
@@ -517,7 +585,7 @@ void VideoLayer::detach(bool drop)
     atlas_buf_ = atlas_quad_ = block_quad_ = 0;
     edge_quad_[0][0] = edge_quad_[0][1] = edge_quad_[1][0] = edge_quad_[1][1] = 0;
     block_buf_[0] = block_buf_[1] = 0;
-    blocks_shown_ = parked_ = false;
+    blocks_shown_ = parked_ = contour_refused_ = false;
     drawn_ = false;
     refine_due_ms_ = -1;
     staged_ = Staged();
@@ -586,13 +654,13 @@ void VideoLayer::place()
 {
     if (!g_)
         return;
-    if (atlas_quad_) {
-        g_->place(atlas_quad_, drawn_params().rect);
-        g_->turn(atlas_quad_, drawn_params().turn());
-    }
-    if (block_quad_) {
-        g_->place(block_quad_, drawn_params().rect);
-        g_->turn(block_quad_, drawn_params().turn());
+    for (int q : {atlas_quad_, block_quad_}) {
+        if (!q)
+            continue;
+        g_->place(q, drawn_params().rect);
+        g_->turn(q, drawn_params().turn());
+        if (contour_.on())   /* it stays where it is on the target */
+            contour_place(g_, q, ContourPlace(drawn_params().rect, drawn_params().turn()));
     }
     if (edge_.on() && drawn_params().rect != edge_at_) {   /* the edge's quads and blur follow the rect */
         drop_edge_quads();

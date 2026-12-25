@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 /* The compositor: every client's layers in their targets' scenes.
  *
  * Each tick, arrange() orders each target's layers (stack.h), shows the
@@ -61,9 +62,9 @@
  * drawn through the target's composite (video_composite.h): one video
  * layer composed on the CPU, one set of buffers, one video in the byte
  * budget and the dirty-tile planner; the targets whose composite saves the
- * most buffers compose, as few as it takes. A video turned, scaled or at an
- * odd x or y keeps buffers of its own. A video joining or leaving a
- * composite, and a composite made
+ * most buffers compose, as few as it takes. A video turned, scaled, at an
+ * odd x or y or in a host's contour keeps buffers of its own. A video joining
+ * or leaving a composite, and a composite made
  * again, start their scene objects again: their first frame goes whole. A
  * composite is made again for its videos' rectangle growing past it at most
  * every kRemakeMs (till then what lies outside is cut), and smaller only
@@ -225,7 +226,8 @@ struct SceneLayers {
 /* A scene content showing another target's content (PROTOCOL.md "host"): at
  * rect in its own target, the part src of the hosted target; shown 0:
  * nowhere. edge: drawn on the videos other clients draw inside rect there
- * (the hosted producer's), held within the target. */
+ * (the hosted producer's), held within the target. contour: what of those
+ * videos shows (contour.h), in rect's target's pixels. */
 struct Host {
     Rect rect, src;
     bool shown = true;
@@ -234,6 +236,7 @@ struct Host {
      * from layers", hide). */
     bool hide = false;
     VideoEdge edge;
+    Contour contour;
 };
 
 class Compositor : public Scenes {
@@ -399,6 +402,11 @@ public:
      * kMaxCutouts already. */
     bool cutout(uint64_t owner, int target, uint32_t id, const Rect *r, std::string *err);
     static const size_t kMaxCutouts = 8;
+    /* Whether hosts may have a contour: whether the display draws them at
+     * all (Gpu::contours), and with contours() that it took their shaders,
+     * compiled at the first call. */
+    bool has_contours() { return gpu_->contours(); }
+    bool contours();
     /* Whether this display can cut layers (Gpu::cutouts). */
     bool cutouts() { return gpu_->cutouts(); }
 
@@ -482,6 +490,12 @@ public:
      * scene with its layers graph: a producer moving into it can be drawn;
      * and the live hosts from layers. */
     std::vector<Hosted> hosts() const;
+    /* The scene content hosts the target. */
+    bool hosts(uint32_t scene, int hosted) const
+    {
+        auto it = scenes_.find(scene);
+        return it != scenes_.end() && it->second.hosts.count(hosted);
+    }
     /* Changes whenever hosts() may have: unchanged, it says the same. */
     uint64_t host_serial() const { return host_serial_; }
     /* The scene content's edits if it exists and belongs to owner. */
@@ -966,6 +980,30 @@ private:
     bool edge_effects();
     /* The edge of the host whose rect holds e's video on target ti, or none. */
     VideoEdge edge_for(int ti, const Entry &e) const;
+    /* The variants that draw a contour (contour_shader()), 0 where refused:
+     * the picture's by contours(), the edges' at the first edge with one. */
+    ContourEffects contour_fx_;
+    bool contour_tried_ = false, contour_edge_tried_ = false;
+    int contour_effect(const char *fs, std::string *err);
+    void contour_edge_effects();
+    /* The contour each target was last hosted with, by (hosted target,
+     * into): a producer leaves into a moment after its host ended, waits or
+     * went, or the theme died, and its video keeps this until then. */
+    std::map<std::pair<int, int>, Contour> last_contours_;
+    /* The contour of owner's video on target ti with params p, drawn at
+     * shown in the scene. */
+    Contour contour_for(int ti, uint64_t owner, const LayerParams &p, const Rect &shown);
+    /* Every video given its host's contour, attached or not, so a scene
+     * published or a layer attached next has it from its first flush; the
+     * composite left by those that have one. */
+    void arrange_contours();
+    /* Whether e's video has one; and its composability with it. */
+    static bool contoured(const Entry &e);
+    /* Layer id is drawn, as t's arrangement has it. The composite knows no
+     * contour: a video with one that cannot leave it yet (the display's
+     * video buffers) is not. */
+    bool draws(const Target &t, uint32_t id, const Entry &e) const;
+    static bool composes(const Entry &e, const LayerParams &p, const VideoParams &vp);
     int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */
     /* The target's cut-outs to its scene; false where it refused them. */
     bool apply_cuts(Target &t);

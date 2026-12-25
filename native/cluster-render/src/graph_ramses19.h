@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 /* The iDrive 7 renderer: graph.h on the unit's RAMSES 19 client library
  * (../abi/ABI.md), whose scenes the KOMBI's renderer draws.
  *
@@ -65,6 +66,7 @@ public:
     /* The sequence's object type and one system's were learned. */
     bool sequences() override;
     bool cutouts() override { return true; }
+    bool contours() override { return true; }
     /* Added to this side's clock where a sequence of a real-time animation
      * system starts (scene_realtime_offset_ms): for a renderer whose clock
      * is not this one's. */

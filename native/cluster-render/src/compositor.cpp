@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 #include "compositor.h"
 
 #include <time.h>
@@ -135,6 +136,8 @@ Compositor::~Compositor()
     if (sdf_fx_) gpu_->drop_effect(sdf_fx_);
     for (int fx : edge_fx_)
         if (fx) gpu_->drop_effect(fx);
+    for (int fx : {contour_fx_.atlas, contour_fx_.block, contour_fx_.edge_atlas, contour_fx_.edge_block})
+        if (fx) gpu_->drop_effect(fx);
     if (cut_fx_) gpu_->drop_effect(cut_fx_);
 }
 
@@ -184,6 +187,41 @@ bool Compositor::edge_effects()
             log_warn("compositor: no edges for hosts' packed videos: %s", why.c_str());
     }
     return edge_fx_[0] != 0;
+}
+
+int Compositor::contour_effect(const char *fs, std::string *err)
+{
+    const std::string with = contour_shader(fs);
+    if (with.empty()) {
+        *err = "the shader has no place for a contour";
+        return 0;
+    }
+    return gpu_->effect(kContourVertexShader, with.c_str(), err);
+}
+
+/* Both or neither: a video goes from its atlas to packed blocks and back
+ * as it moves. Refused, no host has a contour (the server refuses it). */
+bool Compositor::contours()
+{
+    if (!contour_tried_ && gpu_->contours()) {
+        contour_tried_ = true;
+        std::string why;
+        if (!(contour_fx_.atlas = contour_effect(crk::kAtlasFragmentShader, &why)) ||
+            !(contour_fx_.block = contour_effect(crk::kBlockFragmentShader, &why)))
+            log_warn("compositor: no contours for hosts: %s", why.c_str());
+    }
+    return contour_fx_.atlas && contour_fx_.block;
+}
+
+void Compositor::contour_edge_effects()
+{
+    if (contour_edge_tried_)
+        return;
+    contour_edge_tried_ = true;
+    std::string why;
+    if (!(contour_fx_.edge_atlas = contour_effect(kEdgeAtlasFragmentShader, &why)) ||
+        !(contour_fx_.edge_block = contour_effect(kEdgeBlockFragmentShader, &why)))
+        log_warn("compositor: no edges for hosts with a contour: %s", why.c_str());
 }
 
 uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
@@ -537,11 +575,12 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
         return 0;
     }
     std::vector<VideoSpec> specs = video_specs(), real = video_specs(true);
+    const Contour contour = contour_for(target, owner, lp, lp.rect);
     VideoSpec mine;
     mine.target = target;
     mine.params = lp;
     mine.vp = vp;
-    mine.composable = composable(lp, vp);
+    mine.composable = composable(lp, vp) && !contour.on();
     specs.push_back(mine);
     real.push_back(mine);
     uint64_t composites = 0;
@@ -558,8 +597,10 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
     if (!id)
         return 0;
     Entry &e = layers_[id];
-    e.layer.reset(new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, block_fx_, vp, now_ms));
-    e.layer->params = lp;
+    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, block_fx_, vp, now_ms);
+    e.layer.reset(v);
+    v->params = lp;
+    v->set_contour(contour, contour_fx_);   /* its quads are made with it (reconcile) */
     e.owner = owner;
     e.pixel_bytes = bytes;
     reconcile();
@@ -1956,6 +1997,8 @@ std::string Compositor::scene_text(uint32_t id) const
                           edge_tried_ && !edge_fx_[0] ? ", not drawn here" : "");
             text += b;
         }
+        if (h.contour.on())
+            text += ", its contour " + contour_text(h.contour);
     }
     return text;
 }
@@ -2336,6 +2379,7 @@ void Compositor::arrange(int64_t now_ms)
         arrange_layer_hosts();
     else
         held_into_.clear();
+    arrange_contours();
     for (size_t ti = 0; ti < targets_.size(); ti++) {
         Target &t = targets_[ti];
         if (const uint32_t sc = content((int)ti)) {
@@ -2359,9 +2403,7 @@ void Compositor::arrange(int64_t now_ms)
             Entry &e = layers_[t.arr.order[pos]];
             if (!e.composited && !e.layer->attached())
                 continue;
-            const bool drawn =
-                std::find(t.arr.drawn.begin(), t.arr.drawn.end(), t.arr.order[pos]) != t.arr.drawn.end() &&
-                assets_clean(e);
+            const bool drawn = draws(t, t.arr.order[pos], e);
             const int32_t order = draw_order(t.over, *e.layer, pos);
             /* A composite not attached draws none of its sources. */
             if (e.composited ? cv : e.layer->layer_kind() == LayerKind::Video) {
@@ -2403,6 +2445,84 @@ void Compositor::arrange(int64_t now_ms)
             t.dirty = true;
     }
     cap_videos(now_ms);
+}
+
+static bool inside(const Rect &in, const Rect &out)
+{
+    return in.x >= out.x && in.y >= out.y && (int64_t)in.x + in.w <= (int64_t)out.x + out.w &&
+           (int64_t)in.y + in.h <= (int64_t)out.y + out.h;
+}
+
+bool Compositor::contoured(const Entry &e)
+{
+    return e.layer->layer_kind() == LayerKind::Video && static_cast<const VideoLayer *>(e.layer.get())->contour().on();
+}
+
+bool Compositor::draws(const Target &t, uint32_t id, const Entry &e) const
+{
+    return listed(t.arr.drawn, id) && assets_clean(e) && !(e.composited && contoured(e));
+}
+
+Contour Compositor::contour_for(int ti, uint64_t owner, const LayerParams &p, const Rect &shown)
+{
+    /* Its host: the scene that shows the target it is marked with, or with
+     * no mark the one whose rect holds it; else the live one from layers. */
+    const int hosted = p.hosted.empty() ? -1 : slots_->index(p.hosted);
+    const Host *host = nullptr;
+    for (const auto &kv : scenes_)
+        if (kv.second.target == ti && kv.second.owner != owner && drawable(kv.first, kv.second))
+            for (const auto &h : kv.second.hosts)
+                if (h.second.shown && (p.hosted.empty() ? inside(p.rect, h.second.rect) : h.first == hosted))
+                    host = &h.second;
+    if (hosted < 0)
+        return host ? host->contour : Contour();
+    for (const auto &kv : layer_hosts_)
+        if (!host && kv.first.first == hosted && kv.second.live && kv.second.into == ti && kv.second.owner != owner &&
+            kv.second.host.shown)
+            host = &kv.second.host;
+    if (host && host->contour.on())
+        return host->contour;
+    /* No host now, or one without a contour that the producer has not
+     * followed yet (its video is not in that host's rect): what is drawn is
+     * still the last host's picture. */
+    auto last = last_contours_.find(std::make_pair(hosted, ti));
+    if (last == last_contours_.end())
+        return Contour();
+    if (host && inside(p.rect, host->rect) && inside(shown, host->rect)) {
+        last_contours_.erase(last);
+        return Contour();
+    }
+    return last->second;
+}
+
+void Compositor::arrange_contours()
+{
+    for (const auto &kv : scenes_)
+        if (drawable(kv.first, kv.second))
+            for (const auto &h : kv.second.hosts)
+                if (h.second.shown && h.second.contour.on())
+                    last_contours_[std::make_pair(h.first, kv.second.target)] = h.second.contour;
+    for (const auto &kv : layer_hosts_)
+        if (kv.second.live && kv.second.host.shown && kv.second.host.contour.on())
+            last_contours_[std::make_pair(kv.first.first, kv.second.into)] = kv.second.host.contour;
+    bool leaves = false;
+    for (auto &kv : layers_) {
+        Entry &e = kv.second;
+        if (e.layer->layer_kind() != LayerKind::Video)
+            continue;
+        VideoLayer *v = static_cast<VideoLayer *>(e.layer.get());
+        const int ti = v->target();
+        const Contour c = contour_for(ti, e.owner, v->params, v->drawn_params().rect);
+        if (c.on() && edge_for(ti, e).on())
+            contour_edge_effects();
+        if (v->set_contour(c, contour_fx_) && v->attached()) {
+            targets_[ti].dirty = true;
+            mark(e, kv.first, targets_[ti]);
+        }
+        leaves = leaves || (e.composited && c.on());
+    }
+    if (leaves)
+        reconcile();
 }
 
 uint32_t Compositor::fps_cap(uint64_t owner, const FpsRequest **by) const
@@ -3329,6 +3449,8 @@ void Compositor::commit(int ti, Target &t)
                 e.held = false;
                 t.held_n--;
                 t.dirty = true;
+                if (contoured(e))
+                    mark_arrangement_dirty();   /* it may be in its new host's rect now (contour_for) */
             }
             if (!e.held && l.start_pending())
                 t.dirty = true;
@@ -3529,7 +3651,7 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
     }
     const Target &t = targets_[l.target()];
     if (t.graph && l.layer_kind() == LayerKind::Video &&
-        (e.composited ? !(t.composite && t.composite->attached()) : !l.attached())) {
+        (e.composited ? !(t.composite && t.composite->attached()) || contoured(e) : !l.attached())) {
         *reason = "the display's video buffers: another target's are still going";
         return LayerState::Waiting;
     }
@@ -3691,9 +3813,7 @@ bool Compositor::publish(const TargetSpec &spec, std::string *err)
         Entry &e = layers_[t.arr.order[pos]];
         if (!e.composited && !e.layer->attached())
             continue;
-        const bool drawn =
-            std::find(t.arr.drawn.begin(), t.arr.drawn.end(), t.arr.order[pos]) != t.arr.drawn.end() &&
-            assets_clean(e);
+        const bool drawn = draws(t, t.arr.order[pos], e);
         const int32_t order = draw_order(t.over, *e.layer, pos);
         if (e.composited && t.composite)
             t.composite->arrange_source(t.arr.order[pos], drawn, order);
@@ -3765,10 +3885,17 @@ bool Compositor::on_scene(const Entry &e) const
     return e.layer->attached();
 }
 
+bool Compositor::composes(const Entry &e, const LayerParams &p, const VideoParams &vp)
+{
+    return composable(p, vp) && !contoured(e);
+}
+
 bool Compositor::composable_now(const Entry &e, const LayerParams &p, const VideoParams &vp, bool *held) const
 {
-    const bool is = composable(p, vp);
-    *held = e.placed && is != e.composable && now_ms_ - targets_[e.layer->target()].members_ms < kRemakeMs;
+    const bool is = composes(e, p, vp);
+    /* a contour never waits */
+    *held = e.placed && is != e.composable && !contoured(e) &&
+            now_ms_ - targets_[e.layer->target()].members_ms < kRemakeMs;
     return *held ? e.composable : is;
 }
 
@@ -3783,7 +3910,8 @@ std::vector<Compositor::VideoSpec> Compositor::video_specs(bool real) const
         s.target = kv.second.layer->target();
         s.params = kv.second.layer->params;
         s.vp = static_cast<const VideoLayer *>(kv.second.layer.get())->video();
-        s.composable = real ? composable(s.params, s.vp) : composable_now(kv.second, s.params, s.vp, &s.held);
+        s.composable =
+            real ? composes(kv.second, s.params, s.vp) : composable_now(kv.second, s.params, s.vp, &s.held);
         out.push_back(s);
     }
     return out;
@@ -3921,8 +4049,8 @@ std::vector<Compositor::VideoPlan> Compositor::plan_videos(const std::vector<Vid
     if (buffers > limits_.videos)
         *err = span ? span
                     : "too many video buffers on the display (at most " + std::to_string(limits_.videos) +
-                          "): a target's videos share one past it, but a video turned, scaled or at an odd x or y "
-                          "needs its own";
+                          "): a target's videos share one past it, but a video turned, scaled, at an odd x or y "
+                          "or in a host's contour needs its own";
     return plans;
 }
 
@@ -3978,7 +4106,7 @@ bool Compositor::check(const Layer *l, const LayerParams &p, std::string *err)
     for (VideoSpec &s : real)
         if (s.id == l->id()) {
             s.params = p;
-            s.composable = composable(p, s.vp);
+            s.composable = composes(layers_.at(s.id), p, s.vp);
         }
     uint64_t composites = 0, now_composites = 0;
     if (!videos_fit_both(specs, real, &composites, err))
@@ -4072,12 +4200,6 @@ void Compositor::reconcile()
 static bool planned(const std::vector<uint32_t> &composited, uint32_t id)
 {
     return std::find(composited.begin(), composited.end(), id) != composited.end();
-}
-
-static bool inside(const Rect &in, const Rect &out)
-{
-    return in.x >= out.x && in.y >= out.y && (int64_t)in.x + in.w <= (int64_t)out.x + out.w &&
-           (int64_t)in.y + in.h <= (int64_t)out.y + out.h;
 }
 
 bool Compositor::keep_composite(int ti, VideoPlan *pl)

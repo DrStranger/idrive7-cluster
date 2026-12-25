@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Robert Nisipeanu
 # Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+# Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour") and its tests.
 
 # cluster-render: the one service that draws on the instrument cluster and
 # the HUD for every app (README.md), and kit/, the pixel path it shares with
@@ -63,7 +64,7 @@ H = $(BUILD)/host
 KIT_SRC  = kit/dirty_tiles.cpp kit/yuv_atlas.cpp kit/block_pack.cpp
 CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/video_layer.cpp \
            src/video_composite.cpp src/mesh_layer.cpp src/occlusion.cpp src/asset.cpp src/canvas.cpp src/curves.cpp src/compositor.cpp src/scene_file.cpp \
-           src/scene_edit.cpp src/text_layer.cpp \
+           src/scene_edit.cpp src/text_layer.cpp src/contour.cpp \
            src/server.cpp src/service.cpp src/dcsm2_port.cpp src/dcsm27_port.cpp src/ramses_console.cpp \
            src/ceiling_memory.cpp src/link_trace.cpp src/loss_guard.cpp client/protocol.cpp src/log.cpp src/hud_probe.cpp
 CORE_H   = $(wildcard src/*.h kit/*.h include/cluster_render/*.h)
@@ -75,12 +76,13 @@ CLIENT_SRC = client/client.cpp client/protocol.cpp client/text.cpp
 .PHONY: all test test-cpp test-js test-kit test-kit-bin test-x86 test-x86-in-docker test-kit-x86 test-kit-x86-in-docker image target target-in-docker \
 	test-ramses test-ramses27 test-dlt clean
 
+GL_CHECKS = $(H)/text_gl_check $(H)/contour_gl_check
 KIT_TESTS = $(H)/map_upload_test $(H)/yuv_atlas_test $(H)/frame_clock_test $(H)/block_pack_test
 CPP_TESTS = $(H)/log_test $(H)/slots_test $(H)/governor_test $(H)/ceiling_test $(H)/compositor_test $(H)/video_composite_test \
-	$(H)/occlusion_test \
+	$(H)/occlusion_test $(H)/contour_test $(H)/contour_host_test \
 	$(H)/service_test $(H)/idle_memory_test \
 	$(H)/dcsm2_port_test $(H)/ramses_console_test $(H)/ramses_dlt_test $(H)/dcsm27_port_test $(H)/generation_test $(H)/holds_test \
-	$(H)/head_unit_test $(H)/refused_test $(H)/recv_buffer_test $(H)/scene_test $(H)/settings_test $(H)/text_gl_check \
+	$(H)/head_unit_test $(H)/refused_test $(H)/recv_buffer_test $(H)/scene_test $(H)/settings_test $(GL_CHECKS) \
 	$(H)/loss_guard_test
 
 all: test
@@ -91,8 +93,8 @@ all: test
 OCC_PART_IDS = 0 1 2 3 4 5 6 7
 IDLE_PARTS = alone clients session
 KIT_RUNS = $(patsubst $(H)/%_test,run-%,$(KIT_TESTS))
-CPP_RUNS = $(patsubst $(H)/%_test,run-%,$(filter-out $(H)/occlusion_test $(H)/idle_memory_test $(H)/text_gl_check,$(CPP_TESTS))) \
-	$(addprefix run-occlusion.,$(OCC_PART_IDS)) $(addprefix run-idle_memory.,$(IDLE_PARTS)) run-text_gl_check
+CPP_RUNS = $(patsubst $(H)/%_test,run-%,$(filter-out $(H)/occlusion_test $(H)/idle_memory_test $(GL_CHECKS),$(CPP_TESTS))) \
+	$(addprefix run-occlusion.,$(OCC_PART_IDS)) $(addprefix run-idle_memory.,$(IDLE_PARTS)) $(patsubst $(H)/%,run-%,$(GL_CHECKS))
 RUN_JOBS ?= $(JOBS)
 
 test:
@@ -117,8 +119,8 @@ run-head_unit: $(H)/head_unit_test
 run-refused: $(H)/refused_test
 	$(H)/refused_test $(H)/cluster-render
 
-run-text_gl_check: $(H)/text_gl_check
-	$(H)/text_gl_check
+run-%_gl_check: $(H)/%_gl_check
+	$<
 
 test-js: $(H)/host_service
 	$(NODE) js/test/client_test.js $(H)/host_service
@@ -196,6 +198,12 @@ $(H)/video_composite_test: $(O)/test/video_composite_test.o $(CORE_OBJ)
 $(H)/occlusion_test: $(O)/test/occlusion_test.o $(CORE_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
+$(H)/contour_test: $(O)/test/contour_test.o $(CORE_OBJ)
+	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+
+$(H)/contour_host_test: $(O)/test/contour_host_test.o $(CORE_OBJ)
+	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+
 $(H)/dcsm2_port_test: $(O)/test/dcsm2_port_test.o $(O)/src/dcsm2_port.o $(O)/src/slots.o $(O)/src/hud_probe.o $(O)/src/governor.o \
 		$(O)/src/log.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
@@ -235,6 +243,10 @@ $(H)/settings_test: $(O)/test/settings_test.o $(O)/src/settings.o $(O)/src/confi
 # The text layers' glyph runs drawn on the host, EGL loaded at run time
 # (skipped without it).
 $(H)/text_gl_check: $(O)/test/text_gl_check.o $(CORE_OBJ)
+	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
+
+# A host's contour drawn the same way.
+$(H)/contour_gl_check: $(O)/test/contour_gl_check.o $(CORE_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
 
 $(H)/service_test: $(O)/test/service_test.o $(CORE_OBJ) $(O)/src/holds.o $(O)/client/client.o $(O)/client/text.o

@@ -1,0 +1,734 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 DrStranger */
+/* Host test of a host's contour in the compositor (contour.h, compositor.h
+ * "host"), on the fake renderer. Every flush of the panel is looked at as
+ * the display would show it: a video of the hosted producer drawn whole in
+ * one of them, or missing from one it was in, counts.
+ * - the first flush of a hosted video has the contour, in the exact atlas,
+ *   in packed blocks when it pans, and with packed blocks only;
+ * - a new contour, a hole put in and taken out: the same quads, only their
+ *   uniforms, at the next flush, nothing written again;
+ * - a contour begun and ended under a video that is drawn: other quads over
+ *   the same buffers in one flush, no frame without the picture;
+ * - the host ended, its client gone, or a host without a contour in its
+ *   place: a video still where the last host put it keeps that contour,
+ *   until it is in the new host's rect;
+ * - the scene lost and published again: its first flush has it;
+ * - the edge on the picture too, and no edge where its shader is refused;
+ * - a masked video covers nothing: the video under it is written whole;
+ * - never drawn by the composite, also when it was before, and not drawn at
+ *   all while it cannot leave it;
+ * - shaders or uniforms the display refuses: not drawn, and drawn once it
+ *   takes them;
+ * - a turned video; one that is not the hosted producer's: untouched, with
+ *   the shader it always had. */
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "../kit/block_pack.h"
+#include "../kit/yuv_atlas.h"
+#include "../src/compositor.h"
+#include "contour_ref.h"
+#include "fake_graph.h"
+
+using namespace crs;
+
+namespace {
+
+int failures;
+
+void ok(const char *name, bool cond)
+{
+    std::printf("%-4s %s\n", cond ? "ok" : "FAIL", name);
+    if (!cond) failures++;
+}
+
+struct QuietPort : Port {
+    bool available() const override { return true; }
+    void request(const TargetSpec &) override {}
+    void release(const TargetSpec &) override {}
+    void take_over(const TargetSpec &, uint64_t) override {}
+    void refresh_slots() override {}
+};
+
+const uint32_t W = 1088, H = 480;
+const uint64_t kTheme = 1, kProducer = 2, kOther = 3, kTheme2 = 4;
+const char *const kFill = "#version 100\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(0.0); }";
+
+const uint32_t SW = 640, SH = 320;   /* another client's video */
+
+std::vector<uint8_t> frame(int seed, uint32_t w = W, uint32_t h = H)
+{
+    std::vector<uint8_t> f((size_t)w * (h + h / 2));
+    for (uint32_t y = 0; y < h + h / 2; y++)
+        for (uint32_t x = 0; x < w; x++)
+            f[(size_t)y * w + x] = (uint8_t)(y < h ? ((x + y) / 8 + seed * 7) & 0xff : 128);
+    return f;
+}
+
+Rect R(int x, int y, uint32_t w, uint32_t h)
+{
+    Rect r;
+    r.x = x; r.y = y; r.w = w; r.h = h;
+    return r;
+}
+
+const Rect kPlace = R(144, 0, 1632, 720);   /* the phone's 1088x480, half as large again */
+
+Contour outline(const std::string &holes = "", float feather = 60)
+{
+    Contour c;
+    std::string err;
+    if (!contour_points("144,330 190,240 300,155 515,108 705,93 1215,93 1405,108 1620,155 1730,240 1776,330 1776,420 "
+                        "1700,560 1560,650 360,650 220,560 144,420", &c, &err) ||
+        !contour_holes(holes, &c, &err))
+        std::printf("     %s\n", err.c_str());
+    c.round = 40;
+    c.feather = feather;
+    c.hole_feather = 20;
+    return c;
+}
+
+struct Rig {
+    QuietPort port;
+    FakeGpu gpu;
+    SlotManager slots{&port, nullptr};
+    std::unique_ptr<Compositor> comp;
+    int64_t now = 50000;
+    int map = 0, panel = 1;
+    std::string err;
+
+    /* The panel's flushes since clear(): with the hosted video (other
+     * clients' are smaller in these tests) drawn whole;
+     * with one drawn with a contour; with none drawn; with a contour's quad
+     * that lacks a uniform or whose place is not where the quad is. */
+    int whole = 0, masked = 0, none = 0, bad = 0;
+    std::vector<int> quads;   /* the videos' quads the last one showed */
+    void clear() { whole = masked = none = bad = 0; }
+
+    explicit Rig(uint32_t videos = 2, uint64_t budget = 0)
+    {
+        TargetSpec m;
+        m.name = "map"; m.slot = 0x100; m.scene_id = 0x010004f0; m.width = W; m.height = H; m.linger_ms = 2000;
+        TargetSpec p;
+        p.name = "panel"; p.slot = 0x203; p.scene_id = 0x01000400; p.width = 1920; p.height = 720; p.linger_ms = 2000;
+        slots.add(m);
+        slots.add(p);
+        GovernorConfig gc;
+        gc.max_bps = budget;
+        gc.floor_bps = budget / 3;
+        CompositorLimits lim;
+        lim.videos = videos;
+        lim.pixel_bytes = 64u << 20;
+        comp.reset(new Compositor(&gpu, &slots, gc, 250, lim));
+        slots.set_scenes(comp.get());
+        if (!comp->init(&err))
+            std::printf("init: %s\n", err.c_str());
+        gpu.watch = [this](const FakeGraph &g) { look(g); };
+    }
+    bool contoured(int effect) const { return gpu.effects.at(effect).find("contour_alpha") != std::string::npos; }
+    void look(const FakeGraph &g)
+    {
+        if (g.name != "panel")
+            return;
+        quads.clear();
+        bool w = false, m = false;
+        for (const auto &kv : g.shown.quads) {
+            const FakeQuad &q = kv.second;
+            if (!q.textures.count("u_image") || !q.visible || q.uniforms.at("u_opacity")[0] <= 0)
+                continue;
+            const FakeBuffer &b = g.shown.buffers.at(q.textures.at("u_image"));
+            if (q.uniforms.count("u_view") || (b.f == TexFormat::R8 ? b.w != W : b.w != crk::block_texels_w(W)))
+                continue;   /* the composite's, another client's */
+            quads.push_back(kv.first);
+            (contoured(q.effect) ? m : w) = true;
+            if (!contoured(q.effect))
+                continue;
+            const ContourPlace p(q.r, q.turn);
+            for (const char *u : {"u_ct_edge", "u_ct_corner", "u_ct_hole", "u_ct_look", "u_ct_at", "u_ct_axes"})
+                bad += !q.uniforms.count(u);
+            if (q.uniforms.count("u_ct_at") && q.uniforms.count("u_ct_axes"))
+                bad += q.uniforms.at("u_ct_at") != std::vector<float>(p.at, p.at + 4) ||
+                       q.uniforms.at("u_ct_axes") != std::vector<float>(p.axes, p.axes + 4);
+        }
+        whole += w;
+        masked += m;
+        none += !w && !m;
+    }
+    void step(int64_t ms = 10)
+    {
+        now += ms;
+        comp->arrange(now);
+        slots.tick(now);
+        comp->render(now);
+    }
+    void run(int64_t ms)
+    {
+        for (int64_t t = 0; t < ms; t += 10)
+            step();
+    }
+    FakeGraph *g() { return gpu.graph("panel"); }
+    LayerParams params(Klass k, Rect r)
+    {
+        LayerParams p;
+        p.klass = k;
+        p.rect = r;
+        return p;
+    }
+    /* A theme's layer over the whole panel, and the panel shown. */
+    uint32_t theme(uint64_t owner, Klass k = Klass::Overlay)
+    {
+        const uint32_t id = comp->add_effect(owner, panel, params(k, R(0, 0, 1920, 720)), "", kFill, 0, now, &err);
+        step();
+        slots.on_shown(0x01000400, now);
+        step();
+        return id;
+    }
+    bool host(uint64_t owner, const Contour &c, Rect r = kPlace, bool shown = true, VideoEdge edge = VideoEdge())
+    {
+        comp->contours();   /* as the hello does */
+        Host h;
+        h.rect = r;
+        h.src = R(0, 0, W, H);
+        h.shown = shown;
+        h.contour = c;
+        h.edge = edge;
+        return comp->host_layers(owner, panel, map, h, &err);
+    }
+    /* The producer's video hosted at r, its first frame offered. */
+    uint32_t video(Rect r = kPlace, VideoParams vp = VideoParams(), uint64_t owner = kProducer, bool marked = true)
+    {
+        LayerParams p = params(Klass::Content, r);
+        if (marked)
+            p.hosted = "map";
+        const uint32_t id = comp->add_video(owner, panel, p, vp, now, &err);
+        if (!id)
+            std::printf("     add_video: %s\n", err.c_str());
+        else
+            v(id, owner)->offer(frame(1).data(), now);
+        return id;
+    }
+    VideoLayer *v(uint32_t id, uint64_t owner = kProducer)
+    {
+        return static_cast<VideoLayer *>(comp->layer(owner, id));
+    }
+    /* What the last flush shows of the video at a point of the panel: 0
+     * where no quad of it is. */
+    float alpha(float x, float y)
+    {
+        float a = 0;
+        for (int id : quads) {
+            const FakeQuad &q = g()->shown.quads.at(id);
+            if (x < q.r.x || y < q.r.y || x >= (float)q.r.x + q.r.w || y >= (float)q.r.y + q.r.h)
+                continue;
+            float one = q.uniforms.at("u_opacity")[0];
+            if (contoured(q.effect)) {
+                ContourUniforms u;
+                std::copy(q.uniforms.at("u_ct_edge").begin(), q.uniforms.at("u_ct_edge").end(), u.edge);
+                std::copy(q.uniforms.at("u_ct_corner").begin(), q.uniforms.at("u_ct_corner").end(), u.corner);
+                std::copy(q.uniforms.at("u_ct_hole").begin(), q.uniforms.at("u_ct_hole").end(), u.hole);
+                std::copy(q.uniforms.at("u_ct_look").begin(), q.uniforms.at("u_ct_look").end(), u.look);
+                one *= shader_alpha(u, x, y);
+            }
+            a = 1 - (1 - a) * (1 - one);
+        }
+        return a;
+    }
+    /* Shown inside the outline and not at the panel's corners of it. */
+    bool cut() { return alpha(960.5f, 300.5f) == 1 && alpha(160.5f, 20.5f) == 0 && alpha(1700.5f, 700.5f) == 0; }
+    LayerState state(uint32_t id) { return comp->state(id, &err); }
+};
+
+void first_frames()
+{
+    for (int kind = 0; kind < 2; kind++) {
+        Rig r;
+        r.theme(kTheme);
+        ok("a host with a contour taken", r.host(kTheme, outline()));
+        r.step();
+        VideoParams vp;
+        vp.always_packed = kind == 1;
+        vp.fps = 0;
+        const uint32_t id = r.video(kPlace, vp);
+        r.run(100);
+        ok(kind ? "packed blocks only: shown with the contour, and in no flush without it"
+                : "the exact atlas: shown with the contour, and in no flush without it",
+           r.state(id) == LayerState::Shown && r.masked > 0 && !r.whole && !r.bad && r.cut());
+        if (kind)
+            continue;
+        /* A pan the budget cannot write whole goes as packed blocks. */
+        Rig p(2, 2000000);
+        p.theme(kTheme);
+        p.host(kTheme, outline());
+        p.step();
+        const uint32_t pan = p.video();
+        p.run(3000);
+        bool packed = false, both = false;
+        for (int i = 2; i < 60; i++) {
+            p.v(pan)->offer(frame(i).data(), p.now);
+            p.run(40);
+            for (int q : p.quads) {
+                const FakeBuffer &b = p.g()->shown.buffers.at(p.g()->shown.quads.at(q).textures.at("u_image"));
+                packed = packed || b.f == TexFormat::RGBA8;
+                both = both || (packed && b.f == TexFormat::R8);
+            }
+        }
+        p.run(2000);
+        for (int q : p.quads)
+            both = both || (packed && p.g()->shown.buffers.at(p.g()->shown.quads.at(q).textures.at("u_image")).f ==
+                                          TexFormat::R8);
+        ok("a pan: packed blocks and the exact atlas again, both with the contour",
+           packed && both && p.masked > 10 && !p.whole && !p.bad && p.cut());
+
+        /* The contour going and coming in a pan: each time the same picture,
+         * from whichever of the packed buffers has it. */
+        std::vector<int> drawn;
+        int same = 0, turns = 0;
+        auto pictures = [&] {
+            std::vector<int> out;
+            for (int q : p.quads)
+                out.push_back(p.g()->shown.quads.at(q).textures.at("u_image"));
+            return out;
+        };
+        std::vector<int> seen;
+        for (int i = 60; i < 140; i++) {
+            p.v(pan)->offer(frame(i).data(), p.now);
+            p.run(40);
+            drawn = pictures();
+            p.host(kTheme, i % 2 ? outline() : Contour());
+            p.step(0);
+            same += pictures() == drawn && p.quads.size() == 1;
+            turns++;
+            for (int b : drawn)
+                if (std::find(seen.begin(), seen.end(), b) == seen.end())
+                    seen.push_back(b);
+        }
+        ok("the contour going and coming in a pan: the same buffer drawn, of all three", same == turns && seen.size() == 3);
+    }
+}
+
+void live()
+{
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, outline());
+    r.step();
+    const uint32_t id = r.video();
+    r.run(200);
+    const std::vector<int> quads = r.quads;
+    const uint64_t writes = r.g()->writes, serial = r.v(id)->write_stats().frames;
+    std::vector<uint64_t> flushes = {r.g()->flushes};
+    r.clear();
+    ok("the plate's place is the map's", r.alpha(960.5f, 580.5f) == 1);
+    r.host(kTheme, outline("700,572,520,128"));
+    r.step();
+    ok("a hole: at the next flush, on the same quads, nothing written",
+       r.g()->flushes == flushes[0] + 1 && r.quads == quads && r.alpha(960.5f, 580.5f) == 0 && r.cut() &&
+           r.g()->writes == writes);
+    r.host(kTheme, outline());
+    r.step();
+    ok("taken out: likewise", r.g()->flushes == flushes[0] + 2 && r.quads == quads && r.alpha(960.5f, 580.5f) == 1);
+    for (int i = 0; i < 40; i++) {
+        r.host(kTheme, outline("", (float)(20 + i)));
+        r.step();
+    }
+    ok("forty more, one a tick: a flush each, never without the picture or its contour",
+       r.g()->flushes == flushes[0] + 42 && r.quads == quads && !r.none && !r.whole && !r.bad &&
+           r.v(id)->write_stats().frames == serial);
+    const uint64_t still = r.g()->flushes;
+    r.host(kTheme, outline("", 59));
+    r.run(100);
+    ok("the same contour again: no flush", r.g()->flushes == still);
+
+    /* Off and on under a picture that is drawn. */
+    r.clear();
+    r.host(kTheme, Contour());
+    r.step();
+    ok("the contour ended: the picture whole in one flush, on the same buffers, nothing written",
+       r.whole == 1 && !r.none && r.g()->writes == writes && r.alpha(160.5f, 20.5f) == 1 && r.quads != quads);
+    r.host(kTheme, outline());
+    r.step();
+    ok("begun again: likewise",
+       r.masked == 1 && !r.none && !r.bad && r.g()->writes == writes && r.cut() && r.g()->shown.quads.size() == 2);
+    r.v(id)->offer(frame(9).data(), r.now);
+    r.run(200);
+    ok("and new frames go on", r.v(id)->write_stats().frames == serial + 1 && r.state(id) == LayerState::Shown);
+}
+
+void after_the_host()
+{
+    /* The producer follows its host a moment later. */
+    for (int how = 0; how < 3; how++) {
+        Rig r;
+        const uint32_t layer = r.theme(kTheme);
+        r.theme(kOther, Klass::Alert);
+        r.host(kTheme, outline());
+        r.step();
+        const uint32_t id = r.video();
+        r.run(200);
+        r.clear();
+        if (how == 0)
+            r.comp->unhost_layers(kTheme, r.map);
+        else if (how == 1)
+            r.comp->remove_owner(kTheme);
+        else
+            r.comp->remove(kTheme, layer);
+        r.step();
+        r.v(id)->offer(frame(3).data(), r.now);
+        r.run(500);
+        ok(how == 0   ? "unhosted: the video still there keeps the contour"
+           : how == 1 ? "the theme's client gone: likewise"
+                      : "the theme's layer gone, so its host waits: likewise",
+           !r.whole && !r.none && r.cut());
+        /* made again in the same place, as by a producer that has not heard */
+        r.comp->remove(kProducer, id);
+        const uint32_t late = r.video();
+        r.run(100);
+        ok("a video made there late has it too", late && !r.whole && r.cut());
+    }
+
+    /* Another theme, without a contour, elsewhere. */
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, outline());
+    r.step();
+    uint32_t id = r.video();
+    r.run(200);
+    r.clear();
+    const Rect other = R(400, 100, W, H);
+    r.theme(kTheme2, Klass::Alert);
+    r.host(kTheme2, Contour(), other);
+    r.run(100);
+    ok("another theme hosts without one: the video still at the first theme's rect keeps it", !r.whole && r.cut());
+    r.comp->remove(kProducer, id);
+    r.v(id = r.video(other));
+    r.run(100);
+    ok("in the new theme's rect: whole", r.whole && r.alpha(401.5f, 101.5f) == 1 && r.state(id) == LayerState::Shown);
+    r.comp->unhost_layers(kTheme2, r.map);
+    r.clear();
+    r.step();
+    r.v(id)->offer(frame(4).data(), r.now);
+    r.run(100);
+    ok("that theme's host ended, the first one's live again: its contour, wherever the video is",
+       !r.whole && r.masked && r.alpha(401.5f, 101.5f) == 0);
+    r.comp->remove_owner(kTheme);
+    r.comp->remove_owner(kTheme2);
+    r.run(50);
+    ok("a video no host has placed: as it always was", [&] {
+        const uint32_t own = r.video(R(0, 0, W, H), VideoParams(), kOther, false);
+        r.run(100);
+        r.clear();
+        r.v(own, kOther)->offer(frame(5).data(), r.now);
+        r.run(100);
+        return own && r.whole > 0 && r.alpha(1.5f, 1.5f) == 1;
+    }());
+}
+
+void again()
+{
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, outline("700,572,520,128"));
+    r.step();
+    const uint32_t id = r.video();
+    r.run(200);
+    const int scenes = r.gpu.scenes;
+    r.clear();
+    r.slots.on_lost(0x01000400, "fetch removed", r.now);
+    r.run(30);
+    r.comp->unpublish(r.slots.targets()[r.panel]);
+    r.comp->publish(r.slots.targets()[r.panel], &r.err);
+    r.v(id)->offer(frame(6).data(), r.now);
+    r.run(3000);
+    r.slots.on_shown(0x01000400, r.now);
+    r.run(200);
+    ok("the scene published again: the contour and its hole in its first flush",
+       r.gpu.scenes > scenes && r.masked && !r.whole && !r.bad && r.cut() && r.alpha(960.5f, 580.5f) == 0 &&
+           r.state(id) == LayerState::Shown);
+}
+
+void edges()
+{
+    VideoEdge e;
+    e.top = 0;
+    e.bottom = 60;
+    e.fade = 20;
+    e.dim = 90;
+    e.blur = 6;
+    const Rect place = R(144, 40, 1632, 600);
+    {
+        Rig r;
+        r.theme(kTheme);
+        r.host(kTheme, outline(), place, true, e);
+        r.step();
+        r.video(place);
+        r.run(200);
+        ok("an edge and a contour: both of the picture's quads have it", r.quads.size() == 2 && !r.whole && !r.bad &&
+                                                                             r.alpha(960.5f, 645.5f) < 0.2f &&
+                                                                             r.alpha(960.5f, 645.5f) > 0);
+        r.clear();
+        r.host(kTheme, outline("900,560,200,100"), place, true, e);
+        r.step();
+        ok("a hole: in both", r.alpha(960.5f, 645.5f) == 0 && r.alpha(960.5f, 620.5f) == 0 && !r.none && !r.whole && !r.bad);
+        r.host(kTheme, outline(), place);
+        r.step();
+        ok("the edge ended: the picture with its contour", r.quads.size() == 1 && !r.whole && !r.none);
+        r.host(kTheme, Contour(), place, true, e);
+        r.step();
+        ok("the edge without a contour: the shaders it always had", r.quads.size() == 2 && r.whole == 1 && !r.none);
+    }
+    Rig r;
+    r.gpu.reject = "a * u_opacity * contour_alpha()";   /* the edges' variants only */
+    r.theme(kTheme);
+    r.host(kTheme, outline(), place, true, e);
+    r.step();
+    r.video(place);
+    r.run(200);
+    ok("the edge's shader refused: the picture with its contour, no edge", r.quads.size() == 1 && !r.whole && r.masked);
+}
+
+/* Another client's video under the hosted one, within its place. */
+uint32_t under(Rig &r)
+{
+    VideoParams vp;
+    vp.w = SW;
+    vp.h = SH;
+    const uint32_t id = r.comp->add_video(kOther, r.panel, r.params(Klass::Ambient, R(480, 160, SW, SH)), vp, r.now, &r.err);
+    r.v(id, kOther)->offer(frame(1, SW, SH).data(), r.now);
+    return id;
+}
+
+void covering()
+{
+    const Rect at = R(400, 100, W, H);
+    Rig r;
+    r.theme(kTheme);
+    const uint32_t low = under(r);
+    r.host(kTheme, Contour(), at);
+    r.step();
+    r.video(at);
+    r.run(200);
+    ok("no contour: the hosted video hides the one under it", r.v(low, kOther)->hidden_mask() != nullptr);
+    r.v(low, kOther)->offer(frame(20, SW, SH).data(), r.now);
+    r.run(200);
+    std::vector<uint8_t> newest = frame(20, SW, SH);
+    crk::round_levels(newest.data(), frame(20, SW, SH).data(), newest.size(), 2);
+    auto written = [&] {
+        for (const auto &kv : r.g()->shown.buffers)
+            if (kv.second.f == TexFormat::R8 && kv.second.px == newest)
+                return true;
+        return false;
+    };
+    const bool stale = !written();
+    r.clear();
+    r.host(kTheme, outline(), at);
+    r.step();
+    ok("a contour: it covers nothing, and what it uncovers is written in the flush that shows it",
+       stale && r.v(low, kOther)->hidden_mask() == nullptr && written() && r.masked == 1 && !r.whole);
+}
+
+void composites()
+{
+    /* Room for two videos: three on the panel are drawn by its composite,
+     * so none of them can have a contour there. */
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, outline(), R(400, 100, W, H));
+    r.step();
+    const uint32_t id = r.video(R(400, 100, W, H));
+    r.run(100);
+    VideoParams small;
+    small.w = 320;
+    small.h = 160;
+    uint32_t a = r.comp->add_video(kOther, r.panel, r.params(Klass::Content, R(0, 0, 320, 160)), small, r.now, &r.err);
+    r.v(a, kOther)->offer(frame(2).data(), r.now);
+    uint32_t b = r.comp->add_video(kOther, r.panel, r.params(Klass::Content, R(0, 200, 320, 160)), small, r.now, &r.err);
+    ok("two more videos: composed together, the hosted one by itself with its contour",
+       a && b && r.comp->composite(r.panel) && r.comp->composite(r.panel)->sources() == 2 &&
+           !r.comp->composite(r.panel)->has(id));
+    r.v(b, kOther)->offer(frame(3).data(), r.now);
+    r.run(100);
+    ok("in no flush without it", !r.whole && r.masked && r.state(id) == LayerState::Shown);
+
+    /* Composed while its host has none; then it begins. */
+    Rig s;
+    s.theme(kTheme);
+    s.host(kTheme, Contour(), R(400, 100, W, H));
+    s.step();
+    const uint32_t hosted = s.video(R(400, 100, W, H));
+    s.run(100);
+    a = s.comp->add_video(kOther, s.panel, s.params(Klass::Content, R(0, 0, 320, 160)), small, s.now, &s.err);
+    s.v(a, kOther)->offer(frame(2).data(), s.now);
+    s.run(100);
+    b = s.comp->add_video(kOther, s.panel, s.params(Klass::Content, R(0, 200, 320, 160)), small, s.now, &s.err);
+    s.v(b, kOther)->offer(frame(3).data(), s.now);
+    s.run(1500);
+    ok("three videos without a contour: one composite", s.comp->composite(s.panel) && s.comp->composite(s.panel)->has(hosted));
+    auto composed = [&](Rig &rig) {   /* the composite's quads shown where only the hosted video is */
+        int n = 0;
+        for (const auto &kv : rig.g()->shown.quads)
+            n += kv.second.uniforms.count("u_view") && kv.second.visible && kv.second.uniforms.at("u_opacity")[0] > 0 &&
+                 kv.second.r.x == 400;
+        return n;
+    };
+    ok("the hosted one among them", composed(s) > 0);
+    s.clear();
+    s.host(kTheme, outline(), R(400, 100, W, H));
+    s.step();
+    ok("its host's contour begins: out of the composite in the next flush", composed(s) == 0 && !s.whole);
+    s.run(200);
+    ok("and drawn by itself with it",
+       s.state(hosted) == LayerState::Shown && s.masked && !s.whole && s.alpha(960.5f, 300.5f) == 1 && s.alpha(405.5f, 105.5f) == 0);
+
+    /* No room to leave it: one of the other two cannot be composed either. */
+    Rig f;
+    f.theme(kTheme);
+    f.host(kTheme, Contour(), R(400, 100, W, H));
+    f.step();
+    const uint32_t stuck = f.video(R(400, 100, W, H));
+    f.run(100);
+    a = f.comp->add_video(kOther, f.panel, f.params(Klass::Content, R(0, 0, 320, 160)), small, f.now, &f.err);
+    f.v(a, kOther)->offer(frame(2).data(), f.now);
+    b = f.comp->add_video(kOther, f.panel, f.params(Klass::Content, R(1, 200, 320, 160)), small, f.now, &f.err);
+    f.v(b, kOther)->offer(frame(3).data(), f.now);
+    f.run(1500);
+    const bool in = f.comp->composite(f.panel) && f.comp->composite(f.panel)->has(stuck) && composed(f) > 0;
+    f.clear();
+    f.host(kTheme, outline(), R(400, 100, W, H));
+    f.step();
+    f.run(300);
+    ok("no buffer for it outside the composite: not drawn, and its client told why",
+       in && composed(f) == 0 && !f.whole && !f.masked && f.state(stuck) == LayerState::Waiting &&
+           f.err.find("video buffers") != std::string::npos);
+    f.comp->remove(kOther, b);
+    f.run(300);
+    ok("once there is: drawn with its contour", f.state(stuck) == LayerState::Shown && f.masked && !f.whole);
+}
+
+void refusals()
+{
+    Rig r;
+    r.gpu.reject = "contour_alpha";
+    r.theme(kTheme);
+    ok("the display refuses the shaders: no contours", !r.comp->contours() && r.comp->has_contours());
+    r.host(kTheme, outline());   /* the service refuses the op; were it let in: */
+    r.step();
+    const uint32_t id = r.video();
+    r.run(200);
+    ok("a video that would have one is not drawn", !r.whole && !r.masked && r.state(id) == LayerState::Error);
+
+    Rig u;
+    u.gpu.unknown_uniform = "u_ct_corner";
+    u.theme(kTheme);
+    u.host(kTheme, outline());
+    u.step();
+    const uint32_t v = u.video();
+    u.run(200);
+    ok("a uniform refused: likewise", !u.whole && !u.masked && u.state(v) == LayerState::Error);
+
+    Rig l;
+    l.theme(kTheme);
+    l.host(kTheme, Contour());
+    l.step();
+    const uint32_t drawn = l.video();
+    l.run(200);
+    l.g()->unknown_uniform = "u_ct_edge";
+    l.clear();
+    l.host(kTheme, outline());
+    l.step();
+    ok("refused under a picture that is drawn: gone in that flush", !l.whole && !l.masked && l.none == 1);
+    l.run(100);
+    ok("its client told", l.state(drawn) == LayerState::Error && l.err.find("contour") != std::string::npos);
+    l.g()->unknown_uniform.clear();
+    l.clear();
+    l.host(kTheme, outline("700,572,520,128"));
+    l.run(100);
+    ok("the next one taken: drawn with it", l.state(drawn) == LayerState::Shown && l.masked && !l.whole && l.cut());
+    l.g()->unknown_uniform = "u_ct_hole";
+    l.clear();
+    l.host(kTheme, outline("1,1,5,5"));
+    l.step();
+    ok("a change of it refused: not left with half of the new one", !l.whole && !l.masked);
+
+    Rig e;
+    e.gpu.no_contours = true;
+    ok("a display without them (iDrive 8): none", !e.comp->has_contours() && !e.comp->contours());
+}
+
+void turned()
+{
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, outline());
+    r.step();
+    const uint32_t id = r.video();
+    r.run(100);
+    LayerParams p = r.v(id)->params;
+    p.rotate = 10;
+    p.sx = 0.9f;
+    r.v(id)->params = p;
+    r.comp->changed(r.v(id));
+    r.run(50);
+    p.rect = R(200, 10, 1500, 660);
+    r.v(id)->params = p;
+    r.comp->changed(r.v(id));
+    r.run(50);
+    ok("turned, scaled and moved: the contour placed for where the quad is", !r.whole && r.masked && !r.bad &&
+                                                                                 r.g()->shown.quads.at(r.quads.at(0)).turn.rotate == 10);
+}
+
+/* A change held back until what it uncovers can be written (compositor.h
+ * defer_uncover) is drawn as it was, with a contour from the flush after its
+ * host got one. */
+void held()
+{
+    const Rect at = R(400, 100, W, H), to = R(700, 200, W, H);
+    Rig r(2, 1000000);
+    r.theme(kTheme);
+    const uint32_t low = under(r);
+    r.host(kTheme, Contour(), at);
+    r.step();
+    const uint32_t id = r.video(at);
+    r.run(2000);
+    /* The one under changes unseen, the hosted one spends the budget past
+     * its end; then it moves off the one under. */
+    for (int i = 0; i < 1000 && !r.comp->held_layers(r.panel); i++) {
+        if (i % 40 == 0) {
+            r.v(low, kOther)->offer(frame(i, SW, SH).data(), r.now);
+            r.v(id)->offer(frame(i + 1).data(), r.now);
+        }
+        if (r.comp->pacer().allowance() <= 0 && i % 7 == 0) {
+            LayerParams p = r.v(id)->params;
+            p.rect = p.rect == at ? to : at;
+            r.v(id)->params = p;
+            r.comp->changed(r.v(id));
+        }
+        r.step(1);
+    }
+    const bool waits = r.comp->held_layers(r.panel) == 1 && !(r.v(id)->drawn_params().rect == r.v(id)->params.rect);
+    r.clear();
+    r.host(kTheme, outline(), at);
+    r.run(4000);
+    ok("a move held back: with the contour where it was and where it goes",
+       waits && !r.whole && r.masked && !r.bad && !r.none && r.v(id)->drawn_params().rect == r.v(id)->params.rect);
+}
+
+}  // namespace
+
+int main()
+{
+    first_frames();
+    live();
+    after_the_host();
+    again();
+    edges();
+    covering();
+    composites();
+    refusals();
+    turned();
+    held();
+    std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
+    return failures != 0;
+}

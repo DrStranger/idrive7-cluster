@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 /* A video layer: decoded 4:2:0 frames, such as a CarPlay map, drawn with
  * these upload rules:
  *
@@ -54,10 +55,17 @@
  * (video_composite.h): each client video is then a source, with no objects
  * in the scene; it keeps its newest frame for the composite to take, and
  * goes back to drawing itself, its newest frame written whole, once the
- * display holds every video's buffers separately again (compositor.h). */
+ * display holds every video's buffers separately again (compositor.h).
+ *
+ * Contour (contour.h). A layer with one is drawn only inside it: its quads
+ * are made with the contour's variants of the same shaders, over the same
+ * buffers, so no quad of it is ever in the scene without the contour's
+ * alpha, and what is written does not change. It covers nothing opaquely,
+ * and no composite draws it. */
 #ifndef CRS_VIDEO_LAYER_H
 #define CRS_VIDEO_LAYER_H
 
+#include "contour.h"
 #include "layer.h"
 #include "occlusion.h"
 
@@ -161,6 +169,17 @@ public:
     bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);
     const VideoEdge &edge() const { return edge_; }
     static const uint32_t kEdgeInset = 2;
+
+    /* Its contour (none by default), drawn by fx, all of the variants its
+     * quads need: over the scene there is, or kept for the next. One
+     * changed for another moves uniforms only. The first, or none after
+     * one, makes the quads again with the other shaders, in the same flush
+     * and drawing the same buffers. An effect of 0, or a quad or uniform the
+     * renderer refuses, leaves the layer without that quad (refusal()),
+     * never with one that shows it whole. True when anything changed. */
+    bool set_contour(const Contour &c, const ContourEffects &fx);
+    const Contour &contour() const { return contour_; }
+    std::string refusal() const override;
 
     /* The atlas tiles (row by row, planner's) the next flush shows wholly
      * under opaque layers, given each tick before stage(); null: none. */
@@ -295,6 +314,17 @@ private:
     Rect edge_at_;                               /* the rect they were made for */
     void make_edge_quads();
     void drop_edge_quads();
+    Contour contour_;
+    ContourEffects contour_fx_;
+    ContourUniforms contour_uniforms_;   /* contour_'s, while it is on */
+    bool contour_refused_ = false;       /* the scene has no quads: set_contour() was refused one */
+    /* The effect of the atlas's quad, or the packed one's. */
+    int picture_effect(bool blocks) const;
+    int edge_effect(bool blocks) const;
+    /* A quad just made at r turned by t given the contour, if there is
+     * one; false when the renderer refused it. */
+    bool contour_on_quad(int quad, const Rect &r, const Turn &t);
+    void remake_quads();
     /* parked_: a failed exact write left the atlas unlike any frame; the
      * target holds its flushes until the next whole write. first_: the
      * scene's first write is still to go. source_: drawn by the composite. */

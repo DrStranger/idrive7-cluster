@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 /* The renderer as the layers see it: quads drawn by effects, persistent
  * texture buffers written in place, uniforms, 3D views of meshes, animations
  * the renderer plays by itself, and one flush that carries a tick's changes.
@@ -912,6 +913,9 @@ public:
     virtual bool sequences() { return false; }
     /* Whether a scene takes cut-outs (Graph::cutout). */
     virtual bool cutouts() { return false; }
+    /* Whether hosts may have a contour (contour.h): the renderer takes its
+     * shaders and their uniform arrays, as tested there. */
+    virtual bool contours() { return false; }
     /* Compiles an effect: GLSL ES 1.00 (the HMI's own effects are). The
      * renderer fills these uniforms where a shader declares them: u_mvp,
      * u_mv, u_m, u_v, u_p (mat4: model-view-projection, model-view, model,
