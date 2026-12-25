@@ -38,6 +38,7 @@
  *   cr.host('panel', { target: 'map', x: 600, y: 120, w: 720, h: 480, shown: false, hide: true });   // hidden, not on its own slot
  *   if (cr.hostContour) cr.host('panel', { target: 'map', x: 144, y: 0, w: 1632, h: 720, contour: outline,   // only inside it
  *       contour_round: 40, contour_feather: 60, contour_holes: [[700, 572, 520, 128]], contour_hole_feather: 20 });
+ *   // and with cr.hostContourUnder also contour_under: 92, contour_under_cover: 0.35, contour_under_light: 0.5
  *   cr.on('host', (target, ev) => { ... });   // ev.into: where target is drawn now ('' : its own slot)
  *   cr.on('hosting', (target, ev) => { ... });   // this app's host: ev.state 'live' or 'waiting', ev.reason
  *   if (cr.hudProbes) cr.hudProbe({ slot: 0x352, ms: 12000, id: 1, parked: 1 });   // parked only (PROTOCOL.md)
@@ -74,9 +75,10 @@ const MESH_KEYS = ['projection', 'fov', 'ortho_h', 'near', 'far', 'cx', 'cy', 'c
 const LOOK_KEYS = ['blend', 'blend_src', 'blend_dst', 'blend_src_alpha', 'blend_dst_alpha', 'blend_op',
     'blend_op_alpha', 'color_mask', 'stencil_func', 'stencil_ref', 'stencil_mask', 'stencil_fail',
     'stencil_depth_fail', 'stencil_pass'];
-/* A host's contour, sent all five when it has points or holes; how much of
- * a refused value the service sends back; how many hosts of one target sent
- * and not answered are remembered, to go back to the one still in force. */
+/* A host's contour, sent all five when it has points or holes, with the
+ * three of its band after them when it has one; how much of a refused value
+ * the service sends back; how many hosts of one target sent and not answered
+ * are remembered, to go back to the one still in force. */
 const CONTOUR_KEYS = ['contour', 'contour_holes', 'contour_round', 'contour_feather', 'contour_hole_feather'];
 const REFUSED_VALUE = 512;
 const HOSTS_SENT = 8;
@@ -168,6 +170,8 @@ function flag(v) { return v ? 1 : 0; }
 function listText(v) { return Array.isArray(v) ? v.map((p) => [].concat(p).join(',')).join(' ') : v || ''; }
 /* A host message whose picture is drawn inside a contour only. */
 function contoured(m) { return !!(m.contour || m.contour_holes); }
+/* And one with a band in it. */
+function banded(m) { return m.contour_under !== undefined; }
 
 /* A scene edit line's key (../PROTOCOL.md "edit", cr::edit_key): its kind,
  * --show as --hide, --pass-on as --pass-off and --skip as --play, and the
@@ -227,6 +231,7 @@ class ClusterRender extends EventEmitter {
         this.hostLayers = false;
         this.hostHide = false;
         this.hostContour = false;
+        this.hostContourUnder = false;
         this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { msg, sent } (_keepHost) */
         this.cutouts = new Map();   /* this app's cut-outs: target and id -> message */
         this.hudProbes = false;     /* the hello takes hud_probe (hudProbe()) */
@@ -361,7 +366,8 @@ class ClusterRender extends EventEmitter {
             this.samplers = ev.samplers === 1;   /* takes mipmapped sampling, mirror, wrap_u/v, anisotropy */
             this.hostLayers = ev.host_layers === 1;   /* takes a host from layers (host('panel', ...)) */
             this.hostHide = ev.host_hide === 1;   /* takes a host's hide */
-            this.hostContour = ev.host_contour === 1;   /* draws a host's contour */
+            this.hostContour = ev.host_contour >= 1;   /* draws a host's contour */
+            this.hostContourUnder = ev.host_contour >= 2;   /* and its band, contour_under */
             this.canvases = ev.canvas === 1;   /* takes canvases and layers drawn in them */
             this.curves = ev.curves === 1;   /* takes interp ease_in, ease_out, ease_in_out, smooth */
             this.nodes = ev.nodes === 1;   /* takes pivot parts and parents */
@@ -807,10 +813,14 @@ class ClusterRender extends EventEmitter {
      * x,y ..." or [[x, y], ...]: the hosted picture is drawn inside it only),
      * contour_round, contour_feather, contour_holes (up to 4, "x,y,w,h ..."
      * or [[x, y, w, h], ...]: none of it there), contour_hole_feather (all
-     * five sent when it has points or holes). A host with a contour is only
-     * ever sent to a service whose hello has host_contour 1
-     * (this.hostContour), which draws it; to another nothing goes, and what
-     * it hosts stays as it was. The same host again with another contour
+     * five sent when it has points or holes); contour_under (the width of a
+     * band inside the outline where the picture lies under what is below
+     * it), contour_under_cover (0-1, default 0), contour_under_light (0-1,
+     * default 1; all three sent with a width). A host with a contour is
+     * only ever sent to a service whose hello has host_contour 1
+     * (this.hostContour), which draws it, and one with a band to one with
+     * host_contour 2 (this.hostContourUnder); to another nothing goes, and
+     * what it hosts stays as it was. The same host again with another contour
      * changes it in the next frame; a contour refused leaves the host in
      * force, here too.
      * Kept by target and sent again after a reconnect, until the service
@@ -852,11 +862,13 @@ class ClusterRender extends EventEmitter {
 
     /* h sent, unless the service could not do it: not before the hello says
      * it draws contours, where it has one (an older service would show the
-     * whole picture); one from layers not before it says it takes those (an
+     * whole picture), and bands where that has one (it would cover what is
+     * to show through); one from layers not before it says it takes those (an
      * older service would refuse it: no such scene). */
     _sendHost(h) {
         const late = contoured(h.msg) || h.msg.into !== undefined;
         if (!this.connected || (late && !this.ready) || (contoured(h.msg) && !this.hostContour) ||
+            (banded(h.msg) && !this.hostContourUnder) ||
             (h.msg.into !== undefined && !this.hostLayers)) return;
         h.sent.push(h.msg);
         if (h.sent.length > HOSTS_SENT) h.sent.shift();
@@ -908,7 +920,15 @@ class ClusterRender extends EventEmitter {
         if (opts.edge_top || opts.edge_bottom)
             ['edge_top', 'edge_bottom', 'edge_fade', 'edge_dim', 'edge_blur'].forEach((k) => { m[k] = opts[k] || 0; });
         const c = { contour: listText(opts.contour), contour_holes: listText(opts.contour_holes) };
-        if (contoured(c)) CONTOUR_KEYS.forEach((k) => { m[k] = k in c ? c[k] : opts[k] || 0; });
+        if (contoured(c)) {
+            CONTOUR_KEYS.forEach((k) => { m[k] = k in c ? c[k] : opts[k] || 0; });
+            if (opts.contour_under) {
+                const light = opts.contour_under_light;
+                m.contour_under = opts.contour_under;
+                m.contour_under_cover = opts.contour_under_cover || 0;
+                m.contour_under_light = light || light === 0 ? light : 1;
+            }
+        }
         return m;
     }
 

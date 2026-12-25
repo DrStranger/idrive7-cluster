@@ -270,11 +270,17 @@ async function main() {
     const inPanel = { target: 'map', x: 700, y: 160, w: 560, h: 400 };
     const contour = [[700, 160], [1260, 160], [1260, 560], [700, 560]], keptHost = () => ovl.layers.get(over).hosts.get('map').msg;
     ok('no contour unless it has points or holes; the hello says the display draws one', !('contour' in keptHost()) &&
-        !('contour_round' in keptHost()) && ovl.hostContour === true);
+        !('contour_round' in keptHost()) && ovl.hostContour === true && ovl.hostContourUnder === true);
     ovl.host(over, Object.assign({ contour: contour, contour_feather: 40 }, inPanel));
     ok('a contour: all five sent, its points as text', keptHost().contour === '700,160 1260,160 1260,560 700,560' &&
         keptHost().contour_holes === '' && keptHost().contour_round === 0 && keptHost().contour_feather === 40 &&
-        keptHost().contour_hole_feather === 0);
+        keptHost().contour_hole_feather === 0 && !('contour_under' in keptHost()) && !('contour_under_light' in keptHost()));
+    ovl.host(over, Object.assign({ contour: contour, contour_feather: 40, contour_under: 92 }, inPanel));
+    ok('its band: all three sent with a width, their defaults no cover and all the light', keptHost().contour_under === 92 &&
+        keptHost().contour_under_cover === 0 && keptHost().contour_under_light === 1);
+    ovl.host(over, Object.assign({ contour_under: 92, contour_under_cover: 0.35 }, inPanel));
+    ok('no contour, no band', !('contour_under' in keptHost()));
+    ovl.host(over, Object.assign({ contour: contour, contour_feather: 40 }, inPanel));
     ovl.host(over, Object.assign({ contour: [[700, 160], [1260, 160]] }, inPanel));
     ok('a contour refused: told, the host before it goes on here and there', await until(() =>
         eo.refused.some((r) => r.indexOf('host: contour ') === 0), 2000) && keptHost().contour_feather === 40 &&
@@ -393,6 +399,27 @@ async function main() {
     ok('contour: nor to one whose display refused it', thm.hostContour === false && hostSent().length === h0);
     thm._event(newHello);
     ok('contour: sent once a hello says it is drawn', hostSent().length === h0 + 1 && hostSent()[h0].contour === shape().contour);
+    /* A band: only to one that draws bands, host_contour 2. */
+    const band = shape({ contour_under: 92, contour_under_cover: 0.35, contour_under_light: 0 });
+    h0 = hostSent().length;
+    thm.host('panel', band);
+    ok('band: to a service that draws contours only nothing is sent, the host kept', thm.hostContourUnder === false &&
+        thm.hostContour === true && hostSent().length === h0 && now().contour_under === 92);
+    thm.host('panel', shape({ contour_under: 0, contour_under_cover: 0.35 }));
+    ok('band: a width of 0 is none, and goes there', hostSent().length === h0 + 1 && !('contour_under' in hostSent()[h0]));
+    thm.host('panel', band);
+    thm._event(Object.assign({}, newHello, { host_contour: 2 }));
+    ok('band: sent once a hello says it is drawn, a light of 0 as 0', thm.hostContourUnder === true &&
+        hostSent().length === h0 + 2 && hostSent()[h0 + 1].contour_under === 92 &&
+        hostSent()[h0 + 1].contour_under_cover === 0.35 && hostSent()[h0 + 1].contour_under_light === 0);
+    let rb = et.refused.length;
+    thm.host('panel', shape({ contour_under: 241 }));
+    thm.host('panel', shape({ contour_under: 92, contour_under_cover: 2 }));
+    thm.host('panel', shape({ contour_under: 92, contour_under_light: 'dim' }));
+    ok('band: refused ones by their fields, the last good one goes on here and there', await until(() =>
+        et.refused.length === rb + 3, 2000) && now().contour_under === 92 && now().contour_under_light === 0 &&
+        et.refused[rb].indexOf('host: contour_under ') === 0 && et.refused[rb + 1].indexOf('host: contour_under_cover ') === 0 &&
+        et.refused[rb + 2].indexOf('host: contour_under_light ') === 0 && hosted[hosted.length - 1] === 'map:panel:1:560');
     /* one good, two refused and one good before any answer: the good ones hold */
     let rf = et.refused.length;
     thm.host('panel', shape({ contour_holes: [[800, 500, 100, 60], [0, 0, 4, 4]], contour_hole_feather: 20 }));
@@ -428,6 +455,11 @@ async function main() {
     ok('contour: nor to a service that does not draw it', wrote.length === 0);
     early._event(newHello);
     ok('contour: with a hello that says so, once', wrote.length === 1 && wrote[0].ref === es && !!wrote[0].contour);
+    early.host(es, band);
+    early._event(newHello);
+    ok('band: a scene\'s host with one not to a service without', wrote.length === 1);
+    early.host(es, shape());
+    wrote.length = 1;
     early.host(es, place);
     early._replay(false);
     ok('contour: a scene\'s host without one goes with the scene', wrote.length === 3 && !wrote[2].contour);
