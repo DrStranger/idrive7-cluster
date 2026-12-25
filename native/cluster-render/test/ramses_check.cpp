@@ -1814,7 +1814,7 @@ int main()
     if (!over_linked)
         std::printf("     %s\n", err.c_str());
     /* The file hosts the map where the video is, with a contour and an
-     * edge, a hole put in, then without a contour. */
+     * edge, a hole and a band put in, then without a contour. */
     Host masked;
     masked.rect = hv.rect;
     masked.src.w = 560;
@@ -1830,11 +1830,15 @@ int main()
         run(100);
         contour = contour && comp.state(hosted, &err) == LayerState::Shown && hvideo->contour().on() == (i < 2) &&
                   (i ? true : contour_holes("900,500,200,60", &masked.contour, &err));
+        masked.contour.under = 92;
+        masked.contour.cover = 0.35f;
+        masked.contour.light = 0.5f;
         if (i == 1)
             masked.contour = Contour();
         contour = contour && comp.host(6, sc, 0, masked, &err);
     }
-    ok("a host's contour: its shaders compiled, the video and its edge drawn with it, a hole put in, and without",
+    ok("a host's contour: its shaders compiled, the video and its edge drawn with it, a hole and a band put in, "
+       "and without",
        contour);
     if (!contour)
         std::printf("     %s\n", err.c_str());

@@ -1,15 +1,26 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 DrStranger */
 /* A host's contour (src/contour.h) drawn by a GLES context on the host
- * (gl_host.h) with the service's own shaders and uniforms, over a panel of
- * 1920x720 that shows something else, blended as the service's quads are:
- * the exact atlas, the packed blocks and the edge of each, compared pixel by
- * pixel with the same shader without a contour laid over the panel by the
- * reference's alpha (contour_ref.h). So the shaders compile, their alpha is
- * the reference's, the picture's colours are what they are without one up to
- * the last pixel of the fade, and what lies under is covered once. Skipped,
- * and says so, where the host has no EGL; failed instead with CR_REQUIRE_GL
- * set (CI). */
+ * (gl_host.h) with the service's own shaders and uniforms, blended as the
+ * service's quads are: the exact atlas, the packed blocks and the edge of
+ * each, without a band and with one, compared pixel by pixel with what the
+ * reference (contour_ref.h) makes of the same shader drawn without a
+ * contour. So the shaders compile, and the picture's colour and alpha are
+ * the reference's up to the last pixel of the fade.
+ *
+ * What the KOMBI does with the scene is not known, so each is looked at in
+ * the three ways a display may have it, over a panel of 1920x720 that shows
+ * something else: drawn straight into that panel's buffer; drawn into a
+ * buffer of its own, then laid over the panel with its colour added
+ * (premultiplied), or with its colour by its alpha once more (straight).
+ *
+ * Without a band the picture is the one source alpha blending gives, which
+ * is how a contour was drawn before there was a band: compared byte by byte.
+ *
+ * CR_PICTURES names a folder for pictures (PPM) of the band in each way.
+ * Skipped, and says so, where the host has no EGL; failed instead with
+ * CR_REQUIRE_GL set (CI). */
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -63,14 +74,52 @@ void mvp(const Rect &r, const Turn &t, float *m)
     std::memcpy(m, out, sizeof out);
 }
 
-/* q drawn with c (null: without) over a panel all of back; empty when a
- * shader does not compile. */
-Pixels draw(const Quad &q, const Contour *c, const float back[4], float opacity)
+void blending(unsigned colour)
 {
-    const std::string fs = c ? contour_shader(q.plain) : std::string(q.plain);
-    const unsigned prog = program(c ? kContourVertexShader : kQuadVertexShader, fs);
+    gl<void (*)(unsigned)>("glEnable")(GL_BLEND);
+    gl<void (*)(unsigned, unsigned, unsigned, unsigned)>("glBlendFuncSeparate")(colour, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                                                                                GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void unit_quad()
+{
+    const float at[8] = {0, 0, 1, 0, 0, 1, 1, 1};
+    gl<void (*)(unsigned, int, unsigned, unsigned char, int, const void *)>("glVertexAttribPointer")(0, 2, GL_FLOAT, 0,
+                                                                                                    0, at);
+    gl<void (*)(unsigned)>("glEnableVertexAttribArray")(0);
+    gl<void (*)(unsigned, int, int)>("glDrawArrays")(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+/* The panel cleared to nothing. */
+void clear()
+{
+    gl<void (*)(int, int, int, int)>("glViewport")(0, 0, W, H);
+    gl<void (*)(float, float, float, float)>("glClearColor")(0, 0, 0, 0);
+    gl<void (*)(unsigned)>("glClear")(GL_COLOR_BUFFER_BIT);
+}
+
+/* How a quad is drawn: Plain, its shader without a contour, written over
+ * what is there (its own colour and alpha); Service, as the service draws it
+ * with one; SourceAlpha, with the contour's alpha by itself and the colour
+ * left to the blending, as a contour was drawn before there was a band. */
+enum class As { Plain, Service, SourceAlpha };
+
+/* q drawn with c on what the panel has; false when a shader does not
+ * compile. */
+bool paint(const Quad &q, As as, const Contour &c, float opacity)
+{
+    std::string fs = as == As::Plain ? std::string(q.plain) : contour_shader(q.plain);
+    if (as == As::SourceAlpha) {
+        const std::string call = "gl_FragColor = contour_pixel(", past = q.edge ? ", d);" : ", 0.0);";
+        const size_t at = fs.rfind(call), end = fs.rfind(past);
+        if (at == std::string::npos || end == std::string::npos || end < at)
+            return false;
+        fs.replace(end, past.size(), "; gl_FragColor.a = contour_pixel(gl_FragColor" + past.substr(0, past.size() - 1) + ".a;");
+        fs.replace(at, call.size(), "gl_FragColor = ");
+    }
+    const unsigned prog = program(as == As::Plain ? kQuadVertexShader : kContourVertexShader, fs);
     if (!prog)
-        return Pixels();
+        return false;
     gl<void (*)(unsigned)>("glUseProgram")(prog);
     auto loc = [&](const char *name) {
         return gl<int (*)(unsigned, const char *)>("glGetUniformLocation")(prog, name);
@@ -91,29 +140,50 @@ Pixels draw(const Quad &q, const Contour *c, const float back[4], float opacity)
         set("u_edge", edge, 4, 1);
         set("u_look", look, 2, 1);
     }
-    if (c) {
+    if (as != As::Plain) {
         ContourUniforms u;
-        u.set(*c);
+        u.set(c);
         const ContourPlace p(q.rect, q.turn);
         set("u_ct_edge", u.edge, 4, 12);
         set("u_ct_corner", u.corner, 4, 8);
         set("u_ct_hole", u.hole, 4, 4);
         set("u_ct_look", u.look, 4, 1);
+        set("u_ct_under", u.under, 2, 1);
         set("u_ct_at", p.at, 4, 1);
         set("u_ct_axes", p.axes, 4, 1);
     }
-    gl<void (*)(int, int, int, int)>("glViewport")(0, 0, W, H);
-    gl<void (*)(float, float, float, float)>("glClearColor")(back[0], back[1], back[2], back[3]);
-    gl<void (*)(unsigned)>("glClear")(GL_COLOR_BUFFER_BIT);
-    gl<void (*)(unsigned)>("glEnable")(GL_BLEND);
-    gl<void (*)(unsigned, unsigned, unsigned, unsigned)>("glBlendFuncSeparate")(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
-                                                                                GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    if (as == As::Plain)
+        gl<void (*)(unsigned)>("glDisable")(GL_BLEND);
+    else
+        blending(as == As::Service ? GL_ONE : GL_SRC_ALPHA);
     gl<void (*)(unsigned, unsigned)>("glBindTexture")(GL_TEXTURE_2D, q.texture);
-    const float at[8] = {0, 0, 1, 0, 0, 1, 1, 1};
-    gl<void (*)(unsigned, int, unsigned, unsigned char, int, const void *)>("glVertexAttribPointer")(0, 2, GL_FLOAT, 0,
-                                                                                                    0, at);
-    gl<void (*)(unsigned)>("glEnableVertexAttribArray")(0);
-    gl<void (*)(unsigned, int, int)>("glDrawArrays")(GL_TRIANGLE_STRIP, 0, 4);
+    unit_quad();
+    return true;
+}
+
+/* A picture as large as the panel (rows from the top) laid over it: colour
+ * times by, and 1 - its alpha of what is there. */
+void lay(const Pixels &px, unsigned by)
+{
+    static const unsigned prog = program(kQuadVertexShader, "#version 100\nprecision mediump float;\nuniform sampler2D u_image;\n"
+                                                            "varying vec2 v_uv;\nvoid main() {\n"
+                                                            "    gl_FragColor = texture2D(u_image, v_uv);\n}");
+    const unsigned t = texture(W, H, GL_RGBA, px.data());
+    auto param = gl<void (*)(unsigned, unsigned, int)>("glTexParameteri");
+    param(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+    param(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+    gl<void (*)(unsigned)>("glUseProgram")(prog);
+    float m[16];
+    mvp(Rect{0, 0, (uint32_t)W, (uint32_t)H}, Turn(), m);
+    gl<void (*)(int, int, unsigned char, const float *)>("glUniformMatrix4fv")(
+        gl<int (*)(unsigned, const char *)>("glGetUniformLocation")(prog, "u_mvp"), 1, 0, m);
+    blending(by);
+    unit_quad();
+    gl<void (*)(int, const unsigned *)>("glDeleteTextures")(1, &t);
+}
+
+Pixels read()
+{
     Pixels px((size_t)W * H * 4), out(px.size());
     gl<void (*)(unsigned, int)>("glPixelStorei")(GL_PACK_ALIGNMENT, 1);
     gl<void (*)(int, int, int, int, unsigned, unsigned, void *)>("glReadPixels")(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -121,6 +191,42 @@ Pixels draw(const Quad &q, const Contour *c, const float back[4], float opacity)
     for (int y = 0; y < H; y++)
         std::memcpy(&out[(size_t)y * W * 4], &px[(size_t)(H - 1 - y) * W * 4], (size_t)W * 4);
     return out;
+}
+
+/* What the panel shows without the service: a dial's kinds of pixels side
+ * by side, white as its numbers, its glow, and near black. */
+const Pixels &dial()
+{
+    static Pixels px;
+    if (px.empty())
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const uint8_t kinds[3][3] = {{255, 255, 255}, {196, 62, 12}, {6, 7, 10}};
+                const uint8_t *k = kinds[(x / 22 + y / 18) % 3];
+                px.insert(px.end(), {k[0], k[1], k[2], 255});
+            }
+    return px;
+}
+
+/* A display's three ways to have the scene over the dial. */
+enum class Way { Direct, Premultiplied, Straight };
+const char *const kWays[] = {"direct", "premultiplied", "straight"};
+
+/* q with c over the dial in that way; empty when a shader does not compile. */
+Pixels seen(const Quad &q, const Contour &c, float opacity, Way way)
+{
+    clear();
+    if (way == Way::Direct)
+        lay(dial(), GL_ONE);
+    if (!paint(q, As::Service, c, opacity))
+        return Pixels();
+    Pixels px = read();
+    if (way == Way::Direct)
+        return px;
+    clear();
+    lay(dial(), GL_ONE);
+    lay(px, way == Way::Straight ? GL_SRC_ALPHA : GL_ONE);
+    return read();
 }
 
 /* The panel's outline, its corners rounded, a warning's plate clear. */
@@ -138,36 +244,94 @@ Contour panel()
     return c;
 }
 
-/* q with c over the panel is q alone laid over it by the reference's alpha
- * times opacity, to 2 levels of 255 in every channel. */
+/* The same with a band as BMW's numbers need one. */
+Contour banded(Contour c)
+{
+    c.under = 92;
+    c.cover = 0.35f;
+    c.light = 0.5f;
+    return c;
+}
+
+/* q with c is, in a buffer of its own and seen in each way over the dial,
+ * what the reference makes of q's own pixels: to 2 levels of 255 in every
+ * channel (3 where a buffer of 8 bits is in between). */
 bool as_reference(const char *what, const Quad &q, const Contour &c, float opacity)
 {
-    const float black[4] = {0, 0, 0, 0}, back[4] = {40 / 255.0f, 200 / 255.0f, 90 / 255.0f, 1};
-    const Pixels alone = draw(q, nullptr, black, 1), over = draw(q, &c, back, opacity),
-                 clear = draw(q, &c, black, opacity);
-    if (alone.empty() || over.empty() || clear.empty())
+    clear();
+    if (!paint(q, As::Plain, c, 1))
         return false;
+    const Pixels plain = read();
+    clear();
+    if (!paint(q, As::Service, c, opacity))
+        return false;
+    const Pixels own = read(), ways[] = {seen(q, c, opacity, Way::Direct), seen(q, c, opacity, Way::Premultiplied),
+                                         seen(q, c, opacity, Way::Straight)};
     const Reference ref(c);
-    double colour = 0, alpha = 0;
-    long shown = 0, faded = 0, hidden = 0;
+    double off = 0, by_way[3] = {0, 0, 0};
+    long shown = 0, faded = 0, hidden = 0, banded = 0;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
-            const uint8_t *a = &alone[((size_t)y * W + x) * 4], *o = &over[((size_t)y * W + x) * 4],
-                          *k = &clear[((size_t)y * W + x) * 4];
-            /* a[3]: 255 where the quad is (an edge's fade: less, and its colour with it) */
-            const double by = a[3] / 255.0 * ref.alpha(x + 0.5, y + 0.5) * opacity;
-            alpha = std::max(alpha, std::fabs(k[3] - by * 255));
-            shown += by > 0.996;
-            faded += by > 0.004 && by <= 0.996;
-            hidden += a[3] && by <= 0.004;
-            if (a[3] < 255 && a[3] > 0)
-                continue;
-            for (int i = 0; i < 3; i++)
-                colour = std::max(colour, std::fabs(o[i] - (back[i] * 255 * (1 - by) + a[i] * by)));
+            const size_t at = ((size_t)y * W + x) * 4;
+            const double rgb[3] = {plain[at] / 255.0, plain[at + 1] / 255.0, plain[at + 2] / 255.0};
+            /* the quad's own alpha: 1, less where an edge fades in, 0 where it is not */
+            const double a = plain[at + 3] / 255.0;
+            const Written w = ref.written(x + 0.5, y + 0.5, rgb, a * opacity, q.edge && a < 1);
+            shown += w.a > 0.996;
+            faded += w.a > 0.004 && w.a <= 0.996;
+            hidden += plain[at + 3] && w.a <= 0.004;
+            banded += c.band() && ref.weight(x + 0.5, y + 0.5) > 0.996 && ref.in_band(x + 0.5, y + 0.5, 0) < 0.996;
+            off = std::max(off, std::fabs(own[at + 3] - w.a * 255));
+            for (int i = 0; i < 3; i++) {
+                const double below = dial()[at + i] * (1 - w.a);
+                off = std::max(off, std::fabs(own[at + i] - w.rgb[i] * 255));
+                by_way[0] = std::max(by_way[0], std::fabs(ways[0][at + i] - std::min(255.0, w.rgb[i] * 255 + below)));
+                by_way[1] = std::max(by_way[1], std::fabs(ways[1][at + i] - std::min(255.0, w.rgb[i] * 255 + below)));
+                by_way[2] = std::max(by_way[2], std::fabs(ways[2][at + i] - (w.rgb[i] * w.a * 255 + below)));
+            }
         }
-    std::printf("     %s: %ld px shown, %ld faded, %ld cut off; alpha within %.2f and colour within %.2f of 255\n", what,
-                shown, faded, hidden, alpha, colour);
-    return alpha <= 2 && colour <= 2 && faded && hidden;
+    std::printf("     %s: %ld px shown, %ld faded, %ld cut off, %ld in the band alone; of 255 off by at most %.2f, seen "
+                "direct %.2f, premultiplied %.2f, straight %.2f\n",
+                what, shown, faded, hidden, banded, off, by_way[0], by_way[1], by_way[2]);
+    return off <= 2 && by_way[0] <= 2 && by_way[1] <= 3 && by_way[2] <= 3 && faded && hidden && (banded > 0) == c.band();
+}
+
+/* q with c, which has no band, is what source alpha blending gives: over
+ * the dial and by itself, byte for byte but for the last one's rounding. */
+bool as_source_alpha(const char *what, const Quad &q, const Contour &c, float opacity)
+{
+    long other = 0, all = 0;
+    int most = 0;
+    for (int over = 0; over < 2; over++) {
+        Pixels px[2];
+        for (int i = 0; i < 2; i++) {
+            clear();
+            if (over)
+                lay(dial(), GL_ONE);
+            if (!paint(q, i ? As::SourceAlpha : As::Service, c, opacity))
+                return false;
+            px[i] = read();
+        }
+        for (size_t i = 0; i < px[0].size(); i++) {
+            const int d = std::abs(px[0][i] - px[1][i]);
+            other += d != 0;
+            all++;
+            most = std::max(most, d);
+        }
+    }
+    std::printf("     %s: %ld of %ld bytes other than by source alpha, by at most %d\n", what, other, all, most);
+    return most <= 1;
+}
+
+bool picture(const std::string &path, const Pixels &px)
+{
+    std::FILE *f = std::fopen(path.c_str(), "wb");
+    if (!f)
+        return false;
+    std::fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (size_t i = 0; i < px.size(); i += 4)
+        std::fwrite(&px[i], 1, 3, f);
+    return std::fclose(f) == 0;
 }
 
 }  // namespace
@@ -214,6 +378,33 @@ int main()
        as_reference("packed edge", {kEdgeBlockFragmentShader, block_tex, below, true, Turn()}, c, 1));
     ok("contour GL: while its target fades", as_reference("atlas at 0.4", exact, c, 0.4f));
 
+    const Quad edge{kEdgeAtlasFragmentShader, atlas_tex, below, true, Turn()};
+    const Quad packed_edge{kEdgeBlockFragmentShader, block_tex, below, true, Turn()};
+    const Contour band = banded(c);
+    ok("contour GL: a band: the exact atlas", as_reference("atlas", exact, band, 1));
+    ok("contour GL: a band: the packed blocks", as_reference("blocks", packed, band, 1));
+    ok("contour GL: a band: the atlas's edge", as_reference("edge", edge, band, 1));
+    ok("contour GL: a band: the packed blocks' edge", as_reference("packed edge", packed_edge, band, 1));
+    ok("contour GL: a band: while its target fades", as_reference("atlas at 0.4", exact, band, 0.4f));
+    Contour lit = band;
+    lit.cover = 0;
+    lit.light = 1;
+    ok("contour GL: a band by its width alone", as_reference("cover 0, light 1", exact, lit, 1));
+    lit.under = 240;
+    lit.cover = 1;
+    lit.light = 0;
+    ok("contour GL: the widest, all cover and no light", as_reference("cover 1, light 0", exact, lit, 1));
+
+    ok("contour GL: no band: the atlas as before", as_source_alpha("atlas", exact, c, 1));
+    ok("contour GL: no band: the packed blocks as before", as_source_alpha("blocks", packed, c, 1));
+    ok("contour GL: no band: the atlas's edge as before", as_source_alpha("edge", edge, c, 1));
+    ok("contour GL: no band: the packed blocks' edge as before", as_source_alpha("packed edge", packed_edge, c, 1));
+    ok("contour GL: no band: as before while its target fades", as_source_alpha("atlas at 0.4", exact, c, 0.4f));
+    if (const char *to = std::getenv("CR_PICTURES"))
+        for (Way way : {Way::Direct, Way::Premultiplied, Way::Straight})
+            ok("contour GL: a picture written",
+               picture(std::string(to) + "/contour-band-" + kWays[(int)way] + ".ppm", seen(exact, band, 1, way)));
+
     Contour sharp = c;
     sharp.round = sharp.feather = sharp.hole_feather = 0;
     ok("contour GL: no feather, no radius", as_reference("sharp", exact, sharp, 1));
@@ -233,6 +424,7 @@ int main()
     turned.turn.py = big.h / 2.0f;
     ok("contour GL: a turned and scaled video: the contour stays where it is on the panel",
        as_reference("turned", turned, c, 1));
+    ok("contour GL: and its band with it", as_reference("turned", turned, band, 1));
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }
