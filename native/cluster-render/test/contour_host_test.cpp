@@ -582,6 +582,27 @@ void composites()
     ok("and drawn by itself with it",
        s.state(hosted) == LayerState::Shown && s.masked && !s.whole && s.alpha(960.5f, 300.5f) == 1 && s.alpha(405.5f, 105.5f) == 0);
 
+    /* The same right after a video joined, when a change of who is composed
+     * for a turn or an odd x would wait (Compositor::kRemakeMs). */
+    Rig n;
+    n.theme(kTheme);
+    n.host(kTheme, Contour(), R(400, 100, W, H));
+    n.step();
+    const uint32_t soon = n.video(R(400, 100, W, H));
+    n.run(100);
+    a = n.comp->add_video(kOther, n.panel, n.params(Klass::Content, R(0, 0, 320, 160)), small, n.now, &n.err);
+    n.v(a, kOther)->offer(frame(2).data(), n.now);
+    n.run(100);
+    b = n.comp->add_video(kOther, n.panel, n.params(Klass::Content, R(0, 200, 320, 160)), small, n.now, &n.err);
+    n.v(b, kOther)->offer(frame(3).data(), n.now);
+    n.run(100);
+    const bool joined = n.comp->composite(n.panel) && n.comp->composite(n.panel)->has(soon);
+    n.clear();
+    n.host(kTheme, outline(), R(400, 100, W, H));
+    n.run(100);
+    ok("begun right after a video joined the composite: no wait", joined && n.masked && !n.whole &&
+                                                                      n.state(soon) == LayerState::Shown);
+
     /* No room to leave it: one of the other two cannot be composed either. */
     Rig f;
     f.theme(kTheme);
@@ -650,7 +671,10 @@ void refusals()
     l.clear();
     l.host(kTheme, outline("1,1,5,5"));
     l.step();
-    ok("a change of it refused: not left with half of the new one", !l.whole && !l.masked);
+    int left = 0;   /* a quad with some of the contour's uniforms, or no picture yet */
+    for (const auto &kv : l.g()->shown.quads)
+        left += l.contoured(kv.second.effect);
+    ok("a change of it refused: not left with half of the new one", !l.whole && !l.masked && !left);
 
     Rig e;
     e.gpu.no_contours = true;
