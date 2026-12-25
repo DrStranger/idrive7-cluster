@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour"). */
 /* Host test of the whole service over its socket (service.h, server.h,
  * PROTOCOL.md) with the C++ client (cluster_render/client.h), on fake
  * display backends: the hello; a video layer stalled until its first frame,
@@ -3386,6 +3387,274 @@ static void hosting_from_layers_more()
  * waiting) and themeC (panel, eligible, drawn lower than themeA). themeA
  * hidden, unhosted, or gone: themeC on the same into takes the map, not
  * themeB; themeA back (shown, hosting again) wins again on the panel. */
+/* A producer as waze-on-cluster is: its video on the map's own target, or
+ * moved into the rect of the map's host while there is one, marked. */
+struct FollowingProducer {
+    cr::Client c;
+    Events e;
+    uint32_t video = 0;
+    int made = 0;   /* video layers, over its life */
+    explicit FollowingProducer(const std::string &path) : c("producer", path)
+    {
+        e.wire(c);
+        c.on_host = [this](const cr::Host &h) { follow(h); };
+    }
+    void follow(const cr::Host &h)
+    {
+        if (video)
+            c.drop(video);
+        cr::LayerOptions l;
+        l.target = "map";
+        l.contend = true;
+        if (!h.into.empty() && h.shown) {
+            l = cr::LayerOptions();
+            l.target = h.into;
+            l.hosted = "map";
+            l.x = h.x; l.y = h.y; l.w = h.w; l.h = h.h;
+        }
+        video = c.video(l, cr::VideoOptions());
+        made++;
+        const std::vector<uint8_t> f = atlas(1);
+        c.frame(video, f.data(), f.size(), 1);
+    }
+};
+
+/* A host's contour over the socket (PROTOCOL.md "A host's contour"): the hello's flag;
+ * the contour in the first flush of the moved video, changed in place; a
+ * refusal naming its field, the host in force going on; the theme's client
+ * and the service gone. */
+static void hosting_contours()
+{
+    const std::string hello = "{\"op\":\"hello\",\"app\":\"theme\",\"proto\":1}";
+    const std::string layer = "{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"overlay\","
+                              "\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}";
+    const std::string outline = ",\"contour\":\"144,330 515,108 1405,108 1776,330 1700,560 220,560\"";
+    const std::string look = ",\"contour_round\":40,\"contour_feather\":60";
+    const std::string plate = ",\"contour_holes\":\"700,500,520,220\",\"contour_hole_feather\":20";
+    auto host = [](const std::string &more) {
+        return "{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":0,\"w\":1632,\"h\":720" + more + "}";
+    };
+    {
+        Rig old;
+        old.gpu.no_contours = true;
+        old.start();
+        Raw t(old.path);
+        t.send(hello);
+        old.pump(20);
+        t.send(layer);
+        t.send(host(""));
+        t.send(host(outline));
+        old.pump(20);
+        ok("contour: a display without them (iDrive 8): not in the hello, refused, the host before it goes on",
+           t.events().find("\"ev\":\"hello\"") != std::string::npos && t.in.find("\"host_contour\"") == std::string::npos &&
+               t.in.find("\"reason\":\"contour is not drawn on this display\",\"field\":\"contour\"") != std::string::npos &&
+               t.in.find("\"kept\":1") != std::string::npos &&
+               has(old.svc->server().status_text(old.now), "theme hosts map from its layers on panel at 1632x720+144+0"));
+    }
+    {
+        Rig no;
+        no.gpu.reject = "contour_alpha";
+        no.start();
+        Raw t(no.path);
+        t.send(hello);
+        no.pump(20);
+        t.send(layer);
+        t.send(host(",\"contour_holes\":\"1,2,3,4\""));
+        no.pump(20);
+        ok("contour: the display refuses the shaders: 0 in the hello, and refused with none in force",
+           t.events().find("\"host_contour\":0") != std::string::npos &&
+               t.in.find("contour_holes is not drawn on this display") != std::string::npos &&
+               t.in.find("\"kept\":0") != std::string::npos);
+    }
+
+    Rig r;
+    int whole = 0, masked = 0, none = 0;   /* the panel's flushes with the map's video drawn so */
+    std::vector<int> quads;
+    std::vector<float> hole;
+    auto watch = [&](const FakeGraph &g) {
+        if (g.name != "panel")
+            return;
+        quads.clear();
+        for (int id : g.visible()) {
+            const FakeQuad &q = g.shown.quads.at(id);
+            if (!q.textures.count("u_image") || q.uniforms.at("u_opacity")[0] <= 0)
+                continue;
+            quads.push_back(id);
+            const bool with = r.gpu.effects.at(q.effect).find("contour_alpha") != std::string::npos &&
+                              q.uniforms.count("u_ct_edge") && q.uniforms.count("u_ct_hole");
+            hole = with ? q.uniforms.at("u_ct_hole") : std::vector<float>();
+            (with ? masked : whole)++;
+        }
+        none += quads.empty();
+    };
+    r.gpu.watch = watch;
+    FollowingProducer p(r.path);
+    r.clients = {&p.c};
+    r.pump(20);
+    p.follow(cr::Host());
+    r.pump(1500);
+    ok("contour: the producer's map on its own target", p.e.layer[p.video] == "shown" && p.e.target["map"] == "shown");
+    std::unique_ptr<Raw> t(new Raw(r.path));
+    t->send(hello);
+    r.pump(20);
+    ok("contour: in the hello", t->events().find("\"host_contour\":1") != std::string::npos);
+    t->send(layer);
+    r.pump(1500);
+    whole = masked = 0;
+    t->send(host(outline + look));
+    r.pump(2500);
+    ok("contour: the producer moved in: shown with it, and in no flush without it",
+       p.e.layer[p.video] == "shown" && p.e.target["map"] == "idle" && masked > 0 && !whole);
+    ok("contour: the status says so", has(r.svc->server().status_text(r.now), "its contour 6 corners (round 40, feather 60)"));
+
+    /* Live: the producer is told nothing, the same layer and quads. */
+    const std::vector<int> before = quads;
+    const int made = p.made;
+    const std::vector<float> open = hole;
+    none = 0;
+    t->send(host(outline + look + plate));
+    r.pump(5);
+    ok("contour: a hole in the next flush, on the same quads", quads == before && !hole.empty() && hole != open);
+    t->send(host(outline + look));
+    r.pump(5);
+    ok("contour: and closed", quads == before && hole == open);
+    for (int i = 0; i < 30; i++) {
+        t->send(host(outline + ",\"contour_feather\":" + std::to_string(i * 8)));
+        r.pump(15);
+    }
+    ok("contour: thirty more: the producer's layer the same, never without the picture or its contour",
+       p.made == made && quads == before && !none && !whole);
+    t->send(host(outline + look));
+    r.pump(20);
+
+    /* Refused: the field named, nothing changed. */
+    const std::string status = r.svc->server().status_text(r.now);
+    const std::string line = status.substr(status.find("theme hosts map"), 200);
+    struct Bad {
+        const char *field, *more;
+    };
+    const std::vector<Bad> bad = {
+        {"contour", ",\"contour\":\"1,1 5,5\""},
+        {"contour", ",\"contour\":\"0,0 100,0 50,20 100,100 0,100\""},
+        {"contour", ",\"contour\":\"0,0 100,0 100\""},
+        {"contour", ",\"contour\":7"},
+        {"contour_round", ",\"contour\":\"0,0 100,0 50,90\",\"contour_round\":401"},
+        {"contour_feather", ",\"contour\":\"0,0 100,0 50,90\",\"contour_feather\":-1"},
+        {"contour_feather", ",\"contour\":\"0,0 100,0 50,90\",\"contour_feather\":\"wide\""},
+        {"contour_hole_feather", ",\"contour_hole_feather\":81"},
+        {"contour_holes", ",\"contour_holes\":\"1,2,3\""},
+        {"contour_holes", ",\"contour_holes\":\"1,2,3,4 1,2,3,4 1,2,3,4 1,2,3,4 1,2,3,4\""},
+    };
+    int named = 0;
+    for (const Bad &b : bad) {
+        t->events();
+        t->in.clear();
+        t->send(host(b.more));
+        r.pump(10);
+        const std::string e = t->events();
+        const bool good = e.find("\"ev\":\"error\",\"op\":\"host\",\"ref\":0,\"target\":\"map\",\"into\":\"panel\"") !=
+                              std::string::npos &&
+                          e.find(std::string("\"reason\":\"") + b.field + " ") != std::string::npos &&
+                          e.find(std::string("\"field\":\"") + b.field + "\"") != std::string::npos &&
+                          e.find("\"kept\":1") != std::string::npos;
+        named += good;
+        if (!good)
+            std::printf("     %s: %s\n", b.more, e.c_str());
+    }
+    const std::string after = r.svc->server().status_text(r.now);
+    ok("contour: ten bad ones: each refused by the field's name", named == (int)bad.size());
+    ok("contour: and the host in force as it was", after.find(line) != std::string::npos && p.made == made && quads == before &&
+                                                       hole == open && !whole);
+
+    /* Another client's host in its place, without one; then the theme's. */
+    {
+        Raw other(r.path);
+        other.send("{\"op\":\"hello\",\"app\":\"other\",\"proto\":1}");
+        other.send("{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"alert\","
+                   "\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}");
+        other.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":700,\"y\":160,\"w\":560,\"h\":400}");
+        r.pump(1000);
+        ok("contour: another client drawing over the theme hosts without one: the map whole in its rect",
+           p.c.hosts["map"].x == 700 && whole > 0 && hole.empty() && p.e.layer[p.video] == "shown");
+        whole = 0;
+    }
+    r.pump(1000);
+    ok("contour: that client gone: the theme's host again, with its contour and never without",
+       p.c.hosts["map"].x == 144 && !whole && hole == open && p.e.layer[p.video] == "shown");
+
+    /* The theme's client dies: the video still in the panel keeps it. */
+    whole = masked = 0;
+    t.reset();
+    r.pump(1500);
+    ok("contour: the theme's client gone: the producer back on its own target, whole on the panel in no flush",
+       !p.c.hosts.count("map") && p.e.target["map"] == "shown" && !whole);
+
+    /* The service restarted under both. */
+    t.reset(new Raw(r.path));
+    t->send(hello);
+    t->send(layer);
+    t->send(host(outline + look));
+    r.pump(1500);
+    whole = masked = 0;
+    r.svc.reset();
+    t.reset();
+    r.pump(300);
+    r.start();
+    t.reset(new Raw(r.path));
+    r.pump(20);
+    t->send(hello);
+    t->send(layer);
+    t->send(host(outline + look));
+    r.pump(6000);
+    ok("contour: the service restarted, the theme and the producer back: with it, and in no flush without it",
+       masked > 0 && !whole && hole == open && p.c.hosts.count("map") && p.e.layer[p.video] == "shown");
+}
+
+/* The same for a scene's host. */
+static void hosting_contours_from_a_scene()
+{
+    char tmpl[] = "/tmp/crs-service-contour-XXXXXX";
+    const std::string root = mkdtemp(tmpl) ? tmpl : "/nonexistent";
+    const std::string gauge = written(root + "/gauge.scene", kGaugeScene);
+    Rig r;
+    r.sc.targets[1].scene_files = true;
+    r.sc.scene_files.root = root;
+    r.sc.scene_files.owner = getuid();
+    r.start();
+    int whole = 0, masked = 0;
+    r.gpu.watch = [&](const FakeGraph &g) {
+        for (const auto &kv : g.shown.quads) {
+            const FakeQuad &q = kv.second;
+            if (g.name == "panel" && q.visible && q.textures.count("u_image") && q.uniforms.at("u_opacity")[0] > 0)
+                (r.gpu.effects.at(q.effect).find("contour_alpha") != std::string::npos ? masked : whole)++;
+        }
+    };
+    FollowingProducer p(r.path);
+    r.clients = {&p.c};
+    r.pump(20);
+    p.follow(cr::Host());
+    Raw t(r.path);
+    t.send("{\"op\":\"hello\",\"app\":\"design\",\"proto\":1}");
+    t.send("{\"op\":\"scene\",\"ref\":3,\"target\":\"panel\",\"file\":\"" + gauge + "\",\"sha256\":\"" + sha256_file(gauge) +
+           "\",\"layers\":1}");
+    const std::string at = "{\"op\":\"host\",\"ref\":3,\"target\":\"map\",\"x\":144,\"y\":0,\"w\":1632,\"h\":720";
+    r.pump(1500);
+    t.send(at + ",\"contour\":\"300,100 1600,100 960,700\",\"contour_feather\":30}");
+    r.pump(1500);
+    ok("contour: a scene's host: the producer's video with it, in no flush without it",
+       p.c.hosts.count("map") && p.e.layer[p.video] == "shown" && masked > 0 && !whole);
+    ok("contour: the status says so for a scene", has(r.svc->server().status_text(r.now), "its contour 3 corners (round 0, feather 30)"));
+    t.send(at + ",\"contour\":\"300,100 1600,100 960,700\",\"contour_round\":\"x\"}");
+    r.pump(50);
+    ok("contour: a bad one refused by its field, the scene's host in force",
+       t.events().find("\"field\":\"contour_round\",\"value\":\"x\",\"kept\":1") != std::string::npos &&
+           p.c.hosts.count("map") && !whole);
+    t.send("{\"op\":\"unhost\",\"ref\":3,\"target\":\"map\"}");
+    t.send("{\"op\":\"drop\",\"ref\":3}");
+    r.pump(1500);
+    ok("contour: the scene gone: whole on the panel in no flush", !whole && p.e.target["map"] == "shown");
+}
+
 static void holding_into()
 {
     Rig r;
@@ -5597,6 +5866,8 @@ int main()
     layers_and_hosting();
     hosting_from_layers();
     hosting_from_layers_more();
+    hosting_contours();
+    hosting_contours_from_a_scene();
     holding_into();
     preload();
     others_fps();

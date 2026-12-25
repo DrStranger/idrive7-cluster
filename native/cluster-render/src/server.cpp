@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
 #include "server.h"
 
 #include "curves.h"
@@ -25,6 +26,9 @@
 namespace crs {
 
 namespace {
+
+/* The most of a refused value sent back: any contour a client writes. */
+const size_t kRefusedValue = 512;
 
 /* CLOCK_BOOTTIME, which goes on through a suspend; the loop's clock does
  * not. */
@@ -431,6 +435,24 @@ bool animation_fields(const cr::Json &j, bool of_value, Animation *a, double *an
         *err = "a uniform's animation needs its name";
         return false;
     }
+    return true;
+}
+
+/* A host message's contour fields into *c; false with *field, the one
+ * refused, and *err, which begins with its name. */
+bool host_contour(const cr::Json &j, Contour *c, const char **field, std::string *err)
+{
+    std::string why;
+    if (!contour_points(str(j, *field = "contour"), c, &why) ||
+        !contour_holes(str(j, *field = "contour_holes"), c, &why)) {
+        *err = std::string(*field) + " " + why;
+        return false;
+    }
+    if (!fnum(j, *field = "contour_round", 0, Contour::kMaxRound, &c->round, err) ||
+        !fnum(j, *field = "contour_feather", 0, Contour::kMaxFeather, &c->feather, err) ||
+        !fnum(j, *field = "contour_hole_feather", 0, Contour::kMaxHoleFeather, &c->hole_feather, err))
+        return false;
+    *field = nullptr;
     return true;
 }
 
@@ -1316,7 +1338,8 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
             if (t.follows.empty())
                 targets += (targets.empty() ? "" : ",") + t.name + ":" + std::to_string(t.width) + "x" +
                            std::to_string(t.height);
-        send(c, cr::json_object({{"ev", cr::json_quote("hello")},
+        std::vector<std::pair<std::string, std::string>> hello = {
+                                 {"ev", cr::json_quote("hello")},
                                  {"proto", std::to_string(cr::kProtocolVersion)},
                                  {"backend", cr::json_quote(backend_)},
                                  {"targets", cr::json_quote(targets)},
@@ -1347,7 +1370,10 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"shm_frames", "1"},
                                  {"bin_slot", "1"},
 #endif
-                             }));
+                             };
+        if (comp_->has_contours())   /* iDrive 7's display; no key on one without them */
+            hello.push_back({"host_contour", comp_->contours() ? "1" : "0"});
+        send(c, cr::json_object(hello));
         c.target_sent.clear();
         c.fps_cap_sent = 0;
         c.host_sent.clear();
@@ -2002,10 +2028,12 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
     /* A refusal names the target (and into), and ends what this scene, or
      * this client's layers from any into, hosted of it: the client forgets
      * it too. */
-    auto refuse = [&](const std::string &why) {
-        if (known && from_layers)
+    auto refuse = [&](const std::string &why, const char *field = nullptr) {
+        /* a contour refused (field) ends nothing: the host in force stays,
+         * and the event says whether there is one (kept) */
+        if (!field && known && from_layers)
             comp_->unhost_layers(c.id, hosted);
-        else if (known && scene)
+        else if (!field && known && scene)
             comp_->unhost(c.id, scene, hosted);
         std::vector<std::pair<std::string, std::string>> kv = {{"ev", cr::json_quote("error")},
                                                                {"op", cr::json_quote("host")},
@@ -2014,6 +2042,13 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
         if (from_layers)
             kv.push_back({"into", cr::json_quote(str(j, "into"))});
         kv.push_back({"reason", cr::json_quote(why)});
+        if (field) {
+            kv.push_back({"field", cr::json_quote(field)});
+            kv.push_back({"value", cr::json_quote(str(j, field).substr(0, kRefusedValue))});
+            const bool kept = from_layers ? comp_->layer_hosts().count(std::make_pair(hosted, c.id)) != 0
+                                          : comp_->hosts(scene, hosted);
+            kv.push_back({"kept", kept ? "1" : "0"});
+        }
         send(c, cr::json_object(kv));
     };
     const int into = from_layers ? slots_->index(str(j, "into")) : -1;
@@ -2057,6 +2092,15 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
             return;
         }
     Host h;
+    const char *field = nullptr;
+    if (!host_contour(j, &h.contour, &field, &err) || (h.contour.on() && !comp_->contours())) {
+        if (!field) {
+            field = h.contour.points.empty() ? "contour_holes" : "contour";
+            err = std::string(field) + " is not drawn on this display";
+        }
+        refuse(err, field);
+        return;
+    }
     h.rect = Rect{(int32_t)v[0], (int32_t)v[1], (uint32_t)v[2], (uint32_t)v[3]};
     h.src = Rect{(int32_t)v[4], (int32_t)v[5], (uint32_t)v[6], (uint32_t)v[7]};
     h.shown = v[8] != 0;
@@ -2111,6 +2155,8 @@ std::string Server::layer_host_text(int hosted, uint64_t owner) const
                       h.edge.bottom, h.edge.fade, h.edge.dim, h.edge.blur);
         text += b;
     }
+    if (h.contour.on())
+        text += ", its contour " + contour_text(h.contour);
     if (lh.live)
         text += "; live";
     else if (!lh.why.empty())
