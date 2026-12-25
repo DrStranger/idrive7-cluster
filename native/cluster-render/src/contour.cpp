@@ -208,8 +208,13 @@ std::string contour_text(const Contour &c)
     char b[96];
     std::string text;
     if (!c.points.empty()) {
-        std::snprintf(b, sizeof b, "%zu corners (round %g, feather %g)", c.points.size(), c.round, c.feather);
+        std::snprintf(b, sizeof b, "%zu corners (round %g, feather %g", c.points.size(), c.round, c.feather);
         text = b;
+        if (c.band()) {
+            std::snprintf(b, sizeof b, ", under %g at cover %g and light %g", c.under, c.cover, c.light);
+            text += b;
+        }
+        text += ")";
     }
     if (!c.holes.empty()) {
         std::snprintf(b, sizeof b, "%s%zu hole%s (feather %g)", text.empty() ? "" : ", ", c.holes.size(),
@@ -263,8 +268,10 @@ void ContourUniforms::set(const Contour &c)
     }
     look[0] = (float)round;
     look[1] = 1.0f / std::max(1.0f, c.feather);
-    look[2] = 1.0f / std::max(1.0f, c.hole_feather);
-    look[3] = 0;
+    look[2] = c.holes.empty() ? 0 : 1.0f / std::max(1.0f, c.hole_feather);
+    look[3] = c.band() ? 1.0f / std::max(1.0f, c.under) : 0;
+    under[0] = c.band() ? c.cover : 1;
+    under[1] = c.band() ? c.light : 1;
 }
 
 ContourPlace::ContourPlace(const Rect &r, const Turn &t)
@@ -312,12 +319,23 @@ void main() {
 
 namespace {
 
-/* contour.h's alpha. contour_corners() is the greatest D^2 of four corners,
- * a their edges' distances and b the next edges'; only pixels outside the
- * inner polygon, the outline's rim, work it out. */
-const char *const kContourAlpha = R"(uniform vec4 u_ct_corner[8];
+/* contour.h's picture. contour_corners() is the greatest D^2 of four
+ * corners, a their edges' distances and b the next edges'; only pixels
+ * outside the inner polygon, the outline's rim, work it out, and only a
+ * contour with holes the distance to them.
+ *
+ * contour_pixel() takes a pixel as the shader without a contour writes it,
+ * straight alpha, and returns it as contour.h says. past is below 0 where an
+ * edge fades in over the picture's own rows: there both are drawn, and the
+ * picture gives way by the edge's alpha only, so the edge brings no more
+ * colour than that (else the rows would be brighter than either).
+ *
+ * The distances need highp; what is made of them are parts of 1, for which
+ * mediump is enough (contour_test: under a level of 255). */
+const char *const kContourPixel = R"(uniform vec4 u_ct_corner[8];
 uniform vec4 u_ct_hole[4];
 uniform vec4 u_ct_look;
+uniform mediump vec2 u_ct_under;
 varying vec2 v_ct_p;
 varying vec4 v_ct_a;
 varying vec4 v_ct_b;
@@ -330,7 +348,7 @@ vec4 contour_corners(vec4 a, vec4 b, vec4 by_sin, vec4 by_tan) {
     m = max(m, 0.0);
     return m * m + t * t;
 }
-float contour_alpha() {
+mediump vec4 contour_pixel(mediump vec4 c, float past) {
     float d = contour_most(max(max(v_ct_a, v_ct_b), max(v_ct_c, v_ct_d)));
     if (d > 0.0) {
         vec4 m = contour_corners(v_ct_a, vec4(v_ct_a.yzw, v_ct_b.x), u_ct_corner[0], u_ct_corner[4]);
@@ -339,12 +357,20 @@ float contour_alpha() {
         m = max(m, contour_corners(v_ct_d, vec4(v_ct_d.yzw, v_ct_a.x), u_ct_corner[3], u_ct_corner[7]));
         d = sqrt(contour_most(m));
     }
-    float t = clamp((u_ct_look.x - d) * u_ct_look.y, 0.0, 1.0);
-    vec4 hx = max(abs(v_ct_p.x - u_ct_hole[0]) - u_ct_hole[2], 0.0);
-    vec4 hy = max(abs(v_ct_p.y - u_ct_hole[1]) - u_ct_hole[3], 0.0);
-    float h = sqrt(-contour_most(-(hx * hx + hy * hy)));
-    float k = clamp(h * u_ct_look.z, 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t) * k * k * (3.0 - 2.0 * k);
+    vec2 t = clamp((u_ct_look.x - d) * u_ct_look.yw, 0.0, 1.0);
+    t *= t * (3.0 - 2.0 * t);
+    float w = t.x;
+    if (u_ct_look.z > 0.0) {
+        vec4 hx = max(abs(v_ct_p.x - u_ct_hole[0]) - u_ct_hole[2], 0.0);
+        vec4 hy = max(abs(v_ct_p.y - u_ct_hole[1]) - u_ct_hole[3], 0.0);
+        float k = clamp(sqrt(-contour_most(-(hx * hx + hy * hy))) * u_ct_look.z, 0.0, 1.0);
+        w *= k * k * (3.0 - 2.0 * k);
+    }
+    mediump float by = w * c.a;
+    mediump vec2 most = u_ct_under + (1.0 - u_ct_under) * t.y;
+    mediump float peak = max(max(c.r, c.g), max(max(c.b, most.y), 0.004));
+    mediump float lit = most.y / peak;
+    return vec4(c.rgb * (past < 0.0 ? lit * most.x : lit), most.x) * by;
 }
 )";
 
@@ -352,15 +378,25 @@ float contour_alpha() {
 
 std::string contour_shader(const char *fs)
 {
-    const std::string main = "void main()", alpha = "u_opacity);", past = "u_opacity * contour_alpha());";
+    const std::string main = "void main()", out = "gl_FragColor = ", colour = out + "vec4(", end = "u_opacity);\n}";
     std::string s(fs);
-    const size_t last = s.rfind(alpha), body = s.find(main);
-    if (body == std::string::npos || last == std::string::npos || last < body ||
-        s.substr(last + alpha.size()) != "\n}" || s.find("precision highp float;") > body)
+    const size_t body = s.find(main), last = s.rfind(colour), semicolon = s.size() - 3;
+    if (body == std::string::npos || last == std::string::npos || last < body || s.size() < end.size() ||
+        s.compare(s.size() - end.size(), end.size(), end) != 0 || s.find(';', last) != semicolon ||
+        s.find("precision highp float;") > body)
         return std::string();
-    s.replace(last, alpha.size(), past);
-    s.insert(body, kContourAlpha);
+    /* d: an edge shader's distance past the picture (video_layer.cpp) */
+    s.insert(semicolon, s.find("uniform vec4 u_edge;") < body ? ", d)" : ", 0.0)");
+    s.insert(last + out.size(), "contour_pixel(");
+    s.insert(body, kContourPixel);
     return s;
+}
+
+bool contour_blend(Graph *g, int quad)
+{
+    PartLook look = quad_look();
+    look.blend = Blend::Premultiplied;
+    return g->style(quad, look);
 }
 
 bool contour_quad(Graph *g, int quad, const ContourUniforms &u)
@@ -368,7 +404,7 @@ bool contour_quad(Graph *g, int quad, const ContourUniforms &u)
     return g->uniform_array(quad, "u_ct_edge", UniformType::Vec4, u.edge, 12) &&
            g->uniform_array(quad, "u_ct_corner", UniformType::Vec4, u.corner, 8) &&
            g->uniform_array(quad, "u_ct_hole", UniformType::Vec4, u.hole, 4) &&
-           g->uniform(quad, "u_ct_look", u.look, 4);
+           g->uniform(quad, "u_ct_look", u.look, 4) && g->uniform(quad, "u_ct_under", u.under, 2);
 }
 
 bool contour_place(Graph *g, int quad, const ContourPlace &p)

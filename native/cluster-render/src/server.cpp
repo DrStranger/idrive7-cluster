@@ -450,7 +450,10 @@ bool host_contour(const cr::Json &j, Contour *c, const char **field, std::string
     }
     if (!fnum(j, *field = "contour_round", 0, Contour::kMaxRound, &c->round, err) ||
         !fnum(j, *field = "contour_feather", 0, Contour::kMaxFeather, &c->feather, err) ||
-        !fnum(j, *field = "contour_hole_feather", 0, Contour::kMaxHoleFeather, &c->hole_feather, err))
+        !fnum(j, *field = "contour_hole_feather", 0, Contour::kMaxHoleFeather, &c->hole_feather, err) ||
+        !fnum(j, *field = "contour_under", 0, Contour::kMaxUnder, &c->under, err) ||
+        !fnum(j, *field = "contour_under_cover", 0, 1, &c->cover, err) ||
+        !fnum(j, *field = "contour_under_light", 0, 1, &c->light, err))
         return false;
     *field = nullptr;
     return true;
@@ -1372,7 +1375,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
 #endif
                              };
         if (comp_->has_contours())   /* iDrive 7's display; no key on one without them */
-            hello.push_back({"host_contour", comp_->contours() ? "1" : "0"});
+            hello.push_back({"host_contour", comp_->contours() ? "2" : "0"});   /* 1: one without contour_under */
         send(c, cr::json_object(hello));
         c.target_sent.clear();
         c.fps_cap_sent = 0;

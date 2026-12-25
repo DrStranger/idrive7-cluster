@@ -12,6 +12,11 @@
  * - what the numbers promise: 0 on the outline and outside it, 1 from the
  *   feather in, rounding that leaves straight sides where they are and never
  *   makes the picture vanish;
+ * - the band in which the picture lies under what is below it: its colour
+ *   and alpha against the reference over covers, lights and colours; what it
+ *   leaves of what is below; no band, or none left of it past its end, the
+ *   picture at source alpha to the last bit; the shaders' mediump part in
+ *   the least precision mediump may have;
  * - a quad's place on the target, turned and scaled as the renderer does;
  * - the shaders with a contour made from the four without, which stay byte
  *   for byte what they were, and one of another form refused. */
@@ -38,7 +43,7 @@ void ok(const char *what, bool good)
 }
 
 Contour of(const std::string &points, float round = 0, float feather = 0, const std::string &holes = "",
-           float hole_feather = 0)
+           float hole_feather = 0, float under = 0, float cover = 0, float light = 1)
 {
     Contour c;
     std::string err;
@@ -47,6 +52,9 @@ Contour of(const std::string &points, float round = 0, float feather = 0, const 
     c.round = round;
     c.feather = feather;
     c.hole_feather = hole_feather;
+    c.under = under;
+    c.cover = cover;
+    c.light = light;
     return c;
 }
 
@@ -128,6 +136,20 @@ void parsing()
            of(kPanel, 5, 6, "1,1,5,5") != of(kPanel, 5, 6));
     ok("in words", contour_text(of(kPanel, 40, 60, "700,572,520,128", 12)) ==
                        "16 corners (round 40, feather 60), 1 hole (feather 12)");
+    const std::string hole1 = "700,572,520,128";
+    ok("a band in words, none where there is no outline or no width",
+       contour_text(of(kPanel, 40, 22, "", 0, 92, 0.35f, 0.5f)) ==
+               "16 corners (round 40, feather 22, under 92 at cover 0.35 and light 0.5)" &&
+           contour_text(of(kPanel, 40, 22, "", 0, 0, 0.35f, 0.5f)) == "16 corners (round 40, feather 22)" &&
+           contour_text(of("", 0, 0, hole1, 12, 92, 0.35f, 0.5f)) == "1 hole (feather 12)");
+    const Contour band = of(kPanel, 5, 6, hole1, 7, 92, 0.35f, 0.5f);
+    ok("a band makes no contour of nothing; with one, each of its three counts",
+       !of("", 0, 0, "", 0, 92, 0.35f, 0.5f).on() && band == of(kPanel, 5, 6, hole1, 7, 92, 0.35f, 0.5f) &&
+           band != of(kPanel, 5, 6, hole1, 7) && band != of(kPanel, 5, 6, hole1, 7, 91, 0.35f, 0.5f) &&
+           band != of(kPanel, 5, 6, hole1, 7, 92, 0.3f, 0.5f) && band != of(kPanel, 5, 6, hole1, 7, 92, 0.35f, 0.6f));
+    ok("cover and light without a band, or a band without an outline, draw the same as none",
+       of(kPanel, 5, 6) == of(kPanel, 5, 6, "", 0, 0, 0.35f, 0.5f) &&
+           of("", 0, 0, hole1, 7) == of("", 0, 0, hole1, 7, 92, 0.35f, 0.5f));
 }
 
 /* The greatest difference between the shaders' alpha and the reference's
@@ -271,6 +293,116 @@ void promises()
        shader_alpha(u, 0.5f, 0.5f) == 1 && shader_alpha(u, 1919.5f, 719.5f) == 1 && shader_alpha(u, 900, 600) == 0);
 }
 
+const float kColours[][3] = {{1, 1, 1}, {0, 0, 0}, {0.94f, 0.95f, 0.96f}, {0.12f, 0.16f, 0.22f}, {0.1f, 0.4f, 1},
+                             {1, 0.45f, 0}, {0.5f, 0.5f, 0.5f}, {0.002f, 0.001f, 0}};
+
+/* The greatest difference, in levels of 255, between the shaders' pixels
+ * and the reference's over the area around the outline. */
+double worst_pixel(const Contour &c, float opacity, float past, double step, float (*m)(float) = exactly)
+{
+    ContourUniforms u;
+    u.set(c);
+    const Reference ref(c);
+    double most = 0;
+    for (double y = 0.5; y < 720; y += step)
+        for (double x = 0.5; x < 1920; x += step)
+            for (const float *rgb : kColours) {
+                const float in[4] = {rgb[0], rgb[1], rgb[2], opacity};
+                const double is[3] = {rgb[0], rgb[1], rgb[2]};
+                float out[4];
+                shader_pixel(u, (float)x, (float)y, in, past, out, m);
+                const Written w = ref.written(x, y, is, opacity, past < 0);
+                most = std::max(most, std::fabs(out[3] - w.a) * 255);
+                for (int i = 0; i < 3; i++)
+                    most = std::max(most, std::fabs(out[i] - w.rgb[i]) * 255);
+            }
+    return most;
+}
+
+void bands()
+{
+    double most = 0;
+    int n = 0;
+    for (float under : {1.f, 30.f, 92.f, 240.f})
+        for (float cover : {0.f, 0.35f, 1.f})
+            for (float light : {0.f, 0.5f, 1.f})
+                for (float feather : {0.f, 22.f, 120.f}) {
+                    const Contour c = of(kPanel, 40, feather, n % 2 ? "700,572,520,128" : "", 20, under, cover, light);
+                    const double d = worst_pixel(c, n % 3 ? 1 : 0.4f, n % 5 ? 0 : -1, 23);
+                    if (d > 1)
+                        std::printf("     under %g cover %g light %g feather %g: %.2f\n", under, cover, light, feather, d);
+                    most = std::max(most, d);
+                    n++;
+                }
+    std::printf("     %d bands: at most %.3f levels of 255 from the reference\n", n, most);
+    ok("the band: the reference's colour and alpha", n == 108 && most < 1);
+
+    /* What the fields say, on the straight left side of a box. */
+    const char *const box = "100,50 900,50 900,650 100,650";
+    ContourUniforms u;
+    u.set(of(box, 0, 1, "", 0, 100, 0.35f, 0.5f));
+    auto at = [&](float x, float r, float g, float b, float a = 1) {
+        const float in[4] = {r, g, b, a};
+        std::vector<float> out(4);
+        shader_pixel(u, x, 350, in, 0, out.data());
+        return out;
+    };
+    auto is = [](const std::vector<float> &p, double r, double g, double b, double a, double by = 0.004) {
+        return std::fabs(p[0] - r) < by && std::fabs(p[1] - g) < by && std::fabs(p[2] - b) < by && std::fabs(p[3] - a) < by;
+    };
+    ok("just inside the outline: a white picture at the band's light, with the band's cover",
+       is(at(101, 1, 1, 1), 0.5, 0.5, 0.5, 0.35));
+    ok("half way in: half way up to 1, both", is(at(150, 1, 1, 1), 0.75, 0.75, 0.75, 0.675));
+    ok("from the band's width in: the picture over what is below", is(at(200, 1, 1, 1), 1, 1, 1, 1, 1e-6));
+    ok("a darker picture is not changed, only its cover", is(at(101, 0.2f, 0.3f, 0.45f), 0.2, 0.3, 0.45, 0.35));
+    ok("a bright colour is dimmed, its hue kept", is(at(101, 1, 0.4f, 0), 0.5, 0.2, 0, 0.35));
+    ok("black stays black, and covers no more", is(at(101, 0, 0, 0), 0, 0, 0, 0.35) && at(101, 0, 0, 0)[0] == 0);
+    ok("on the outline and outside: nothing, of colour as of alpha",
+       is(at(100, 1, 1, 1), 0, 0, 0, 0, 1e-6) && is(at(40, 1, 1, 1), 0, 0, 0, 0, 1e-6));
+    ok("the picture's opacity takes both", is(at(101, 1, 1, 1, 0.4f), 0.2, 0.2, 0.2, 0.14));
+    u.set(of(box, 0, 1, "300,300,50,100", 0, 400, 0.35f, 0.5f));
+    ok("a hole in the band: nothing of the picture there", is(at(320, 1, 1, 1), 0, 0, 0, 0, 1e-6));
+    u.set(of(box, 0, 1, "", 0, 100, 0, 1));
+    ok("the fields left out: the picture as bright as it is, its cover from 0", is(at(101, 1, 1, 1), 1, 1, 1, 0));
+
+    /* A white number of the display's own under a white picture at the
+     * outline: as seen where the display adds the picture's colour, and
+     * where it takes it by the alpha once more. */
+    u.set(of(box, 0, 1, "", 0, 100, 0.35f, 0.5f));
+    const std::vector<float> w = at(101, 1, 1, 1);
+    const double number = std::min(1.0, w[0] + 1.0 * (1 - w[3])), ground = w[0];
+    const double number2 = w[0] * w[3] + 1.0 * (1 - w[3]), ground2 = w[0] * w[3];
+    ok("a white number under a white picture, its colour added: white on grey", number == 1 && ground < 0.504);
+    ok("taken by its alpha once more: still bright, and not on black", number2 > 0.8 && ground2 > 0.17);
+
+    /* No band is the contour as it was: straight alpha, by the bit. */
+    int same = 0, all = 0;
+    const Contour none[] = {of(kPanel, 40, 60), of(kPanel, 40, 60, "700,572,520,128", 20), of(kPanel, 0, 0),
+                            of(kPanel, 40, 60, "", 0, 0, 0.35f, 0.5f), of("", 0, 0, "700,572,520,128", 20, 92, 0.35f, 0.5f)};
+    for (const Contour &c : none) {
+        u.set(c);
+        for (float y = 0.5f; y < 720; y += 13)
+            for (float x = 0.5f; x < 1920; x += 13)
+                for (const float *rgb : kColours) {
+                    const float in[4] = {rgb[0], rgb[1], rgb[2], 0.8f};
+                    float out[4];
+                    shader_pixel(u, x, y, in, x > 900 ? -1 : 0, out);
+                    all++;
+                    same += out[0] == rgb[0] * out[3] && out[1] == rgb[1] * out[3] && out[2] == rgb[2] * out[3];
+                }
+    }
+    ok("no band: the colour by its alpha and nothing else, an edge's too, to the last bit", all > 300000 && same == all);
+
+    /* GLSL ES promises mediump 10 bits: what that costs. */
+    double coarse = 0;
+    for (float light : {0.f, 0.5f, 1.f})
+        for (float past : {0.f, -1.f})
+            coarse = std::max(coarse, worst_pixel(of(kPanel, 40, 22, "", 0, 92, 0.35f, light), 1, past, 11, mediump10));
+    const double coarse0 = worst_pixel(of(kPanel, 40, 60), 1, 0, 11, mediump10);
+    std::printf("     mediump of 10 bits: at most %.3f levels of 255 from the reference, %.3f with no band\n", coarse, coarse0);
+    ok("in the least precise mediump there may be: under a level of 255", coarse < 1 && coarse0 < 1);
+}
+
 void places()
 {
     auto at = [](const ContourPlace &p, double u, double v) {
@@ -303,28 +435,40 @@ void shaders()
     const char *const plain[] = {crk::kAtlasFragmentShader, crk::kBlockFragmentShader, kEdgeAtlasFragmentShader,
                                  kEdgeBlockFragmentShader};
     bool made = true, only = true;
+    int edges = 0;
     for (const char *fs : plain) {
-        const std::string p = fs, w = contour_shader(fs);
-        made = made && !w.empty() && w.find("u_opacity * contour_alpha());") != std::string::npos &&
-               p.find("contour") == std::string::npos;
+        const std::string p = fs, w = contour_shader(fs), call = "gl_FragColor = contour_pixel(vec4(";
+        const bool edge = w.find("u_opacity), d);\n}") != std::string::npos;
+        made = made && w.find(call) != std::string::npos && p.find("contour") == std::string::npos &&
+               (edge || w.find("u_opacity), 0.0);\n}") != std::string::npos);
+        edges += edge && p.find("float d = mix(u_edge.y, u_edge.z, v_uv.y);") != std::string::npos;
         /* taken out again, the shader it was made from is left */
         const size_t from = w.find("uniform vec4 u_ct_corner"), to = w.find("void main()");
         std::string back = w;
         if (from != std::string::npos && to != std::string::npos && from < to)
             back.erase(from, to - from);
-        const size_t times = back.find(" * contour_alpha()");
-        if (times != std::string::npos)
-            back.erase(times, std::string(" * contour_alpha()").size());
+        const std::string past = edge ? ", d)" : ", 0.0)";
+        const size_t end = back.rfind(past), begin = back.find("contour_pixel(");
+        if (end != std::string::npos && begin != std::string::npos) {
+            back.erase(end, past.size());
+            back.erase(begin, std::string("contour_pixel(").size());
+        }
         only = only && back == p;
     }
-    ok("each of the four shaders has a variant with a contour", made);
+    ok("each of the four shaders has a variant with a contour, the edges' told how far past the picture they are",
+       made && edges == 2);
     ok("which is that shader and the contour, nothing else", only);
     ok("a shader of another form is refused, not left without one",
        contour_shader("void main() { gl_FragColor = vec4(1.0); }").empty() && contour_shader("").empty() &&
+           contour_shader("void main()").empty() &&
            contour_shader("precision mediump float;\nvoid main() {\n    gl_FragColor = vec4(c, u_opacity);\n}").empty() &&
            contour_shader("precision highp float;\nvoid main() {\n    gl_FragColor = vec4(c, u_opacity);\n    "
                           "gl_FragColor.a = 1.0;\n}")
-               .empty());
+               .empty() &&
+           contour_shader("precision highp float;\nvoid main() {\n    gl_FragColor = vec4(c, u_opacity);\n    "
+                          "gl_FragColor.a *= vec2(u_opacity, u_opacity);\n}")
+               .empty() &&
+           !contour_shader("precision highp float;\nvoid main() {\n    gl_FragColor = vec4(c, u_opacity);\n}").empty());
 }
 
 }  // namespace
@@ -334,6 +478,7 @@ int main()
     parsing();
     alphas();
     promises();
+    bands();
     places();
     shaders();
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);

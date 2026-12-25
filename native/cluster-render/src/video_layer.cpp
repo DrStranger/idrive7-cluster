@@ -469,7 +469,8 @@ int VideoLayer::edge_effect(bool blocks) const
 
 bool VideoLayer::contour_on_quad(int quad, const Rect &r, const Turn &t)
 {
-    return !contour_.on() || (contour_quad(g_, quad, contour_uniforms_) && contour_place(g_, quad, ContourPlace(r, t)));
+    return !contour_.on() || (contour_blend(g_, quad) && contour_quad(g_, quad, contour_uniforms_) &&
+                              contour_place(g_, quad, ContourPlace(r, t)));
 }
 
 bool VideoLayer::set_contour(const Contour &c, const ContourEffects &fx)

@@ -3453,7 +3453,7 @@ static void hosting_contours()
     }
     {
         Rig no;
-        no.gpu.reject = "contour_alpha";
+        no.gpu.reject = "contour_pixel";
         no.start();
         Raw t(no.path);
         t.send(hello);
@@ -3470,7 +3470,7 @@ static void hosting_contours()
     Rig r;
     int whole = 0, masked = 0, none = 0;   /* the panel's flushes with the map's video drawn so */
     std::vector<int> quads;
-    std::vector<float> hole;
+    std::vector<float> hole, under;
     auto watch = [&](const FakeGraph &g) {
         if (g.name != "panel")
             return;
@@ -3480,9 +3480,10 @@ static void hosting_contours()
             if (!q.textures.count("u_image") || q.uniforms.at("u_opacity")[0] <= 0)
                 continue;
             quads.push_back(id);
-            const bool with = r.gpu.effects.at(q.effect).find("contour_alpha") != std::string::npos &&
+            const bool with = r.gpu.effects.at(q.effect).find("contour_pixel") != std::string::npos &&
                               q.uniforms.count("u_ct_edge") && q.uniforms.count("u_ct_hole");
             hole = with ? q.uniforms.at("u_ct_hole") : std::vector<float>();
+            under = with ? q.uniforms.at("u_ct_under") : std::vector<float>();
             (with ? masked : whole)++;
         }
         none += quads.empty();
@@ -3497,7 +3498,7 @@ static void hosting_contours()
     std::unique_ptr<Raw> t(new Raw(r.path));
     t->send(hello);
     r.pump(20);
-    ok("contour: in the hello", t->events().find("\"host_contour\":1") != std::string::npos);
+    ok("contour: in the hello, 2 with the band", t->events().find("\"host_contour\":2") != std::string::npos);
     t->send(layer);
     r.pump(1500);
     whole = masked = 0;
@@ -3524,8 +3525,19 @@ static void hosting_contours()
     }
     ok("contour: thirty more: the producer's layer the same, never without the picture or its contour",
        p.made == made && quads == before && !none && !whole);
+    t->send(host(outline + look + ",\"contour_under\":92"));
+    r.pump(5);
+    ok("contour: a band by its width alone: no cover at the outline, all its light, on the same quads",
+       under == std::vector<float>({0, 1}) && quads == before);
+    t->send(host(outline + look + ",\"contour_under\":92,\"contour_under_cover\":0.35,\"contour_under_light\":0.5"));
+    r.pump(5);
+    ok("contour: its cover and light", under == std::vector<float>({0.35f, 0.5f}) && quads == before && !none && !whole &&
+                                           p.made == made);
+    ok("contour: the status says the band", has(r.svc->server().status_text(r.now),
+                                               "its contour 6 corners (round 40, feather 60, under 92 at cover 0.35 and light 0.5)"));
     t->send(host(outline + look));
     r.pump(20);
+    ok("contour: the fields left out again: no band", under == std::vector<float>({1, 1}) && quads == before);
 
     /* Refused: the field named, nothing changed. */
     const std::string status = r.svc->server().status_text(r.now);
@@ -3542,6 +3554,13 @@ static void hosting_contours()
         {"contour_feather", ",\"contour\":\"0,0 100,0 50,90\",\"contour_feather\":-1"},
         {"contour_feather", ",\"contour\":\"0,0 100,0 50,90\",\"contour_feather\":\"wide\""},
         {"contour_hole_feather", ",\"contour_hole_feather\":81"},
+        {"contour_under", ",\"contour\":\"0,0 100,0 50,90\",\"contour_under\":241"},
+        {"contour_under", ",\"contour\":\"0,0 100,0 50,90\",\"contour_under\":\"wide\""},
+        {"contour_under", ",\"contour_under\":-1"},
+        {"contour_under_cover", ",\"contour\":\"0,0 100,0 50,90\",\"contour_under\":92,\"contour_under_cover\":1.01"},
+        {"contour_under_cover", ",\"contour\":\"0,0 100,0 50,90\",\"contour_under_cover\":\"nan\""},
+        {"contour_under_light", ",\"contour\":\"0,0 100,0 50,90\",\"contour_under\":92,\"contour_under_light\":-0.1"},
+        {"contour_under_light", ",\"contour\":\"0,0 100,0 50,90\",\"contour_under_light\":\"\""},
         {"contour_holes", ",\"contour_holes\":\"1,2,3\""},
         {"contour_holes", ",\"contour_holes\":\"1,2,3,4 1,2,3,4 1,2,3,4 1,2,3,4 1,2,3,4\""},
     };
@@ -3562,7 +3581,7 @@ static void hosting_contours()
             std::printf("     %s: %s\n", b.more, e.c_str());
     }
     const std::string after = r.svc->server().status_text(r.now);
-    ok("contour: ten bad ones: each refused by the field's name", named == (int)bad.size());
+    ok("contour: seventeen bad ones: each refused by the field's name", named == (int)bad.size());
     ok("contour: and the host in force as it was", after.find(line) != std::string::npos && p.made == made && quads == before &&
                                                        hole == open && !whole);
 
@@ -3626,7 +3645,7 @@ static void hosting_contours_from_a_scene()
         for (const auto &kv : g.shown.quads) {
             const FakeQuad &q = kv.second;
             if (g.name == "panel" && q.visible && q.textures.count("u_image") && q.uniforms.at("u_opacity")[0] > 0)
-                (r.gpu.effects.at(q.effect).find("contour_alpha") != std::string::npos ? masked : whole)++;
+                (r.gpu.effects.at(q.effect).find("contour_pixel") != std::string::npos ? masked : whole)++;
         }
     };
     FollowingProducer p(r.path);
@@ -3644,6 +3663,10 @@ static void hosting_contours_from_a_scene()
     ok("contour: a scene's host: the producer's video with it, in no flush without it",
        p.c.hosts.count("map") && p.e.layer[p.video] == "shown" && masked > 0 && !whole);
     ok("contour: the status says so for a scene", has(r.svc->server().status_text(r.now), "its contour 3 corners (round 0, feather 30)"));
+    t.send(at + ",\"contour\":\"300,100 1600,100 960,700\",\"contour_feather\":30,\"contour_under\":50,\"contour_under_cover\":0.5}");
+    r.pump(50);
+    ok("contour: and its band", has(r.svc->server().status_text(r.now),
+                                   "its contour 3 corners (round 0, feather 30, under 50 at cover 0.5 and light 1)") && !whole);
     t.send(at + ",\"contour\":\"300,100 1600,100 960,700\",\"contour_round\":\"x\"}");
     r.pump(50);
     ok("contour: a bad one refused by its field, the scene's host in force",

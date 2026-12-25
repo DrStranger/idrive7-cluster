@@ -18,8 +18,12 @@
  * - a masked video covers nothing: the video under it is written whole;
  * - never drawn by the composite, also when it was before, and not drawn at
  *   all while it cannot leave it;
- * - shaders or uniforms the display refuses: not drawn, and drawn once it
- *   takes them;
+ * - a band in which the picture lies under what is below it: from the first
+ *   flush, changed, begun and ended by uniforms alone, in packed blocks, on
+ *   an edge, after its host; the quads of a contour blended premultiplied
+ *   and no others;
+ * - shaders, uniforms or blending the display refuses: not drawn, and drawn
+ *   once it takes them;
  * - a turned video; one that is not the hosted producer's: untouched, with
  *   the shader it always had. */
 #include <algorithm>
@@ -103,7 +107,9 @@ struct Rig {
     /* The panel's flushes since clear(): with the hosted video (other
      * clients' are smaller in these tests) drawn whole;
      * with one drawn with a contour; with none drawn; with a contour's quad
-     * that lacks a uniform or whose place is not where the quad is. */
+     * that lacks a uniform, whose place is not where the quad is or that is
+     * not blended as its shader writes, or another video's quad not blended
+     * at source alpha. */
     int whole = 0, masked = 0, none = 0, bad = 0;
     std::vector<int> quads;   /* the videos' quads the last one showed */
     void clear() { whole = masked = none = bad = 0; }
@@ -128,7 +134,7 @@ struct Rig {
             std::printf("init: %s\n", err.c_str());
         gpu.watch = [this](const FakeGraph &g) { look(g); };
     }
-    bool contoured(int effect) const { return gpu.effects.at(effect).find("contour_alpha") != std::string::npos; }
+    bool contoured(int effect) const { return gpu.effects.at(effect).find("contour_pixel") != std::string::npos; }
     void look(const FakeGraph &g)
     {
         if (g.name != "panel")
@@ -144,10 +150,11 @@ struct Rig {
                 continue;   /* the composite's, another client's */
             quads.push_back(kv.first);
             (contoured(q.effect) ? m : w) = true;
+            bad += !(q.look.blending() == blend_state(contoured(q.effect) ? Blend::Premultiplied : Blend::Alpha));
             if (!contoured(q.effect))
                 continue;
             const ContourPlace p(q.r, q.turn);
-            for (const char *u : {"u_ct_edge", "u_ct_corner", "u_ct_hole", "u_ct_look", "u_ct_at", "u_ct_axes"})
+            for (const char *u : {"u_ct_edge", "u_ct_corner", "u_ct_hole", "u_ct_look", "u_ct_under", "u_ct_at", "u_ct_axes"})
                 bad += !q.uniforms.count(u);
             if (q.uniforms.count("u_ct_at") && q.uniforms.count("u_ct_axes"))
                 bad += q.uniforms.at("u_ct_at") != std::vector<float>(p.at, p.at + 4) ||
@@ -214,26 +221,32 @@ struct Rig {
     {
         return static_cast<VideoLayer *>(comp->layer(owner, id));
     }
-    /* What the last flush shows of the video at a point of the panel: 0
-     * where no quad of it is. */
-    float alpha(float x, float y)
+    /* What the last flush shows of the video at a point of the panel, were
+     * it white: how much it covers there, and in *lit how bright it is
+     * there by itself; 0 where no quad of it is. */
+    float alpha(float x, float y, float *lit = nullptr)
     {
-        float a = 0;
+        float a = 0, light = 0;
         for (int id : quads) {
             const FakeQuad &q = g()->shown.quads.at(id);
             if (x < q.r.x || y < q.r.y || x >= (float)q.r.x + q.r.w || y >= (float)q.r.y + q.r.h)
                 continue;
-            float one = q.uniforms.at("u_opacity")[0];
+            float px[4] = {1, 1, 1, q.uniforms.at("u_opacity")[0]};
             if (contoured(q.effect)) {
                 ContourUniforms u;
                 std::copy(q.uniforms.at("u_ct_edge").begin(), q.uniforms.at("u_ct_edge").end(), u.edge);
                 std::copy(q.uniforms.at("u_ct_corner").begin(), q.uniforms.at("u_ct_corner").end(), u.corner);
                 std::copy(q.uniforms.at("u_ct_hole").begin(), q.uniforms.at("u_ct_hole").end(), u.hole);
                 std::copy(q.uniforms.at("u_ct_look").begin(), q.uniforms.at("u_ct_look").end(), u.look);
-                one *= shader_alpha(u, x, y);
+                std::copy(q.uniforms.at("u_ct_under").begin(), q.uniforms.at("u_ct_under").end(), u.under);
+                const float white[4] = {1, 1, 1, px[3]};
+                shader_pixel(u, x, y, white, 0, px);
             }
-            a = 1 - (1 - a) * (1 - one);
+            a = 1 - (1 - a) * (1 - px[3]);
+            light = px[0] + light * (1 - px[3]);
         }
+        if (lit)
+            *lit = light;
         return a;
     }
     /* Shown inside the outline and not at the panel's corners of it. */
@@ -480,13 +493,97 @@ void edges()
         ok("the edge without a contour: the shaders it always had", r.quads.size() == 2 && r.whole == 1 && !r.none);
     }
     Rig r;
-    r.gpu.reject = "a * u_opacity * contour_alpha()";   /* the edges' variants only */
+    r.gpu.reject = "a * u_opacity), d)";   /* the edges' variants only */
     r.theme(kTheme);
     r.host(kTheme, outline(), place, true, e);
     r.step();
     r.video(place);
     r.run(200);
     ok("the edge's shader refused: the picture with its contour, no edge", r.quads.size() == 1 && !r.whole && r.masked);
+}
+
+Contour banded(float under, float cover = 0.35f, float light = 0.5f, const std::string &holes = "")
+{
+    Contour c = outline(holes, 22);
+    c.under = under;
+    c.cover = cover;
+    c.light = light;
+    return c;
+}
+
+void bands()
+{
+    auto near = [](float a, float b) { return std::fabs(a - b) < 0.02f; };
+    const float x = 960.5f, in = 93 + 22.5f;   /* 22 px in from the outline's flat top: past the feather */
+    const float t = 22.5f / 92, C = 0.35f + 0.65f * t * t * (3 - 2 * t), L = 0.5f + 0.5f * t * t * (3 - 2 * t);
+    float lit = 0;
+    Rig r;
+    r.theme(kTheme);
+    r.host(kTheme, banded(92));
+    r.step();
+    const uint32_t id = r.video();
+    r.run(200);
+    ok("a band: in every flush from the first, the picture under what is below it at the outline, over it inside",
+       r.state(id) == LayerState::Shown && r.masked && !r.whole && !r.bad && near(r.alpha(x, in, &lit), C) &&
+           near(lit, L) && r.alpha(x, 300.5f, &lit) == 1 && lit == 1 && r.alpha(x, 92.5f, &lit) == 0 && lit == 0);
+
+    const std::vector<int> quads = r.quads;
+    const uint64_t writes = r.g()->writes, flushes = r.g()->flushes;
+    const int styled = r.g()->shown.quads.at(quads.at(0)).styles;
+    r.clear();
+    int as_said = 0;
+    for (int i = 0; i < 40; i++) {
+        /* wider and narrower, none at every fifth */
+        const Contour c = banded(i % 5 ? (float)(10 + i * 5) : 0, i / 40.0f, 1 - i / 40.0f);
+        r.host(kTheme, c);
+        r.step();
+        const Written w = Reference(c).written(x, in, std::vector<double>{1, 1, 1}.data());
+        as_said += near(r.alpha(x, in, &lit), (float)w.a) && near(lit, (float)w.rgb[0]);
+    }
+    ok("forty others and none, one a tick: a flush each, on the same quads, only their uniforms",
+       r.g()->flushes == flushes + 40 && r.quads == quads && r.g()->writes == writes && as_said == 40 &&
+           r.g()->shown.quads.at(quads.at(0)).styles == styled && !r.whole && !r.none && !r.bad);
+    r.host(kTheme, banded(0, 0.35f, 0.5f));
+    r.step();
+    const uint64_t still = r.g()->flushes;
+    r.host(kTheme, outline("", 22));
+    r.run(100);
+    ok("a width of 0 is no band, whatever its cover and light: the same contour, no flush", r.g()->flushes == still);
+    r.host(kTheme, banded(92, 0.35f, 0.5f, "700,80,520,128"));
+    r.step();
+    ok("a hole in the band: nothing of the picture", r.alpha(x, in, &lit) == 0 && lit == 0 && r.quads == quads && !r.none);
+    r.host(kTheme, banded(92));
+    r.step();
+    r.clear();
+    r.comp->remove_owner(kTheme);
+    r.v(id)->offer(frame(3).data(), r.now);
+    r.run(300);
+    ok("the theme gone: the video still there keeps its band", !r.whole && !r.none && !r.bad && near(r.alpha(x, in), C));
+    r.theme(kTheme2);
+    r.host(kTheme2, Contour());
+    r.run(50);
+    ok("then hosted without a contour: whole, at source alpha again", r.whole && !r.bad && r.alpha(160.5f, 20.5f) == 1);
+
+    /* Packed blocks, and an edge: 60 px past the picture's bottom at 640,
+     * its first 20 over it. */
+    VideoEdge e;
+    e.bottom = 60;
+    e.fade = 20;
+    e.dim = 90;
+    const Rect place = R(144, 40, 1632, 600);
+    Rig p;
+    p.theme(kTheme);
+    p.host(kTheme, banded(92), place, true, e);
+    p.step();
+    VideoParams packed;
+    packed.always_packed = true;
+    packed.fps = 0;
+    p.video(place, packed);
+    p.run(200);
+    const float at = 645.5f, s = (650 - at) / 22, u = (650 - at) / 92;
+    const float w = s * s * (3 - 2 * s), c = 0.35f + 0.65f * u * u * (3 - 2 * u);
+    ok("packed blocks and an edge: the band on both", p.quads.size() == 2 && p.masked && !p.whole && !p.bad &&
+                                                         std::fabs(p.alpha(x, at) - w * c) < 0.005f && p.alpha(x, 300.5f) == 1);
 }
 
 /* Another client's video under the hosted one, within its place. */
@@ -527,6 +624,9 @@ void covering()
     r.step();
     ok("a contour: it covers nothing, and what it uncovers is written in the flush that shows it",
        stale && r.v(low, kOther)->hidden_mask() == nullptr && written() && r.masked == 1 && !r.whole);
+    r.host(kTheme, banded(92, 1, 1), at);
+    r.run(50);
+    ok("nor with a band that covers all it may", r.v(low, kOther)->hidden_mask() == nullptr && r.masked && !r.whole);
 }
 
 void composites()
@@ -631,7 +731,7 @@ void composites()
 void refusals()
 {
     Rig r;
-    r.gpu.reject = "contour_alpha";
+    r.gpu.reject = "contour_pixel";
     r.theme(kTheme);
     ok("the display refuses the shaders: no contours", !r.comp->contours() && r.comp->has_contours());
     r.host(kTheme, outline());   /* the service refuses the op; were it let in: */
@@ -675,6 +775,47 @@ void refusals()
     for (const auto &kv : l.g()->shown.quads)
         left += l.contoured(kv.second.effect);
     ok("a change of it refused: not left with half of the new one", !l.whole && !l.masked && !left);
+
+    /* the band's uniform, and the blending its shaders write for */
+    Rig b;
+    b.theme(kTheme);
+    b.host(kTheme, banded(92));
+    b.step();
+    const uint32_t under = b.video();
+    b.run(200);
+    b.g()->unknown_uniform = "u_ct_under";
+    b.clear();
+    b.host(kTheme, banded(60));
+    b.step();
+    ok("a change of the band refused: gone in that flush", !b.whole && !b.masked && b.none == 1);
+    b.g()->unknown_uniform.clear();
+    b.host(kTheme, banded(61));
+    b.run(100);
+    ok("the next one taken: drawn with it", b.state(under) == LayerState::Shown && b.masked && !b.whole && !b.bad);
+    Rig s;
+    s.gpu.refuse_styles = true;
+    s.theme(kTheme);
+    s.host(kTheme, banded(92));
+    s.step();
+    const uint32_t unblended = s.video();
+    s.run(200);
+    ok("its blending refused: not drawn, never by the look it came with",
+       !s.whole && !s.masked && s.state(unblended) == LayerState::Error);
+    Rig d;
+    d.theme(kTheme);
+    d.host(kTheme, Contour());
+    d.step();
+    const uint32_t whole = d.video();
+    d.run(200);
+    d.g()->refuse_styles = true;
+    d.clear();
+    d.host(kTheme, banded(92));
+    d.step();
+    ok("refused under a picture that is drawn: gone in that flush", !d.whole && !d.masked && d.none == 1);
+    d.g()->refuse_styles = false;
+    d.host(kTheme, banded(91));
+    d.run(100);
+    ok("the next one taken: drawn with it", d.state(whole) == LayerState::Shown && d.masked && !d.whole && !d.bad);
 
     Rig e;
     e.gpu.no_contours = true;
@@ -748,6 +889,7 @@ int main()
     after_the_host();
     again();
     edges();
+    bands();
     covering();
     composites();
     refusals();

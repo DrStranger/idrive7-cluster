@@ -60,7 +60,7 @@
  * Contour (contour.h). A layer with one is drawn only inside it: its quads
  * are made with the contour's variants of the same shaders, over the same
  * buffers, so no quad of it is ever in the scene without the contour's
- * alpha, and what is written does not change. It covers nothing opaquely,
+ * alpha, and what is written to them does not change. It covers nothing opaquely,
  * and no composite draws it. */
 #ifndef CRS_VIDEO_LAYER_H
 #define CRS_VIDEO_LAYER_H
@@ -321,8 +321,9 @@ private:
     /* The effect of the atlas's quad, or the packed one's. */
     int picture_effect(bool blocks) const;
     int edge_effect(bool blocks) const;
-    /* A quad just made at r turned by t given the contour, if there is
-     * one; false when the renderer refused it. */
+    /* A quad just made at r turned by t given the contour and the blending
+     * its shaders write for, if there is one; false when the renderer
+     * refused either. */
     bool contour_on_quad(int quad, const Rect &r, const Turn &t);
     void remake_quads();
     /* parked_: a failed exact write left the atlas unlike any frame; the

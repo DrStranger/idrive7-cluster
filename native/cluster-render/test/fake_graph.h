@@ -136,6 +136,7 @@ public:
     bool fail_flush = false;
     bool refuse_textures = false;  /* immutable_texture() refused, as a backend without the format */
     bool refuse_canvases = false;  /* canvas() refused */
+    bool refuse_styles = false;    /* style() refused */
     bool refuse_glyphs = false;    /* glyph_buffer() refused, as a backend without glyph runs */
     bool refuse_glyph_writes = false;   /* glyphs() refused */
     int glyph_refusals = 0;             /* glyphs() calls refused for it */
@@ -267,7 +268,7 @@ public:
     bool turn(int quad, const Turn &t) override { return has(quad) && (pending.quads[quad].turn = t, true); }
     bool style(int quad, const PartLook &look) override
     {
-        if (!has(quad))
+        if (!has(quad) || refuse_styles)
             return false;
         pending.quads[quad].look = look;
         pending.quads[quad].look.depth = false;
@@ -808,6 +809,7 @@ public:
     bool refuse_textures = false;         /* each new scene's immutable_texture() refused */
     std::string unknown_sampler;          /* each new scene's texture() refuses it */
     std::string unknown_uniform;          /* each new scene's uniform() refuses it */
+    bool refuse_styles = false;           /* each new scene's style() refused */
     bool refuse_layers = false;           /* no layers over a file scene, as a backend without them */
     bool fail_loads = false;              /* every scene file fails to load */
     int64_t *clock_us = nullptr;
@@ -920,6 +922,7 @@ public:
         g->refuse_textures = refuse_textures;
         g->unknown_sampler = unknown_sampler;
         g->unknown_uniform = unknown_uniform;
+        g->refuse_styles = refuse_styles;
         g->watch = &watch;
         live[t.name] = g;
         scenes++;

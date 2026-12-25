@@ -4,15 +4,28 @@
  * inside a convex outline on the target it is hosted on, fading out towards
  * it, with holes the picture leaves clear.
  *
- * The picture's alpha at a point p of the target, in its pixels, is
+ * The picture's weight at a point p of the target, in its pixels, is
  *
- *   smooth(-d / feather) * smooth(h / hole_feather),
+ *   w = smooth(-d / feather) * smooth(h / hole_feather),
  *   smooth(t) = t * t * (3 - 2 * t), t held to 0..1,
  *
  * d the signed distance from p to the outline, its corners rounded by arcs
  * of radius round (negative inside), h the distance from p to the nearest
- * hole (0 in it); a feather below 1 is 1 px. The colour is untouched
- * (straight alpha), so what lies under is covered once, by that alpha.
+ * hole (0 in it); a feather below 1 is 1 px.
+ *
+ * In a band inside the outline, under px wide, the picture lies under what
+ * is below it as far as blending can do that: its colour is there and takes
+ * little away. With t = smooth(-d / under), and cover and light rising to 1
+ * with it from the outline's side,
+ *
+ *   C = cover + (1 - cover) * t, L = light + (1 - light) * t,
+ *   written: rgb * min(1, L / max(r, g, b)) * w, alpha C * w,
+ *
+ * so L is the most a pixel's brightest channel has: darker ones stay as they
+ * are, and no hue changes. The colour is written with its weight in it
+ * already (premultiplied: Blend::Premultiplied), not with its alpha, which
+ * is less. With no band, C and L are 1 and the picture is laid over what is
+ * below by w, as at source alpha.
  *
  * Rounded, the outline is every circle of radius round that fits in the
  * polygon, taken together (round held to 99% of the largest that fits, so
@@ -29,9 +42,9 @@
  * quad and so come interpolated from its vertices, four at a time.
  *
  * The four shaders that draw a video (its atlas and its packed blocks, and
- * the edge of each) each have a variant with this alpha, made from the
- * shader's own source (contour_shader()); a video with no contour is drawn
- * by the shaders as they are. */
+ * the edge of each) each have a variant with this, made from the shader's
+ * own source (contour_shader()); a video with no contour is drawn by the
+ * shaders as they are. */
 #ifndef CRS_CONTOUR_H
 #define CRS_CONTOUR_H
 
@@ -55,7 +68,7 @@ struct ContourHole {
 
 struct Contour {
     static const size_t kMinPoints = 3, kMaxPoints = 16, kMaxHoles = 4;
-    static constexpr double kMaxRound = 400, kMaxFeather = 240, kMaxHoleFeather = 80;
+    static constexpr double kMaxRound = 400, kMaxFeather = 240, kMaxHoleFeather = 80, kMaxUnder = 240;
     /* round is at most this much of the largest circle inside the outline. */
     static constexpr double kFits = 0.99;
 
@@ -64,14 +77,21 @@ struct Contour {
     std::vector<ContourPoint> points;
     std::vector<ContourHole> holes;
     float round = 0, feather = 0, hole_feather = 0;
+    /* The band inside the outline: its width, and the picture's alpha and
+     * the most of its brightest channel on the outline's side of it. */
+    float under = 0, cover = 0, light = 1;
 
     /* Something is cut off: an outline, or holes alone. */
     bool on() const { return !points.empty() || !holes.empty(); }
-    /* Two that draw the same: neither on, or alike in every field. */
+    bool band() const { return !points.empty() && under > 0; }
+    /* Two that draw the same: neither on, or alike in every field (cover
+     * and light only where there is a band). */
     bool operator==(const Contour &o) const
     {
-        return on() == o.on() && (!on() || (points == o.points && holes == o.holes && round == o.round &&
-                                            feather == o.feather && hole_feather == o.hole_feather));
+        return on() == o.on() &&
+               (!on() || (points == o.points && holes == o.holes && round == o.round && feather == o.feather &&
+                          hole_feather == o.hole_feather && band() == o.band() &&
+                          (!band() || (under == o.under && cover == o.cover && light == o.light))));
     }
     bool operator!=(const Contour &o) const { return !(*this == o); }
 };
@@ -96,7 +116,8 @@ struct ContourUniforms {
      * in fours as edge. */
     float corner[2 * kEdges];
     float hole[4 * Contour::kMaxHoles];   /* centre x of each, centre y, half its width, half its height */
-    float look[4];                        /* round, 1 / feather, 1 / hole_feather, 0 */
+    float look[4];                        /* round, 1 / feather, 1 / hole_feather (0: no hole), 1 / under */
+    float under[2];                       /* cover and light, 1 and 1 with no band */
 
     void set(const Contour &c);
 };
@@ -110,11 +131,13 @@ struct ContourPlace {
 
 /* The vertex shader of a quad with a contour, and the fragment shader fs of
  * one without made into one with; empty when fs is not of the form the four
- * have (an alpha that ends in u_opacity, the last thing it does). */
+ * have (its colour written last, with an alpha that ends in u_opacity). */
 extern const char *const kContourVertexShader;
 std::string contour_shader(const char *fs);
-/* A quad of these shaders given its contour's uniforms, or only its place
- * again; false when the renderer refused one. */
+/* A quad of these shaders just made: blended as they write (premultiplied),
+ * the quad's look otherwise. Then its contour's uniforms, or only its place
+ * again. False when the renderer refused one. */
+bool contour_blend(Graph *g, int quad);
 bool contour_quad(Graph *g, int quad, const ContourUniforms &u);
 bool contour_place(Graph *g, int quad, const ContourPlace &p);
 
