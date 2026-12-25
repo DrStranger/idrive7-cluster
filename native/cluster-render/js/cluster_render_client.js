@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Robert Nisipeanu
 // Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+// Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour").
 /**
  * Node 8 client for the cluster render service (../PROTOCOL.md): an app's
  * layers on the instrument cluster and the HUD. Copy this file into an app's
@@ -35,6 +36,8 @@
  *   cr.edit(gauge, '--rotate ^needle$=0,0,-30\n--uniform ^bar$:u_level=0.5');
  *   cr.host('panel', { target: 'map', x: 600, y: 120, w: 720, h: 480 });   // the map under this app's panel layers
  *   cr.host('panel', { target: 'map', x: 600, y: 120, w: 720, h: 480, shown: false, hide: true });   // hidden, not on its own slot
+ *   if (cr.hostContour) cr.host('panel', { target: 'map', x: 144, y: 0, w: 1632, h: 720, contour: outline,   // only inside it
+ *       contour_round: 40, contour_feather: 60, contour_holes: [[700, 572, 520, 128]], contour_hole_feather: 20 });
  *   cr.on('host', (target, ev) => { ... });   // ev.into: where target is drawn now ('' : its own slot)
  *   cr.on('hosting', (target, ev) => { ... });   // this app's host: ev.state 'live' or 'waiting', ev.reason
  *   if (cr.hudProbes) cr.hudProbe({ slot: 0x352, ms: 12000, id: 1, parked: 1 });   // parked only (PROTOCOL.md)
@@ -71,6 +74,12 @@ const MESH_KEYS = ['projection', 'fov', 'ortho_h', 'near', 'far', 'cx', 'cy', 'c
 const LOOK_KEYS = ['blend', 'blend_src', 'blend_dst', 'blend_src_alpha', 'blend_dst_alpha', 'blend_op',
     'blend_op_alpha', 'color_mask', 'stencil_func', 'stencil_ref', 'stencil_mask', 'stencil_fail',
     'stencil_depth_fail', 'stencil_pass'];
+/* A host's contour, sent all five when it has points or holes; how much of
+ * a refused value the service sends back; how many hosts of one target sent
+ * and not answered are remembered, to go back to the one still in force. */
+const CONTOUR_KEYS = ['contour', 'contour_holes', 'contour_round', 'contour_feather', 'contour_hole_feather'];
+const REFUSED_VALUE = 512;
+const HOSTS_SENT = 8;
 const PART_LOOK_KEYS = ['depth_func', 'depth_write', 'cull', 'draw', 'instances'];
 const BLEND_KEYS = LOOK_KEYS.filter((k) => k.indexOf('blend_') === 0);
 
@@ -154,6 +163,12 @@ function meshMessage(ref, part, g) {
 
 function flag(v) { return v ? 1 : 0; }
 
+/* A host's contour points or holes as the protocol writes them: "x,y x,y",
+ * given so or as [[x, y], [x, y]]. */
+function listText(v) { return Array.isArray(v) ? v.map((p) => [].concat(p).join(',')).join(' ') : v || ''; }
+/* A host message whose picture is drawn inside a contour only. */
+function contoured(m) { return !!(m.contour || m.contour_holes); }
+
 /* A scene edit line's key (../PROTOCOL.md "edit", cr::edit_key): its kind,
  * --show as --hide, --pass-on as --pass-off and --skip as --play, and the
  * rest, up to the last '=' for the kinds that take a value. */
@@ -211,7 +226,8 @@ class ClusterRender extends EventEmitter {
         this.quarantine = '';   /* why the service keeps this app off the display (quarantine); '': it does not */
         this.hostLayers = false;
         this.hostHide = false;
-        this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { into, msg } */
+        this.hostContour = false;
+        this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { msg, sent } (_keepHost) */
         this.cutouts = new Map();   /* this app's cut-outs: target and id -> message */
         this.hudProbes = false;     /* the hello takes hud_probe (hudProbe()) */
         this.hudProbeRange = '';    /* the HUD's slots a probe may try ('0x350-0x37f'); '': none yet */
@@ -298,7 +314,7 @@ class ClusterRender extends EventEmitter {
                 (l.kind === 'asset' || l.kind === 'canvas' || l.kind === 'value' || l.kind === 'font') !== assets) return;
             this._send(this._layerMsg(ref, l));
                 if (l.edits.size) this._send({ op: 'edit', ref: ref, lines: Array.from(l.edits.values()).join('\n') });
-                l.hosts.forEach((m) => this._send(m));
+                l.hosts.forEach((h) => { h.sent = []; this._sendHost(h); });
                 l.parts.forEach((p) => {
                     this._send(p.msg);
                     if (p.geometry) this._write(p.geometry);
@@ -345,6 +361,7 @@ class ClusterRender extends EventEmitter {
             this.samplers = ev.samplers === 1;   /* takes mipmapped sampling, mirror, wrap_u/v, anisotropy */
             this.hostLayers = ev.host_layers === 1;   /* takes a host from layers (host('panel', ...)) */
             this.hostHide = ev.host_hide === 1;   /* takes a host's hide */
+            this.hostContour = ev.host_contour === 1;   /* draws a host's contour */
             this.canvases = ev.canvas === 1;   /* takes canvases and layers drawn in them */
             this.curves = ev.curves === 1;   /* takes interp ease_in, ease_out, ease_in_out, smooth */
             this.nodes = ev.nodes === 1;   /* takes pivot parts and parents */
@@ -361,7 +378,8 @@ class ClusterRender extends EventEmitter {
             this.ready = true;
             this.backoff = 0;
             /* after the layers, which went at connect */
-            if (this.hostLayers) this.layerHosts.forEach((h) => this._send(h.msg));
+            this.layers.forEach((l) => l.hosts.forEach((h) => { if (contoured(h.msg)) this._sendHost(h); }));
+            this.layerHosts.forEach((h) => { h.sent = []; this._sendHost(h); });
             if (this.cuts) this.cutouts.forEach((m) => this._send(m));
             if (this.canvases || this.texts) this._replay(true);
             this._pump();
@@ -391,11 +409,11 @@ class ClusterRender extends EventEmitter {
             if (ev.op === 'hud_probe') this.probeAsk = null;
             /* a host refused is not sent again after a reconnect */
             const l = ev.op === 'host' && !ev.into ? this.layers.get(ev.ref) : null;
-            if (l && l.hosts) l.hosts.delete(ev.target);
+            if (l && l.hosts) ClusterRender._hostRefused(l.hosts, ev);
             /* one from layers: the service ended this app's host of the target; forgotten here
              * when it is the one refused (one sent since, into another target, still holds) */
             const lh = ev.op === 'host' && 'into' in ev ? this.layerHosts.get(ev.target) : null;
-            if (lh && lh.into === ev.into) this.layerHosts.delete(ev.target);
+            if (lh && (ev.field || lh.msg.into === ev.into)) ClusterRender._hostRefused(this.layerHosts, ev);
             this.emit('refused', ev.op, ev.ref, ev.reason, ev.line);
         } else if (ev.ev === 'status') {
             this.emit('status', ev.text);
@@ -404,6 +422,22 @@ class ClusterRender extends EventEmitter {
         } else if (ev.ev === 'host') {
             this.emit('host', ev.target, ev);   /* ev.into empty: not hosted any more */
         }
+    }
+
+    /* A host refused, hosts being this app's by target. Without a field the
+     * service ended it. A refused contour (ev.field, and ev.value it had)
+     * ended nothing: the one in force, if any (ev.kept 1), is the newest
+     * sent before it, and any sent since are still to be answered. */
+    static _hostRefused(hosts, ev) {
+        const h = hosts.get(ev.target);
+        if (!h) return;
+        if (!ev.field) { hosts.delete(ev.target); return; }
+        const value = (m) => (typeof m[ev.field] === 'string' ? m[ev.field] : JSON.stringify(m[ev.field]) || '');
+        const i = h.sent.findIndex((m) => m.into === ev.into && value(m).slice(0, REFUSED_VALUE) === ev.value);
+        if (i < 0) return;   /* of one unhosted since */
+        h.sent.splice(ev.kept === 1 ? i : 0, ev.kept === 1 ? 1 : i + 1);
+        if (h.sent.length) h.msg = h.sent[h.sent.length - 1];
+        else hosts.delete(ev.target);
     }
 
     /* The connection gone: no other app's request holds this one any more. */
@@ -768,7 +802,17 @@ class ClusterRender extends EventEmitter {
      * src_y, src_w, src_h (in the hosted target's pixels; sent, all four,
      * when src_w and src_h are set, else all of it), shown; edge_top,
      * edge_bottom, edge_fade, edge_dim, edge_blur (the edge drawn on the
-     * hosted picture; sent, all five, when edge_top or edge_bottom is set).
+     * hosted picture; sent, all five, when edge_top or edge_bottom is set);
+     * contour (3-16 points of a convex outline in the scene's target, "x,y
+     * x,y ..." or [[x, y], ...]: the hosted picture is drawn inside it only),
+     * contour_round, contour_feather, contour_holes (up to 4, "x,y,w,h ..."
+     * or [[x, y, w, h], ...]: none of it there), contour_hole_feather (all
+     * five sent when it has points or holes). A host with a contour is only
+     * ever sent to a service whose hello has host_contour 1
+     * (this.hostContour), which draws it; to another nothing goes, and what
+     * it hosts stays as it was. The same host again with another contour
+     * changes it in the next frame; a contour refused leaves the host in
+     * force, here too.
      * Kept by target and sent again after a reconnect, until the service
      * refuses it or the scene is replaced; false, nothing sent, for a scene
      * without layers or a host of its own target.
@@ -787,19 +831,36 @@ class ClusterRender extends EventEmitter {
         const l = this.layers.get(ref);
         /* what the service refuses whatever it holds is not sent or kept */
         if (!l || l.kind !== 'scene' || !l.opts.layers || !opts.target || opts.target === l.opts.target) return false;
-        const m = this._hostMsg({ op: 'host', ref: ref }, opts);
-        l.hosts.set(opts.target, m);
-        this._send(m);
+        this._keepHost(l.hosts, this._hostMsg({ op: 'host', ref: ref }, opts));
         return true;
     }
 
     _hostFromLayers(into, opts) {
         if (!into || !opts.target || opts.target === into) return false;
-        const m = this._hostMsg({ op: 'host', into: into }, opts);
-        this.layerHosts.set(opts.target, { into: into, msg: m });   /* into another target: the service moves it */
-        /* to an older service nothing: it would refuse it (no such scene) */
-        if (this.ready && this.hostLayers) this._send(m);
+        this._keepHost(this.layerHosts, this._hostMsg({ op: 'host', into: into }, opts));   /* into another target: the service moves it */
         return true;
+    }
+
+    /* m among hosts, this app's by target, as { msg: the newest, sent: those
+     * sent on this connection, oldest first }, and on its way. */
+    _keepHost(hosts, m) {
+        const h = hosts.get(m.target) || { sent: [] };
+        h.msg = m;
+        hosts.set(m.target, h);
+        this._sendHost(h);
+    }
+
+    /* h sent, unless the service could not do it: not before the hello says
+     * it draws contours, where it has one (an older service would show the
+     * whole picture); one from layers not before it says it takes those (an
+     * older service would refuse it: no such scene). */
+    _sendHost(h) {
+        const late = contoured(h.msg) || h.msg.into !== undefined;
+        if (!this.connected || (late && !this.ready) || (contoured(h.msg) && !this.hostContour) ||
+            (h.msg.into !== undefined && !this.hostLayers)) return;
+        h.sent.push(h.msg);
+        if (h.sent.length > HOSTS_SENT) h.sent.shift();
+        this._send(h.msg);
     }
 
     /* Sent also with nothing kept here (a refusal of an older host may have
@@ -808,7 +869,7 @@ class ClusterRender extends EventEmitter {
     unhost(target) {
         const h = this.layerHosts.get(target);
         this.layerHosts.delete(target);
-        if (this.ready && this.hostLayers) this._send({ op: 'unhost', into: h ? h.into : '', target: target });
+        if (this.ready && this.hostLayers) this._send({ op: 'unhost', into: h ? h.msg.into : '', target: target });
     }
 
     /* A window through every layer on target, every app's (PROTOCOL.md
@@ -846,6 +907,8 @@ class ClusterRender extends EventEmitter {
         }
         if (opts.edge_top || opts.edge_bottom)
             ['edge_top', 'edge_bottom', 'edge_fade', 'edge_dim', 'edge_blur'].forEach((k) => { m[k] = opts[k] || 0; });
+        const c = { contour: listText(opts.contour), contour_holes: listText(opts.contour_holes) };
+        if (contoured(c)) CONTOUR_KEYS.forEach((k) => { m[k] = k in c ? c[k] : opts[k] || 0; });
         return m;
     }
 

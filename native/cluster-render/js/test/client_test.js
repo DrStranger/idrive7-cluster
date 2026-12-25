@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+// Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour").
 /* The Node client (../cluster_render_client.js) against the service on the
  * host with fake display backends (test/host_service.cpp): hello; a video
  * layer stalled until its first frame, then shown; an image overlay of a
@@ -250,15 +251,15 @@ async function main() {
         !ovl.host(over, {}) && !ovl.host(over, { target: 'panel', x: 0, y: 0, w: 10, h: 10 }));
     ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, src_x: 264 });
     ok('a part goes with src_w and src_h only, all four (as the C++ client): none here, all of the map',
-        !('src_x' in ovl.layers.get(over).hosts.get('map')));
+        !('src_x' in ovl.layers.get(over).hosts.get('map').msg));
     ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, src_x: 264, src_w: 560, src_h: 400, src_y: 40 });
-    const sent = ovl.layers.get(over).hosts.get('map');
+    const sent = ovl.layers.get(over).hosts.get('map').msg;
     ok('with them, all four', sent.src_x === 264 && sent.src_y === 40 && sent.src_w === 560 && sent.src_h === 400);
     ok('no edge unless edge_top or edge_bottom is set; the hello says the service takes one', !('edge_fade' in sent) &&
         ovl.hostEdge === true);
     ok('it hosts the map: the other client told', await until(() => hosted.indexOf('map:panel:1:560') >= 0, 2000));
     ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, edge_top: 40, edge_blur: 9 });
-    const edged = ovl.layers.get(over).hosts.get('map');
+    const edged = ovl.layers.get(over).hosts.get('map').msg;
     ok('an edge: all five sent, kept', edged.edge_top === 40 && edged.edge_bottom === 0 && edged.edge_fade === 0 &&
         edged.edge_dim === 0 && edged.edge_blur === 9);
     ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, src_x: 264, src_w: 560, src_h: 400, src_y: 40, edge_top: 40, edge_blur: 33 });
@@ -266,6 +267,18 @@ async function main() {
         eo.refused.some((r) => r.indexOf('host: edge_blur must be a number from 0 to 32') === 0), 2000));
     ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, src_x: 264, src_w: 560, src_h: 400, src_y: 40 });
     ok('hosted again', await until(() => hosted[hosted.length - 1] === 'map:panel:1:560', 2000));
+    const inPanel = { target: 'map', x: 700, y: 160, w: 560, h: 400 };
+    const contour = [[700, 160], [1260, 160], [1260, 560], [700, 560]], keptHost = () => ovl.layers.get(over).hosts.get('map').msg;
+    ok('no contour unless it has points or holes; the hello says the display draws one', !('contour' in keptHost()) &&
+        !('contour_round' in keptHost()) && ovl.hostContour === true);
+    ovl.host(over, Object.assign({ contour: contour, contour_feather: 40 }, inPanel));
+    ok('a contour: all five sent, its points as text', keptHost().contour === '700,160 1260,160 1260,560 700,560' &&
+        keptHost().contour_holes === '' && keptHost().contour_round === 0 && keptHost().contour_feather === 40 &&
+        keptHost().contour_hole_feather === 0);
+    ovl.host(over, Object.assign({ contour: [[700, 160], [1260, 160]] }, inPanel));
+    ok('a contour refused: told, the host before it goes on here and there', await until(() =>
+        eo.refused.some((r) => r.indexOf('host: contour ') === 0), 2000) && keptHost().contour_feather === 40 &&
+        hosted[hosted.length - 1] === 'map:panel:1:560');
     ovl.host(over, { target: 'map', x: 1800, y: 160, w: 560, h: 400 });
     ok('a host refused: the client forgets it, the service ends it', await until(() =>
         !ovl.layers.get(over).hosts.has('map') && hosted[hosted.length - 1] === 'map:-' &&
@@ -338,7 +351,7 @@ async function main() {
     thm.host('panel', { target: 'map', x: 704, y: 160, w: 560, h: 400 });
     ok('layer host: a host sent after a refused move is kept by the client and taken by the service', await until(() =>
         et.refused.length > refusedMove && hosted[hosted.length - 1] === 'map:panel:1:560', 2000) &&
-        thm.layerHosts.has('map') && thm.layerHosts.get('map').into === 'panel' &&
+        thm.layerHosts.has('map') && thm.layerHosts.get('map').msg.into === 'panel' &&
         thm.layerHosts.get('map').msg.x === 704);
     const marked = thm.video({ target: 'panel', hosted: 'map', vw: 64, vh: 32 });
     ok('layer host: a layer\'s hosted mark is sent', sentByThm.some((m) => m.op === 'layer' && m.ref === marked &&
@@ -365,6 +378,60 @@ async function main() {
     await until(() => hosted[hosted.length - 1] === 'map:panel:0:560', 2000);
     thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400 });
     ok('layer host: shown', await until(() => hosted[hosted.length - 1] === 'map:panel:1:560', 2000));
+    /* A contour: only ever to a service that draws it. */
+    const place = { target: 'map', x: 700, y: 160, w: 560, h: 400 };
+    const shape = (extra) => Object.assign({ contour: '700,160 1260,160 980,560' }, place, extra);
+    const oldHello = { ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720', host_layers: 1 };
+    const newHello = Object.assign({ host_contour: 1 }, oldHello);
+    const hostSent = () => sentByThm.filter((m) => m.op === 'host');
+    const now = () => thm.layerHosts.get('map').msg;
+    thm._event(oldHello);
+    let h0 = hostSent().length;
+    ok('contour: to a service that does not draw it nothing is sent, the host kept',
+        thm.hostContour === false && thm.host('panel', shape()) && hostSent().length === h0 && now().contour !== undefined);
+    thm._event(Object.assign({ host_contour: 0 }, oldHello));
+    ok('contour: nor to one whose display refused it', thm.hostContour === false && hostSent().length === h0);
+    thm._event(newHello);
+    ok('contour: sent once a hello says it is drawn', hostSent().length === h0 + 1 && hostSent()[h0].contour === shape().contour);
+    /* one good, two refused and one good before any answer: the good ones hold */
+    let rf = et.refused.length;
+    thm.host('panel', shape({ contour_holes: [[800, 500, 100, 60], [0, 0, 4, 4]], contour_hole_feather: 20 }));
+    ok('contour: holes as text', now().contour_holes === '800,500,100,60 0,0,4,4');
+    thm.host('panel', shape({ contour_round: 900 }));
+    thm.host('panel', shape({ contour_holes: '1,2,3' }));
+    ok('contour: refused ones: told, the last good one goes on here and there', await until(() =>
+        et.refused.length === rf + 2, 2000) && now().contour_hole_feather === 20 &&
+        et.refused[rf].indexOf('host: contour_round ') === 0 && et.refused[rf + 1].indexOf('host: contour_holes ') === 0 &&
+        hosted[hosted.length - 1] === 'map:panel:1:560');
+    thm.host('panel', shape({ contour_feather: 241 }));
+    thm.host('panel', shape({ contour_feather: 60 }));
+    ok('contour: one sent after a refused one is kept', await until(() => et.refused.length === rf + 3, 2000) &&
+        now().contour_feather === 60);
+    thm.unhost('map');
+    await until(() => hosted[hosted.length - 1] === 'map:-', 2000);
+    thm.host('panel', shape({ contour_feather: 'wide' }));
+    ok('contour: refused with none in force: forgotten', await until(() => et.refused.length === rf + 4, 2000) &&
+        !thm.layerHosts.has('map') && hosted[hosted.length - 1] === 'map:-');
+    thm.host('panel', shape({ contour_feather: NaN }));
+    thm.host('panel', place);
+    ok('hosted again without one', await until(() => hosted[hosted.length - 1] === 'map:panel:1:560', 2000) &&
+        thm.layerHosts.has('map') && now().contour === undefined);
+    /* A scene's host waits for the hello too: the replay at connect goes before it. */
+    const early = new ClusterRender('early', sock), wrote = [];
+    early._write = (m) => { const o = JSON.parse(m.slice(5).toString('utf8')); if (o.op === 'host') wrote.push(o); };
+    const es = early.scene({ target: 'panel', file: file, sha256: [sha256], layers: true });
+    early.host(es, shape());
+    early.connected = true;
+    early._replay(false);
+    ok('contour: a scene\'s host with one does not go before the hello', wrote.length === 0);
+    early._event(oldHello);
+    ok('contour: nor to a service that does not draw it', wrote.length === 0);
+    early._event(newHello);
+    ok('contour: with a hello that says so, once', wrote.length === 1 && wrote[0].ref === es && !!wrote[0].contour);
+    early.host(es, place);
+    early._replay(false);
+    ok('contour: a scene\'s host without one goes with the scene', wrote.length === 3 && !wrote[2].contour);
+    early.connected = false;
     /* Cut-outs: the service takes them; kept, and sent once a hello says so. */
     ok('cut-out: the service\'s hello says it takes them', waze.cuts === true);
     const cutSent = () => sentByThm.filter((m) => m.op === 'cutout');
