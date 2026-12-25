@@ -955,6 +955,14 @@ alpha, so the two together cover a little more there than it says.
   hides, or its client goes, until the producer has moved or dropped it, or
   another host without a contour has it in its rect: a producer follows its
   host a moment later.
+- **Not before a host.** A service started again knows no contour until a
+  host comes, and a client library sends a producer's video again at once. So
+  a video marked `hosted` on another target than its own is not drawn, and
+  does not ask for that target's slot, while no host of that name has been in
+  force there since the service started: it is `waiting` (`no host of map on
+  panel yet`), until one with a contour is, or one without has it in its
+  rect. Only on a display that draws contours; elsewhere it is drawn as
+  before.
 - **Changed at once.** The same `host` again with other contour fields
   changes only them, a band begun or ended too, at the next flush: the
   producer's layer, its picture and its upload stay as they are. So a
@@ -1015,7 +1023,10 @@ not known for every slot:
 | takes the scene's colour by its alpha once more (straight alpha) | dark grey, 0.18; a white number below: 0.83 |
 
 Choose the two so that both will do. With no band the two differ too, in the
-feather alone.
+feather alone. `contour_under` alone (cover 0, light 1) adds the picture's
+full brightness to what is below, and white marks are lost in a white
+picture: send a lower `contour_under_light` with it (at 0.5 a white mark
+stands about 4:1 on a white picture at the band's outer side).
 
 ### Hosting from layers
 
