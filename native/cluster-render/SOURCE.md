@@ -16,5 +16,7 @@ test/gl_host.h new, the files it changed say so at their top). It follows two
 upstream pull requests of the same licence: #179 by zhangyang (a shader's
 masked variant made from its own source) and #365 by sorinacio (the shape as
 fields of the host, the quads made again when it comes or goes, a masked
-video covering nothing).
+video covering nothing). The same day, DrStranger: a band inside the outline
+where the picture lies under what is below it (`contour_under`; the same
+files, src/server.cpp, js/cluster_render_client.js).
 Upstream's work is otherwise unchanged.
