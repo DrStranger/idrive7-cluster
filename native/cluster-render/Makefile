@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Robert Nisipeanu
 # Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
 # Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour") and its tests.
+# Modified 2026-12-26 by DrStranger: a hosted video enlarged smoothly (src/video_filter.h) and its tests.
 
 # cluster-render: the one service that draws on the instrument cluster and
 # the HUD for every app (README.md), and kit/, the pixel path it shares with
@@ -64,7 +65,7 @@ H = $(BUILD)/host
 KIT_SRC  = kit/dirty_tiles.cpp kit/yuv_atlas.cpp kit/block_pack.cpp
 CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/video_layer.cpp \
            src/video_composite.cpp src/mesh_layer.cpp src/occlusion.cpp src/asset.cpp src/canvas.cpp src/curves.cpp src/compositor.cpp src/scene_file.cpp \
-           src/scene_edit.cpp src/text_layer.cpp src/contour.cpp \
+           src/scene_edit.cpp src/text_layer.cpp src/contour.cpp src/video_filter.cpp \
            src/server.cpp src/service.cpp src/dcsm2_port.cpp src/dcsm27_port.cpp src/ramses_console.cpp \
            src/ceiling_memory.cpp src/link_trace.cpp src/loss_guard.cpp client/protocol.cpp src/log.cpp src/hud_probe.cpp
 CORE_H   = $(wildcard src/*.h kit/*.h include/cluster_render/*.h)

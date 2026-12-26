@@ -17,6 +17,11 @@
  * Without a band the picture is the one source alpha blending gives, which
  * is how a contour was drawn before there was a band: compared byte by byte.
  *
+ * The shaders that enlarge a picture smoothly (src/video_filter.h) go through
+ * all of the picture's cases too. By themselves they are compared with their
+ * CPU twins over a map's size on a panel (1088x360 on 1700x562), and a line
+ * one pixel wide has to come out as wide wherever it lies.
+ *
  * CR_PICTURES names a folder for pictures (PPM) of the band in each way.
  * Skipped, and says so, where the host has no EGL; failed instead with
  * CR_REQUIRE_GL set (CI). */
@@ -29,6 +34,7 @@
 #include "compositor.h"
 #include "contour_ref.h"
 #include "gl_host.h"
+#include "video_filter.h"
 #include "video_layer.h"
 #include "yuv_atlas.h"
 
@@ -47,6 +53,7 @@ struct Quad {
     Rect rect;
     bool edge;
     Turn turn;
+    uint32_t vh = VH;             /* the video's height */
 };
 
 typedef std::vector<uint8_t> Pixels;   /* W x H RGBA, rows from the top */
@@ -132,7 +139,7 @@ bool paint(const Quad &q, As as, const Contour &c, float opacity)
     mvp(q.rect, q.turn, m);
     gl<void (*)(int, int, unsigned char, const float *)>("glUniformMatrix4fv")(loc("u_mvp"), 1, 0, m);
     gl<void (*)(int, int)>("glUniform1i")(loc("u_image"), 0);
-    const float size[2] = {(float)VW, (float)VH};
+    const float size[2] = {(float)VW, (float)q.vh};
     set("u_size", size, 2, 1);
     set("u_opacity", &opacity, 1, 1);
     if (q.edge) {   /* the picture's bottom rows on past it, 60 px, fading in over 30 */
@@ -323,6 +330,163 @@ bool as_source_alpha(const char *what, const Quad &q, const Contour &c, float op
     return most <= 1;
 }
 
+/* q, a picture without a contour, is what its CPU twin makes of data at
+ * every pixel: under 0.1 levels off in the mean, and 99.9% of them by 2 at
+ * most (a GPU places what it samples to 1/256 of a texel). */
+bool as_twin(const char *what, const Quad &q, const uint8_t *data,
+             void (*twin)(const uint8_t *, uint32_t, uint32_t, double, double, double[3]))
+{
+    clear();
+    if (!paint(q, As::Plain, Contour(), 1))
+        return false;
+    const Pixels px = read();
+    double sum = 0, most = 0;
+    long far = 0, n = 0;
+    for (int y = 0; y < (int)q.rect.h; y++)
+        for (int x = 0; x < (int)q.rect.w; x++, n++) {
+            double rgb[3], worst = 0;
+            twin(data, VW, q.vh, (x + 0.5) / q.rect.w, (y + 0.5) / q.rect.h, rgb);
+            const uint8_t *at = &px[((size_t)(y + q.rect.y) * W + x + q.rect.x) * 4];
+            for (int i = 0; i < 3; i++) {
+                const double off = std::fabs(at[i] - std::floor(rgb[i] + 0.5));
+                sum += off / 3;
+                worst = std::max(worst, off);
+            }
+            far += worst > 2;
+            most = std::max(most, worst);
+        }
+    std::printf("     %s: %ld px, off by %.4f in the mean, by more than 2 at %.3f%%, by at most %.0f\n", what, n, sum / n,
+                100.0 * far / n, most);
+    return sum / n < 0.1 && far * 1000 <= n;
+}
+
+/* How wide the lines of q's picture, one pixel each, are drawn: the least
+ * and the most, in px of the panel. The lines are hi on lo, every 17th pixel
+ * down the picture or across it, so they lie on every pixel of a block. */
+void line_widths(const Quad &q, bool across, int lo, int hi, double *least, double *most)
+{
+    *least = 1e9;
+    *most = 0;
+    clear();
+    if (!paint(q, As::Plain, Contour(), 1))
+        return;
+    const Pixels px = read();
+    const double scale = across ? (double)q.rect.h / q.vh : (double)q.rect.w / VW;
+    const int lines = (int)(across ? q.vh : VW) / 17;
+    for (int l = 0; l < lines; l++) {
+        const int mid = (int)((17 * l + 8.5) * scale), half = (int)(8 * scale);
+        double wide = 0;
+        for (int i = std::max(0, mid - half); i <= mid + half; i++) {
+            const int x = q.rect.x + (across ? (int)q.rect.w / 2 : i), y = q.rect.y + (across ? i : (int)q.rect.h / 2);
+            wide += (double)(px[((size_t)y * W + x) * 4 + 1] - lo) / (hi - lo);
+        }
+        *least = std::min(*least, wide);
+        *most = std::max(*most, wide);
+    }
+}
+
+/* A picture of VW x vh in the atlas and packed, each in a texture. */
+struct Picture {
+    std::vector<uint8_t> atlas, blocks;
+    unsigned atlas_tex, block_tex;
+    template <typename Yuv> Picture(uint32_t vh, Yuv yuv) : atlas((size_t)VW * crk::atlas_height(vh)), blocks(crk::block_bytes(VW, vh))
+    {
+        for (uint32_t y = 0; y < vh; y++)
+            for (uint32_t x = 0; x < VW; x++)
+                atlas[(size_t)y * VW + x] = (uint8_t)yuv(x, y, 0);
+        for (uint32_t y = 0; y < vh / 2; y++)
+            for (uint32_t x = 0; x < VW; x++)
+                atlas[(size_t)(vh + y) * VW + x] = (uint8_t)yuv(x % (VW / 2) * 2, y * 2, x < VW / 2 ? 1 : 2);
+        crk::pack_blocks(atlas.data(), VW, vh, blocks.data(), 1);
+        atlas_tex = texture((int)VW, (int)crk::atlas_height(vh), GL_LUMINANCE, atlas.data());
+        block_tex = texture((int)crk::block_texels_w(VW), (int)crk::block_texels_h(vh), GL_RGBA, blocks.data());
+        auto param = gl<void (*)(unsigned, unsigned, int)>("glTexParameteri");
+        param(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+        param(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+    }
+};
+
+/* A map's kinds of detail: dark ground, two shades of land, water, bright
+ * roads of every slope and width, a coloured route, small bright marks. */
+int map_yuv(uint32_t x, uint32_t y, int plane)
+{
+    const int ground[3] = {38, 134, 122}, land[3] = {52, 122, 124}, water[3] = {44, 150, 110}, road[3] = {176, 128, 128},
+              route[3] = {128, 190, 74}, mark[3] = {240, 128, 128};
+    const int *c = (x / 90 + y / 70) % 3 == 0 ? land : (x / 130 + 2 * (y / 85)) % 5 == 0 ? water : ground;
+    for (int r = 0; r < 9; r++) {
+        const double slope = 0.23 * (r - 4), away = std::fabs(y - (40 * r + slope * ((double)x - 544))) / std::sqrt(1 + slope * slope);
+        if (away < 0.6 + 0.5 * (r % 4))
+            c = road;
+    }
+    if (std::fabs(x - (300 + 0.9 * y)) < 7)
+        c = route;
+    if (x % 97 < 24 && y % 61 < 9 && ((x * 7 + (y % 61) * 5) / 3) % 4 < 2)
+        c = mark;
+    return c[plane];
+}
+
+/* The shaders that enlarge a picture smoothly: with a contour as the kit's
+ * are, by themselves as their twins, and what they are for. */
+void smooth(const Quad &exact, const Quad &packed, const Contour &c)
+{
+    Quad atlas = exact, blocks = packed;
+    atlas.plain = kSmoothAtlasFragmentShader;
+    blocks.plain = kSmoothBlockFragmentShader;
+    const Contour band = banded(c);
+    ok("smooth GL: the atlas", as_reference("atlas", atlas, c, 1));
+    ok("smooth GL: the packed blocks", as_reference("blocks", blocks, c, 1));
+    ok("smooth GL: while its target fades", as_reference("atlas at 0.4", atlas, c, 0.4f));
+    ok("smooth GL: a band: the atlas", as_reference("atlas", atlas, band, 1));
+    ok("smooth GL: a band: the packed blocks", as_reference("blocks", blocks, band, 1));
+    ok("smooth GL: a band: while its target fades", as_reference("blocks at 0.4", blocks, band, 0.4f));
+    ok("smooth GL: no band: the atlas at source alpha", as_source_alpha("atlas", atlas, c, 1));
+    ok("smooth GL: no band: the packed blocks at source alpha", as_source_alpha("blocks", blocks, c, 1));
+    Contour holes = c;
+    holes.points.clear();
+    ok("smooth GL: holes alone", as_reference("holes", blocks, holes, 1));
+    for (Quad *q : {&atlas, &blocks}) {
+        q->turn.rotate = 20;
+        q->turn.sx = 0.8f;
+        q->turn.px = q->rect.w / 2.0f;
+        q->turn.py = q->rect.h / 2.0f;
+        ok("smooth GL: a turned and scaled video, its band with it", as_reference("turned", *q, band, 1));
+        q->turn = Turn();
+    }
+
+    const uint32_t vh = 360;
+    const Picture map(vh, map_yuv);
+    atlas.rect = blocks.rect = Rect{110, 75, 1700, 562};
+    atlas.vh = blocks.vh = vh;
+    atlas.texture = map.atlas_tex;
+    blocks.texture = map.block_tex;
+    ok("smooth GL: the atlas as its CPU twin", as_twin("atlas", atlas, map.atlas.data(), smooth_atlas_rgb));
+    ok("smooth GL: the packed blocks as their CPU twin", as_twin("blocks", blocks, map.blocks.data(), smooth_block_rgb));
+
+    for (int across = 0; across < 2; across++) {
+        const Picture soft(vh, [&](uint32_t x, uint32_t y, int plane) {
+            return plane ? 128 : (across ? y : x) % 17 == 8 ? 192 : 64;
+        });
+        const Picture hard(vh, [&](uint32_t x, uint32_t y, int plane) {
+            return plane ? 128 : (across ? y : x) % 17 == 8 ? 255 : 0;
+        });
+        atlas.texture = soft.atlas_tex;
+        blocks.texture = hard.block_tex;
+        Quad nearest = blocks;
+        nearest.plain = crk::kBlockFragmentShader;
+        double least[3], most[3];
+        line_widths(atlas, across, 64, 192, &least[0], &most[0]);
+        line_widths(blocks, across, 0, 255, &least[1], &most[1]);
+        line_widths(nearest, across, 0, 255, &least[2], &most[2]);
+        std::printf("     lines of one pixel %s are %.2f to %.2f px wide, packed %.2f to %.2f, and %.2f to %.2f by the kit's "
+                    "shader\n", across ? "across" : "down", least[0], most[0], least[1], most[1], least[2], most[2]);
+        ok(across ? "smooth GL: a line across is as wide in any place" : "smooth GL: a line down is as wide in any place",
+           least[0] > 1.3 && most[0] - least[0] < 0.3);
+        ok(across ? "smooth GL: and packed: across" : "smooth GL: and packed: down",
+           least[1] > 1.3 && most[1] - least[1] < 0.3);
+        ok("smooth GL: which the kit's packed shader fails", most[2] - least[2] > 0.9);
+    }
+}
+
 bool picture(const std::string &path, const Pixels &px)
 {
     std::FILE *f = std::fopen(path.c_str(), "wb");
@@ -425,6 +589,7 @@ int main()
     ok("contour GL: a turned and scaled video: the contour stays where it is on the panel",
        as_reference("turned", turned, c, 1));
     ok("contour GL: and its band with it", as_reference("turned", turned, band, 1));
+    smooth(exact, packed, c);
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }

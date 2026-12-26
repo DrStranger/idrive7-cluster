@@ -18,8 +18,9 @@
  *   picture at source alpha to the last bit; the shaders' mediump part in
  *   the least precision mediump may have;
  * - a quad's place on the target, turned and scaled as the renderer does;
- * - the shaders with a contour made from the four without, which stay byte
- *   for byte what they were, and one of another form refused. */
+ * - the shaders with a contour made from the six without (the kit's, the
+ *   edges' and those that enlarge smoothly), which stay byte for byte what
+ *   they were, and one of another form refused. */
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -27,6 +28,7 @@
 
 #include "block_pack.h"
 #include "contour_ref.h"
+#include "video_filter.h"
 #include "video_layer.h"
 #include "yuv_atlas.h"
 
@@ -433,7 +435,7 @@ void places()
 void shaders()
 {
     const char *const plain[] = {crk::kAtlasFragmentShader, crk::kBlockFragmentShader, kEdgeAtlasFragmentShader,
-                                 kEdgeBlockFragmentShader};
+                                 kEdgeBlockFragmentShader, kSmoothAtlasFragmentShader, kSmoothBlockFragmentShader};
     bool made = true, only = true;
     int edges = 0;
     for (const char *fs : plain) {
@@ -455,7 +457,7 @@ void shaders()
         }
         only = only && back == p;
     }
-    ok("each of the four shaders has a variant with a contour, the edges' told how far past the picture they are",
+    ok("each of the six shaders has a variant with a contour, the edges' told how far past the picture they are",
        made && edges == 2);
     ok("which is that shader and the contour, nothing else", only);
     ok("a shader of another form is refused, not left without one",
