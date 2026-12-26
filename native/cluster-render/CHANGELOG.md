@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-On iDrive 7, an app that shows the map in a shape on its cluster screen can ask for it to be enlarged smoothly: a map drawn larger than it is sent no longer has thin lines one pixel wide here and two there while it moves. The map's own detail and its upload stay as they are. This is a first version for the car: whether the instrument cluster's own renderer keeps up with it is not known yet. So it goes off by itself, the map drawn in its shape as before, when the cluster refuses it or restarts with it on; after two such restarts it stays off until an update. `host_filter = 0` in the local conf turns it off, `cluster-render status` says whether it is on and why not (README.md "The smooth picture", PROTOCOL.md "A smooth picture"; the hello says `host_filter` 1). Nothing changes for an app that does not ask.
+On iDrive 7, an app that shows the map in a shape on its cluster screen can ask for it to be enlarged smoothly: a map drawn larger than it is sent no longer has thin lines one pixel wide here and two there while it moves. The map's own detail and its upload stay as they are. This is a first version for the car: whether the instrument cluster's own renderer keeps up with it is not known yet. So it goes off by itself, the map drawn in its shape as before, when the cluster refuses it or restarts with it on, also when the head unit restarts along with it; after two such restarts it stays off until an update. `host_filter = 0` in the local conf turns it off, `cluster-render status` says whether it is on and why not (README.md "The smooth picture", PROTOCOL.md "A smooth picture"; the hello says `host_filter` 1). Nothing changes for an app that does not ask.
 
 ## 0.9.9
 

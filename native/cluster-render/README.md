@@ -565,26 +565,40 @@ keeps its contour and its place, and no app has to do anything:
 
 - **Refused.** RAMSES must take both shaders, or none is used. Should it
   refuse a picture drawn with one later, that picture is drawn plainly in
-  the same flush. Off until cluster-render starts again. What the KOMBI's own
-  graphics driver then says to a shader does not come back to the service,
-  for these no more than for any other.
+  the same flush. Off until cluster-render starts again.
 - **A loss.** The display service went away with such a picture on the
   display, or less than 10 s after one, and came back within
   `loss_guard_ignition_ms` (2 min): off until cluster-render starts again,
   whatever else may have caused it. The first picture the display gets when
   it is back is the plain one. The loss guard goes on as ever beside it, and
   this works with the guard and shader pacing off too.
+- **A loss that ends the run.** The head unit may start again seconds after
+  the display went, and cluster-render with it. So the loss is written as it
+  begins, and taken back once the display has been away as long as an
+  ignition cycle. A run that finds the last one ended in the middle of a loss
+  keeps the plain picture until the next start; how long the display was away
+  it cannot know, so the loss counts.
 - **Two losses.** Each is counted in
   `/var/opt/cluster-render/state/host-filter`, with the firmware and
   cluster-render's version. After two it is off from the start and the
-  shaders are not even compiled. A firmware update or another version of
-  cluster-render forgets them, and so does removing the file (and starting
-  cluster-render again). A missing or unreadable file counts nothing.
+  shaders are not even compiled. They do not expire: a filter that takes the
+  display down once in some hours would be let back in each time. A firmware
+  update or another version of cluster-render forgets them, and so does
+  removing the file (and starting cluster-render again). A missing or
+  unreadable file counts nothing; where none could be written (no such
+  directory, read-only, less than 64 KiB free) it is off from the start.
 - **A removal.** The KOMBI removed a scene with such a picture and went on:
   off until the next ignition cycle, not counted.
 - **An ignition cycle** is no loss. Neither is the display service going
   away in the first minute after the head unit slept, unless the picture was
   mapped since: the KOMBI slept too.
+
+Two things the service cannot see, and the driver has to: the KOMBI's own
+graphics driver refusing a shader RAMSES took (the hosted picture is missing
+on the display, everything else is there; no answer comes back, for these
+shaders no more than for any other), and a KOMBI that draws everything, its
+own pointers too, more slowly and stays up. The app that asks should have a
+switch for it: without the field the plain picture is back in one flush.
 
 `host_filter = 0` turns it off. `cluster-render status` has a line, `host
 filter: on` or `host filter: off` and why; each turn is one line in the log.
