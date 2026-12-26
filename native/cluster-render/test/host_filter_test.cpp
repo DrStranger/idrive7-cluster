@@ -14,6 +14,11 @@
  * - a scene removed: off until the next ignition cycle, not counted, and
  *   the loss it was the first sign of counted;
  * - refused, or host_filter 0: off, not counted;
+ * - a run that ends while the display is away: its loss is in the file from
+ *   the start, synced, and the next run is off; taken back, to the letter,
+ *   once the display has been away as long as an ignition cycle;
+ * - a directory a loss could not be written to (none, read-only, full): off
+ *   from the start;
  * - the file written whole or not at all, never more often than counted, a
  *   read-only or full file system without a word. */
 #include <fcntl.h>
@@ -114,7 +119,8 @@ int main()
         r.smooth = true;
         r.run(1000);
         r.f.gone();
-        ok("with one: not drawn while it is away, but a host may ask", !r.f.on() && r.f.offered() && !there());
+        ok("with one: not drawn while it is away, but a host may ask; in the file already, and that it has not ended",
+           !r.f.on() && r.f.offered() && slurp() == "losses 1\naway 1\nfirmware fw 1\nversion 0.9.9\n");
         r.f.gone();
         r.smooth = false;
         r.run(23000);
@@ -273,6 +279,105 @@ int main()
         unlink(file.c_str());
     }
     {
+        /* cluster-render ends while the display is away: the head unit
+         * starts again some seconds after the KOMBI went. */
+        const std::string open_1 = "losses 1\naway 1\nfirmware fw 1\nversion 0.9.9\n", shut_1 = "losses 1\nfirmware fw 1\nversion 0.9.9\n",
+                          open_2 = "losses 2\naway 1\nfirmware fw 1\nversion 0.9.9\n", shut_2 = "losses 2\nfirmware fw 1\nversion 0.9.9\n";
+        {
+            Run r;
+            r.smooth = true;
+            r.run(1000);
+            r.pass(0);
+            r.f.gone();
+            r.run(3000);
+        }
+        ok("a run that ends 3 s into a loss: the loss is kept", slurp() == open_1);
+        {
+            Run r;
+            ok("the next run: off from its start, why, and the loss over in the file",
+               r.off() && slurp() == shut_1 &&
+                   r.f.status_text() == "host filter: off (the display went away with it on, and cluster-render started "
+                                        "again before it was back)\n");
+            r.smooth = true;   /* what the last one drew, not this one */
+            r.f.back();
+            ok("the display back in it: nothing more counted", r.off() && slurp() == shut_1);
+        }
+        {
+            Run r;
+            ok("the one after it: on", r.f.on());
+            r.smooth = true;
+            r.run(1000);
+            r.pass(0);
+            r.f.gone();
+            r.run(119000);
+            ok("the display away for 119 s: still a loss", slurp() == open_2);
+            r.run(1000);
+            ok("for 120: an ignition cycle, taken back while it is still away", slurp() == shut_1 && !r.f.on());
+            r.run(60000);
+            r.f.back();
+            ok("and on when it is back", r.f.on() && slurp() == shut_1);
+            r.smooth = true;
+            r.mapped = r.now;
+            r.run(1000);
+            r.pass(0);
+            r.f.gone();
+            r.smooth = false;
+            r.run(3000);
+        }
+        ok("a second run that ends in a loss: kept", slurp() == open_2);
+        {
+            Run r;
+            ok("the next: off for good, the file named", r.off() && slurp() == shut_2 &&
+                   r.f.status_text().find("the display went away 2 times with it on") != std::string::npos);
+        }
+        put(open_1);
+        HostFilterSettings s = settings();
+        s.version = "0.9.10";
+        ok("another version after a loss that did not end: on, nothing kept", Run(s).f.on() && !there());
+        put(open_1);
+        s = settings();
+        s.on = false;
+        ok("host_filter 0 after one: off for that, the loss over", Run(s).f.status_text() == "host filter: off (host_filter = 0)\n" &&
+                                                                       slurp() == shut_1);
+        put("losses 1\nfirmware fw 1\nversion 0.9.9\n");
+        s = settings();
+        s.firmware.clear();
+        {
+            Run r(s);
+            r.smooth = true;
+            r.run(1000);
+            r.loss(130000);
+            ok("taken back as it was, a firmware this run could not read too", r.f.on() && slurp() == shut_1);
+        }
+        unlink(file.c_str());
+    }
+    {
+        /* Nowhere to keep a loss. */
+        HostFilterSettings s = settings();
+        s.path = std::string(tmp) + "/none/host-filter";
+        Run r(s);
+        ok("no directory for the file: off from the start, and why",
+           r.off() && r.f.status_text().find("host filter: off (a loss of the display could not be kept in " + std::string(tmp) + "/none: ") == 0);
+        s.on = false;
+        ok("host_filter 0 there: off for that", Run(s).f.status_text() == "host filter: off (host_filter = 0)\n");
+        if (geteuid() != 0) {
+            chmod(tmp, 0555);
+            ok("one that cannot be written to: likewise", Run().off());
+            chmod(tmp, 0755);
+        }
+        const HostFilterCalls was = host_filter_calls;
+        static uint64_t room;
+        host_filter_calls.free_bytes = [](const char *, uint64_t *b) { return *b = room, 0; };
+        room = HostFilter::kRoom - 1;
+        ok("a full file system: likewise, nothing written to find out",
+           Run().off() && !there() && access((file + ".tmp").c_str(), F_OK) != 0);
+        room = HostFilter::kRoom;
+        ok("room enough: on", Run().f.on());
+        host_filter_calls.free_bytes = [](const char *, uint64_t *) { return errno = EIO, -1; };
+        ok("a file system that does not say: off", Run().off());
+        host_filter_calls = was;
+    }
+    {
         Run r;
         r.f.refused("no");
         r.f.refused("again");
@@ -300,13 +405,28 @@ int main()
     };
     ceiling_file_calls.close_file = [](int fd) { return closes++, ::close(fd); };
     {
+        const HostFilterCalls was = host_filter_calls;
+        static int syncs, closed_at, there_at;
+        host_filter_calls.sync = [](int fd) {
+            if (++syncs == 1)
+                closed_at = closes, there_at = there();
+            return ::fsync(fd);
+        };
         Run r;
         r.run(60000);
         r.smooth = true;
         r.run(60000);
-        r.loss(9000);
+        const bool none = !opens;
+        r.pass(0);
+        r.f.gone();
+        ok("the file written as a loss begins, on the disk before it has its name, then the name",
+           none && opens == 1 && writes == 1 && closes == 1 && syncs == 2 && !closed_at && !there_at && there());
+        r.smooth = false;
+        r.run(9000);
+        r.f.back();
         r.run(60000);
-        ok("the file written once for a loss, and closed", opens == 1 && writes == 1 && closes == 1 && there());
+        ok("once more as it ends, not synced: the display is back; closed", opens == 2 && writes == 2 && closes == 2 && syncs == 2);
+        host_filter_calls = was;
         unlink(file.c_str());
         for (int e : {EROFS, ENOSPC, EACCES}) {
             fail_errno = e;
@@ -317,7 +437,19 @@ int main()
             if (!f.off() || there())
                 ok("not written: off for this run all the same", false);
         }
-        fail_errno = 0;
+        {
+            Run f;
+            f.smooth = true;
+            f.run(1000);
+            f.pass(0);
+            f.f.gone();
+            f.smooth = false;
+            f.run(9000);
+            fail_errno = 0;
+            f.f.back();
+            ok("not written as it began, written as it ended", f.off() && slurp() == "losses 1\nfirmware fw 1\nversion 0.9.9\n");
+            unlink(file.c_str());
+        }
         short_write = true;
         Run s;
         s.smooth = true;

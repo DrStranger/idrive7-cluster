@@ -3,6 +3,7 @@
 #include "host_filter.h"
 
 #include <fcntl.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -15,6 +16,17 @@
 #include "log.h"
 
 namespace crs {
+
+HostFilterCalls host_filter_calls = {
+    [](int fd) { return ::fsync(fd); },
+    [](const char *dir, uint64_t *bytes) {
+        struct statvfs v;
+        if (::statvfs(dir, &v) != 0)
+            return -1;
+        *bytes = (uint64_t)v.f_bavail * v.f_frsize;
+        return 0;
+    },
+};
 
 namespace {
 
@@ -35,6 +47,23 @@ bool read_start(const std::string &path, std::string *out)
     ::close(fd);
     out->assign(buf, n);
     return true;
+}
+
+std::string dir_of(const std::string &path)
+{
+    const size_t slash = path.rfind('/');
+    return slash == std::string::npos ? "." : path.substr(0, std::max<size_t>(slash, 1));
+}
+
+/* Why no file could be written beside path now, nothing written to find out;
+ * empty: one could. */
+std::string unwritable(const std::string &path)
+{
+    const std::string dir = dir_of(path);
+    uint64_t bytes = 0;
+    if (::access(dir.c_str(), W_OK | X_OK) != 0 || host_filter_calls.free_bytes(dir.c_str(), &bytes) != 0)
+        return dir + ": " + strerror(errno);
+    return bytes < HostFilter::kRoom ? dir + ": " + strerror(ENOSPC) : "";
 }
 
 const char *or_unknown(const std::string &s) { return s.empty() ? "unknown" : s.c_str(); }
@@ -59,6 +88,8 @@ bool parse_host_filter(const std::string &text, HostFilterRecord *out)
                 return false;
             r.losses = (int)std::min<long>(v, kMostLosses);
             have = true;
+        } else if (key == "away") {
+            r.away = value != "0";
         } else if (key == "firmware") {
             r.firmware = value;
         } else if (key == "version") {
@@ -74,6 +105,8 @@ bool parse_host_filter(const std::string &text, HostFilterRecord *out)
 std::string format_host_filter(const HostFilterRecord &r)
 {
     std::string s = "losses " + std::to_string(r.losses) + "\n";
+    if (r.away)
+        s += "away 1\n";
     if (!r.firmware.empty())
         s += "firmware " + r.firmware + "\n";
     if (!r.version.empty())
@@ -94,13 +127,24 @@ HostFilter::HostFilter(const HostFilterSettings &s) : s_(s)
         rec_ = HostFilterRecord();
         save("forgotten");
     }
+    const std::string lost = s_.path.empty() ? "" : unwritable(s_.path);
     if (!s_.on)
         off_ = "host_filter = 0";
     else if (rec_.losses >= kLosses)
         off_ = "the display went away " + times(rec_.losses) + " with it on, counted in " + s_.path;
+    else if (rec_.away)
+        off_ = "the display went away with it on, and cluster-render started again before it was back";
+    else if (!lost.empty())
+        off_ = "a loss of the display could not be kept in " + lost;
     if (rec_.losses)
-        log_info("host filter: the display went away %s with it on (firmware %s, version %s)%s", times(rec_.losses).c_str(),
-                 or_unknown(rec_.firmware), or_unknown(rec_.version), offered() ? "" : ": off");
+        log_info("host filter: the display went away %s with it on (firmware %s, version %s)", times(rec_.losses).c_str(),
+                 or_unknown(rec_.firmware), or_unknown(rec_.version));
+    if (s_.on && !offered())
+        log_warn("host filter: %s: off until cluster-render starts again, pictures drawn as without it", off_.c_str());
+    if (rec_.away) {
+        rec_.away = false;
+        save("the run after a loss");
+    }
 }
 
 void HostFilter::pass(int64_t now_ms, int64_t boot_ms)
@@ -108,6 +152,8 @@ void HostFilter::pass(int64_t now_ms, int64_t boot_ms)
     const int64_t slept = now_ms_ >= 0 && boot_ms >= 0 && boot_ms_ >= 0 ? (boot_ms - boot_ms_) - (now_ms - now_ms_) : 0;
     now_ms_ = now_ms;
     boot_ms_ = boot_ms;
+    if (away_ && suspect_ && away_ms() >= s_.ignition_ms)
+        no_loss();
     if (slept <= 1000)
         return;
     woke_ms_ = now_ms;
@@ -145,6 +191,27 @@ void HostFilter::gone()
     suspect_ = false;
     for (const auto &kv : drawn_ms_)
         suspect_ = suspect_ || lately(kv.second);
+    if (!suspect_)
+        return;
+    before_ = rec_;
+    rec_.losses = std::min(rec_.losses + 1, kMostLosses);
+    rec_.away = true;
+    rec_.firmware = s_.firmware;
+    rec_.version = s_.version;
+    save("a loss", true);
+}
+
+int64_t HostFilter::away_ms() const
+{
+    const int64_t away = now_ms_ - gone_ms_;
+    return boot_ms_ >= 0 && gone_boot_ms_ >= 0 ? std::max(away, boot_ms_ - gone_boot_ms_) : away;
+}
+
+void HostFilter::no_loss()
+{
+    suspect_ = false;
+    rec_ = before_;
+    save("an ignition cycle");
 }
 
 void HostFilter::back()
@@ -152,11 +219,9 @@ void HostFilter::back()
     if (!away_)
         return;
     away_ = false;
-    int64_t away = now_ms_ - gone_ms_;
-    if (boot_ms_ >= 0 && gone_boot_ms_ >= 0)
-        away = std::max(away, boot_ms_ - gone_boot_ms_);
+    const int64_t away = away_ms();
     drawn_ms_.clear();
-    if (away >= s_.ignition_ms) {
+    if (away >= s_.ignition_ms) {   /* a loss taken back by pass() already */
         if (!removed_.empty()) {
             removed_.clear();
             gen_++;
@@ -165,16 +230,15 @@ void HostFilter::back()
     }
     if (!suspect_)
         return;
-    rec_.losses = std::min(rec_.losses + 1, kMostLosses);
-    rec_.firmware = s_.firmware;
-    rec_.version = s_.version;
+    suspect_ = false;
+    rec_.away = false;
     if (off_.empty())
         off_ = "the display went away for " + std::to_string(away / 1000) + " s with it on";
     gen_++;
     log_warn("host filter: the display went away for %lld s with a smooth picture on it: off until cluster-render starts "
              "again, pictures drawn as without it (%d of %d such losses keep it off, firmware %s, version %s)",
              (long long)(away / 1000), rec_.losses, kLosses, or_unknown(rec_.firmware), or_unknown(rec_.version));
-    save("a loss");
+    save("a loss");   /* and once more, should the first have failed */
 }
 
 void HostFilter::refused(const std::string &why)
@@ -186,7 +250,7 @@ void HostFilter::refused(const std::string &why)
     log_warn("host filter: %s: off until cluster-render starts again, pictures drawn as without it", why.c_str());
 }
 
-void HostFilter::save(const char *why)
+void HostFilter::save(const char *why, bool sync)
 {
     if (s_.path.empty())
         return;
@@ -204,12 +268,19 @@ void HostFilter::save(const char *why)
             errno = 0;
             if (c.write_file(fd, text.data(), text.size()) != (ssize_t)text.size())
                 err = errno ? errno : EIO;
+            if (sync && !err)
+                host_filter_calls.sync(fd);
             if (c.close_file(fd) != 0 && !err)
                 err = errno;
             if (!err && c.rename_file(tmp.c_str(), s_.path.c_str()) != 0)
                 err = errno;
             if (err)
                 c.unlink_file(tmp.c_str());
+        }
+        const int dir = sync && !err ? ::open(dir_of(s_.path).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+        if (dir >= 0) {
+            host_filter_calls.sync(dir);
+            ::close(dir);
         }
     }
     if (!err || err == EROFS || err == ENOSPC || warned_)

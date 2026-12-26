@@ -3919,6 +3919,61 @@ static void smooth_pictures()
            r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept() == "losses 1");
     }
     {
+        /* The head unit starts again seconds after the display went, and
+         * cluster-render with it, before the display is back. */
+        SmoothRig r;
+        r.begin();
+        r.shown();
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(3000, 50);
+        const bool on_disk = r.kept() == "losses 1";
+        r.begin();
+        r.pump(5000, 50);
+        r.port.set_up(true);
+        r.clear();
+        r.shown();
+        ok("smooth: a new run while the display is away: the loss counted, plainly from the first flush of that run",
+           on_disk && r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept() == "losses 1" && r.hello() == "0" &&
+               has(r.status(), "off (the display went away with it on, and cluster-render started again"));
+        r.begin();
+        r.shown();
+        ok("smooth: the run after that: on", r.on_panel() && r.smooth && !r.plain && r.hello() == "1" && r.kept() == "losses 1");
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(3000, 50);
+        r.begin();
+        r.port.set_up(true);
+        r.shown();
+        r.begin();
+        r.shown();
+        ok("smooth: a second such loss: off for good", r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept() == "losses 2" &&
+               has(r.status(), "off (the display went away 2 times with it on"));
+    }
+    {
+        /* Gone and back between two passes of the loop. */
+        SmoothRig r;
+        r.sc.shader_pace_ms = 0;
+        r.begin();
+        r.shown();
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.port.set_up(true);
+        r.clear();
+        r.play(8000);
+        ok("smooth: gone and back between two passes: plainly from its first flush",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept() == "losses 1");
+    }
+    {
+        SmoothRig r;
+        r.sc.host_filter.path = r.path + ".none/host-filter";
+        r.begin();
+        r.shown();
+        ok("smooth: nowhere to keep a loss: 0 in the hello, a host that asks drawn plainly",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.hello() == "0" &&
+               has(r.status(), "off (a loss of the display could not be kept in "));
+    }
+    {
         /* A loss with the plain picture on, and long after a smooth one. */
         SmoothRig r;
         r.begin();
