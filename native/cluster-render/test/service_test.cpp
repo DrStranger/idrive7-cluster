@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
  * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
- * Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (PROTOCOL.md "A host's contour") and its smooth picture. */
 /* Host test of the whole service over its socket (service.h, server.h,
  * PROTOCOL.md) with the C++ client (cluster_render/client.h), on fake
  * display backends: the hello; a video layer stalled until its first frame,
@@ -72,7 +72,8 @@
  * next, a shown mesh's new parts and an exclusive
  * layer waiting their turns, the exclusive one suspending nothing until
  * shown, shared ones and pacing 0 at once (shader_pacing). The HUD probe
- * over the socket (hud_probe_over_socket). */
+ * over the socket (hud_probe_over_socket). A host's picture enlarged
+ * smoothly, and turned off by itself (smooth_pictures). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -99,6 +100,7 @@
 #include "../src/holds.h"
 #include "../src/log.h"
 #include "../src/service.h"
+#include "../src/video_filter.h"
 #include "cluster_render/client.h"
 #include "cluster_render/text.h"
 #include "fake_graph.h"
@@ -3675,6 +3677,321 @@ static void hosting_contours()
        waits());
 }
 
+/* A theme that hosts the map with a contour, asking for the smooth picture
+ * or not, on a service with the filter's file. Every flush of the panel is
+ * looked at. */
+struct SmoothRig : Rig {
+    std::unique_ptr<FollowingProducer> p;
+    std::unique_ptr<Raw> theme;
+    int64_t slept = 1000000;
+    int smooth = 0, plain = 0, whole = 0, none = 0;   /* the panel's flushes with the map's video drawn so, or without it */
+    std::string file;
+
+    SmoothRig()
+    {
+        file = path + ".host-filter";
+        unlink(file.c_str());
+        sc.host_filter.path = file;
+        sc.host_filter.firmware = "fw 1";
+        sc.host_filter.version = "1";
+        gpu.watch = [this](const FakeGraph &g) { look(g); };
+    }
+    ~SmoothRig()
+    {
+        svc.reset();
+        unlink(file.c_str());
+        rmdir(file.c_str());
+    }
+    void look(const FakeGraph &g)
+    {
+        if (g.name != "panel")
+            return;
+        int drawn = 0;
+        for (int id : g.visible()) {
+            const FakeQuad &q = g.shown.quads.at(id);
+            if (!q.textures.count("u_image") || q.uniforms.at("u_opacity")[0] <= 0)
+                continue;
+            drawn++;
+            const std::string &fs = gpu.effects.at(q.effect);
+            (fs == contour_shader(kSmoothAtlasFragmentShader) || fs == contour_shader(kSmoothBlockFragmentShader) ? smooth
+             : fs.find("contour_pixel") != std::string::npos                                                      ? plain
+                                                                                                                  : whole)++;
+        }
+        none += !drawn;
+    }
+    void clear() { smooth = plain = whole = none = 0; }
+    /* Made anew with the settings there are: a run of the service. */
+    void begin()
+    {
+        clients.clear();
+        theme.reset();
+        p.reset();
+        pump(50);
+        svc.reset();
+        start();
+        svc->server().boot_clock = [this] { return slept + now; };
+        p.reset(new FollowingProducer(path));
+        clients = {&p->c};
+        pump(20);
+        p->follow(cr::Host());
+        pump(1000);
+        theme.reset(new Raw(path));
+        theme->send("{\"op\":\"hello\",\"app\":\"theme\",\"proto\":1}");
+        pump(20);
+        theme->send("{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"overlay\","
+                    "\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}");
+        clear();
+    }
+    void host(const std::string &filter, const std::string &contour = "144,330 515,108 1405,108 1776,330 1700,560 220,560")
+    {
+        theme->send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":110,\"y\":75,\"w\":1700,\"h\":562,"
+                    "\"contour\":\"" + contour + "\",\"contour_feather\":15" + filter + "}");
+    }
+    /* The map in the theme, asked for smoothly, longer than the loss
+     * guard's window: no app is a suspect of what comes next. */
+    void shown()
+    {
+        host(",\"contour_filter\":1");
+        pump(3000);
+        play(12000);
+    }
+    void play(int ms)
+    {
+        for (int i = 0; i < ms / 250; i++) {
+            p->draw(i);
+            pump(250, 50);
+        }
+    }
+    void gone(int64_t ms)
+    {
+        port.watchdog();
+        port.set_up(false);
+        pump(ms, 50);
+        port.set_up(true);
+    }
+    std::string hello()
+    {
+        Raw t(path);
+        t.send("{\"op\":\"hello\",\"app\":\"other\",\"proto\":1}");
+        pump(20);
+        const std::string e = t.events();
+        const size_t at = e.find("\"host_filter\":");
+        return at == std::string::npos ? "" : e.substr(at + 14, 1);
+    }
+    std::string status() const
+    {
+        const std::string s = svc->server().status_text(now);
+        const size_t at = s.find("host filter: ");
+        return at == std::string::npos ? "" : s.substr(at, s.find('\n', at) - at);
+    }
+    std::string kept() const
+    {
+        std::ifstream in(file);
+        std::string line;
+        std::getline(in, line);
+        return line;
+    }
+    bool on_panel() { return p->e.layer[p->video] == "shown" && p->e.target["panel"] == "shown"; }
+};
+
+static void smooth_pictures()
+{
+    {
+        SmoothRig r;
+        r.begin();
+        ok("smooth: in the hello, and on in the status", r.hello() == "1" && r.theme->events().find("\"host_filter\":1") !=
+                                                             std::string::npos && r.status() == "host filter: on");
+        r.host(",\"contour_filter\":1");
+        r.pump(3000);
+        r.play(1000);
+        ok("smooth: the producer moved in: drawn so in every flush, none without the contour",
+           r.on_panel() && r.smooth > 0 && !r.plain && !r.whole);
+        ok("smooth: the status says so of the host",
+           has(r.svc->server().status_text(r.now), "its contour 6 corners (round 0, feather 15), smoothly enlarged"));
+        const int made = r.p->made;
+        const uint64_t writes = r.gpu.graph("panel")->writes;
+        r.clear();
+        for (const char *f : {",\"contour_filter\":0", ",\"contour_filter\":1", "", ",\"contour_filter\":1"}) {
+            r.host(f);
+            r.pump(5);
+        }
+        ok("smooth: 1, 0, 1, left out, 1 under the picture: a flush each, the producer told nothing, nothing written",
+           r.smooth == 2 && r.plain == 2 && !r.whole && !r.none && r.p->made == made && r.gpu.graph("panel")->writes == writes);
+        const std::string line = r.svc->server().status_text(r.now);
+        int named = 0;
+        for (const char *bad : {"2", "-1", "0.5", "\"yes\"", "\"\""}) {
+            r.theme->events();
+            r.theme->in.clear();
+            r.host(std::string(",\"contour_filter\":") + bad);
+            r.pump(10);
+            const std::string e = r.theme->events();
+            const bool good = e.find("\"reason\":\"contour_filter must be 0 or 1\",\"field\":\"contour_filter\"") !=
+                                  std::string::npos && e.find("\"kept\":1") != std::string::npos;
+            named += good;
+            if (!good)
+                std::printf("     %s: %s\n", bad, e.c_str());
+        }
+        ok("smooth: five bad values: each refused by the field's name, the host in force as it was",
+           named == 5 && r.svc->server().status_text(r.now) == line && r.smooth == 2 && r.plain == 2);
+        r.clear();
+        r.host(",\"contour_filter\":1", "");
+        r.pump(20);
+        ok("smooth: with no contour: taken, the picture whole as ever",
+           r.whole > 0 && !r.smooth && r.theme->events().find("\"op\":\"host\",\"ref\":0,\"target\":\"map\",\"into\":\"panel\","
+                                                              "\"reason\"", r.theme->in.rfind("\"kept\"")) == std::string::npos);
+    }
+    {
+        /* The display service goes with it on. */
+        SmoothRig r;
+        r.begin();
+        r.shown();
+        uint64_t seq = 0;
+        std::vector<std::string> lines;
+        cld::log_lines_since(&seq, &lines);
+        lines.clear();
+        const bool before = r.on_panel() && r.smooth && !r.plain && r.kept().empty();
+        r.gone(9000);
+        r.clear();
+        r.play(8000);
+        cld::log_lines_since(&seq, &lines);
+        int said = 0;
+        for (const std::string &l : lines)
+            said += l.find("host filter:") != std::string::npos;
+        ok("smooth: the display away for 9 s and back: plainly from its first flush, the contour in each",
+           before && r.on_panel() && r.plain > 0 && !r.smooth && !r.whole);
+        ok("smooth: one log line, the status, the hello, the file", said == 1 && r.kept() == "losses 1" && r.hello() == "0" &&
+               r.status() == "host filter: off (the display went away for 9 s with it on)");
+        r.host(",\"contour_filter\":1,\"contour_round\":40");
+        r.gone(200000);
+        r.play(8000);
+        ok("smooth: so for the rest of the run, an ignition cycle and a host that asks again notwithstanding",
+           r.on_panel() && !r.smooth && !r.whole && r.kept() == "losses 1");
+
+        r.begin();
+        r.shown();
+        ok("smooth: the next run: on", r.on_panel() && r.smooth && !r.plain && r.hello() == "1");
+        r.gone(130000);
+        r.clear();
+        r.play(8000);
+        ok("smooth: an ignition cycle: on again, not counted",
+           r.on_panel() && r.smooth && !r.plain && !r.whole && r.kept() == "losses 1" && r.status() == "host filter: on");
+        r.play(12000);
+        r.slept += 8 * 3600000;   /* asleep with it on, the display service found gone after the wake */
+        r.pump(2000, 50);
+        r.gone(9000);
+        r.clear();
+        r.play(8000);
+        ok("smooth: gone after a sleep: likewise", r.on_panel() && r.smooth && !r.plain && r.kept() == "losses 1");
+        r.play(12000);
+        r.gone(20000);
+        r.clear();
+        r.play(8000);
+        ok("smooth: the second loss: off, counted", r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept() == "losses 2");
+
+        r.begin();
+        r.shown();
+        bool compiled = false;
+        for (const auto &kv : r.gpu.effects)
+            compiled = compiled || kv.second.find("texel(") != std::string::npos;
+        ok("smooth: the run after two losses: off from the start, the shaders not even made",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.hello() == "0" && !compiled &&
+               has(r.status(), "off (the display went away 2 times with it on"));
+        r.sc.host_filter.version = "2";
+        r.begin();
+        r.shown();
+        ok("smooth: another version: on, the losses forgotten",
+           r.on_panel() && r.smooth && !r.plain && r.hello() == "1" && r.kept().empty());
+        mkdir(r.file.c_str(), 0755);
+        r.begin();
+        ok("smooth: a file that cannot be read: on", r.hello() == "1" && r.status() == "host filter: on");
+    }
+    for (int how = 0; how < 2; how++) {
+        /* Without shader pacing the scenes stay published through a loss;
+         * without the loss guard nothing else looks at one. */
+        SmoothRig r;
+        (how ? r.sc.loss_guard.strikes : r.sc.shader_pace_ms) = 0;
+        r.begin();
+        r.shown();
+        r.gone(9000);
+        r.clear();
+        r.play(8000);
+        ok(how ? "smooth: no loss guard: counted and off all the same" : "smooth: no shader pacing: the scene made anew, plainly",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept() == "losses 1");
+    }
+    {
+        /* A loss with the plain picture on, and long after a smooth one. */
+        SmoothRig r;
+        r.begin();
+        r.shown();
+        r.host("");
+        r.play(12000);
+        r.gone(9000);
+        r.host(",\"contour_filter\":1");
+        r.clear();
+        r.play(8000);
+        ok("smooth: a loss with no such picture on: not counted, and drawn so when asked", r.on_panel() && r.smooth && r.kept().empty());
+    }
+    {
+        /* The KOMBI removes the panel by itself. */
+        SmoothRig r;
+        r.begin();
+        r.shown();
+        r.svc->slots().on_lost(0x01000400, "fetch removed", r.now);
+        r.clear();
+        r.play(8000);
+        ok("smooth: the panel removed by the display: plainly from the next time it has it, not counted",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.kept().empty() && r.hello() == "1" &&
+               r.status() == "host filter: off (the display removed panel with it on)");
+        r.gone(130000);
+        r.clear();
+        r.play(8000);
+        ok("smooth: until an ignition cycle", r.on_panel() && r.smooth && !r.plain && r.status() == "host filter: on");
+    }
+    {
+        SmoothRig r;
+        r.gpu.reject = "texel(";
+        r.begin();
+        ok("smooth: the display refuses a shader: 0 in the hello, contours as ever",
+           r.hello() == "0" && r.theme->events().find("\"host_contour\":2") != std::string::npos &&
+               r.status() == "host filter: off (the display refused its shaders: shader did not compile)");
+        r.shown();
+        ok("smooth: a host that asks is taken, and drawn plainly with its contour",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.theme->events().find("\"ev\":\"error\"") == std::string::npos);
+    }
+    {
+        SmoothRig r;
+        r.begin();
+        r.host("");
+        r.pump(3000);
+        r.play(1000);
+        const bool drawn = r.on_panel() && r.plain && !r.smooth;
+        r.gpu.refuse_shader = "luma(";
+        r.clear();
+        r.host(",\"contour_filter\":1");
+        r.play(1000);
+        ok("smooth: a picture drawn with it refused: the plain one in the same flush, off, not counted",
+           drawn && r.on_panel() && r.plain && !r.smooth && !r.whole && !r.none && r.hello() == "0" && r.kept().empty() &&
+               r.status() == "host filter: off (the display refused a picture drawn with it)");
+    }
+    {
+        SmoothRig r;
+        r.sc.host_filter.on = false;
+        r.begin();
+        r.shown();
+        ok("smooth: host_filter 0: 0 in the hello, a host that asks drawn plainly",
+           r.on_panel() && r.plain && !r.smooth && !r.whole && r.hello() == "0" && r.status() == "host filter: off (host_filter = 0)");
+        r.gpu.no_contours = true;
+        r.begin();
+        r.theme->events();
+        r.theme->send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":110,\"y\":75,\"w\":1700,\"h\":562,"
+                      "\"contour_filter\":1}");
+        r.play(3000);
+        ok("smooth: a display without contours (iDrive 8): not in the hello nor the status, a host as ever",
+           r.hello().empty() && r.status().empty() && r.theme->events().find("\"ev\":\"error\"") == std::string::npos &&
+               r.on_panel() && r.whole && !r.smooth);
+    }
+}
+
 /* The same for a scene's host. */
 static void hosting_contours_from_a_scene()
 {
@@ -5950,6 +6267,7 @@ int main()
     hosting_from_layers();
     hosting_from_layers_more();
     hosting_contours();
+    smooth_pictures();
     hosting_contours_from_a_scene();
     holding_into();
     preload();

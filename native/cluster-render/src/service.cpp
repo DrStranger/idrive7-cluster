@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter.h). */
 #include "service.h"
 
 #include <fcntl.h>
@@ -40,6 +41,12 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
         if (e == Evidence::Removal)
             log_info("%s", trace_.recent_text().c_str());
         gov->evidence(e, now_ms, detail);
+        const std::string name = detail.substr(0, detail.find(':'));
+        const int target = e == Evidence::Removal ? slots_.index(name) : -1;
+        if (target >= 0) {
+            filter_->removed(target, name);
+            comp_->set_smoothing(filter_->on());
+        }
     };
     slots_.on_display_gone = [this](int64_t) { log_info("%s", trace_.recent_text().c_str()); };
     /* A target moved to its alternate slot and size (the F Series HUD): its
@@ -52,6 +59,17 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
     server_.reset(new Server(comp_.get(), &slots_, cfg_.backend));
     CeilingMemory *memory = memory_.get();
     server_->ceiling_text = [memory]() { return memory->status_text(); };
+    HostFilterSettings hf = cfg_.host_filter;
+    hf.ignition_ms = cfg_.loss_guard.ignition_ms;
+    filter_.reset(new HostFilter(hf));
+    comp_->set_smoothing(filter_->on());
+    server_->filter_text = [this]() { return filter_->status_text(); };
+    server_->host_filter = [this]() {
+        std::string why;
+        if (filter_->offered() && !comp_->smooths(&why))   /* compiled at the first hello, unless it is off */
+            filter_->refused("the display refused its shaders: " + why);
+        return filter_->offered();
+    };
     server_->set_scene_files(cfg_.scene_files);
     server_->set_drop_ins(cfg_.drop_ins);
     server_->set_loss_guard(cfg_.loss_guard);
@@ -65,8 +83,14 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
     comp_->on_admitted = [server](uint64_t owner, int target, int64_t now_ms) {
         server->admitted(owner, target, now_ms);
     };
-    slots_.on_display = [server, comp, slots](bool up, int64_t now_ms) {
+    slots_.on_display = [this, server, comp, slots](bool up, int64_t now_ms) {
         server->on_display(up, now_ms);
+        watch_filter(now_ms);
+        if (up)
+            filter_->back();
+        else
+            filter_->gone();
+        comp->set_smoothing(filter_->on());
         if (!up && comp->paces_shaders()) {
             comp->forget_shaders();
             slots->unpublish_all();
@@ -124,6 +148,7 @@ void Service::after_poll(const std::vector<pollfd> &fds, size_t first, int64_t n
     slots_.tick(now_ms);
     server_->tick(now_ms);
     comp_->render(now_ms);
+    watch_filter(now_ms);
     server_->report(now_ms);
     if (second_ms_ < 0)
         second_ms_ = now_ms;
@@ -138,6 +163,17 @@ void Service::after_poll(const std::vector<pollfd> &fds, size_t first, int64_t n
     trim(now_ms);
 }
 
+void Service::watch_filter(int64_t now_ms)
+{
+    filter_->pass(now_ms, server_->boot_clock());
+    for (size_t i = 0; i < slots_.targets().size(); i++)
+        if (comp_->smooth_on((int)i) && (slots_.requested((int)i) || slots_.loaded((int)i) || slots_.kept((int)i)))
+            filter_->drawn((int)i, slots_.mapping_ms((int)i));
+    if (comp_->smooth_refused())
+        filter_->refused("the display refused a picture drawn with it");
+    comp_->set_smoothing(filter_->on());
+}
+
 void Service::write_status(int64_t now_ms)
 {
     status_ms_ = now_ms;
@@ -149,6 +185,7 @@ void Service::write_status(int64_t now_ms)
     stamp.server = server_->status_generation();
     stamp.gov = comp_->governor().generation();
     stamp.memory = memory_->generation();
+    stamp.filter = filter_->generation();
     stamp.console_live = slots_.console_live(now_ms);
     if (stamp == status_stamp_)
         return;

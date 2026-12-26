@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter.h). */
 /* One pass of the render loop, the same for the unit's binary (main.cpp) and
  * the host harness (test/host_service.cpp); only the backends differ.
  *
@@ -29,6 +30,7 @@
 #include "ceiling_memory.h"
 #include "compositor.h"
 #include "governor.h"
+#include "host_filter.h"
 #include "link_trace.h"
 #include "server.h"
 #include "slots.h"
@@ -67,6 +69,8 @@ struct ServiceConfig {
     int shader_burst = 16;
     /* The HUD probe (slots.h "HUD probe"); off unless set. */
     HudProbeConfig hud_probe;
+    /* The smooth picture (host_filter.h); its ignition_ms is loss_guard's. */
+    HostFilterSettings host_filter;
 };
 
 class Service {
@@ -110,12 +114,12 @@ private:
     std::string status_key_;   /* stable state key of the status file as last written */
     struct StatusStamp {
         bool valid = false;
-        uint64_t comp = 0, slots = 0, port = 0, server = 0, gov = 0, memory = 0;
+        uint64_t comp = 0, slots = 0, port = 0, server = 0, gov = 0, memory = 0, filter = 0;
         bool console_live = true;
         bool operator==(const StatusStamp &o) const
         {
             return valid == o.valid && comp == o.comp && slots == o.slots && port == o.port && server == o.server &&
-                   gov == o.gov && memory == o.memory && console_live == o.console_live;
+                   gov == o.gov && memory == o.memory && filter == o.filter && console_live == o.console_live;
         }
     };
     StatusStamp status_stamp_;
@@ -127,6 +131,10 @@ private:
     std::vector<int64_t> stats_ms_;
     void log_minute(int64_t now_ms);
     std::unique_ptr<CeilingMemory> memory_;
+    /* Whether hosts' pictures are enlarged smoothly: told each pass, and
+     * before the display service goes or comes, what the display has of them. */
+    std::unique_ptr<HostFilter> filter_;
+    void watch_filter(int64_t now_ms);
     LinkTrace trace_;
     int64_t second_ms_ = -1;
     WriteStats written_;   /* every target's, at the last sample */

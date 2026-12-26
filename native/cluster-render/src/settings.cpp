@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter.h). */
 #include "settings.h"
 
 #include <cerrno>
@@ -279,6 +280,7 @@ void define_keys(cld::Config *cfg)
     cfg->define("loss_guard_strikes", "2");
     cfg->define("loss_guard_span_ms", "600000");
     cfg->define("loss_guard_ignition_ms", "120000");
+    cfg->define("host_filter", "1");
     cfg->define("status_path", "/run/cluster-render/status.txt");
     cfg->define("log_file", "/var/opt/cluster-render/log/cluster-render.log");
     cfg->define("log_file_kb", "512");
@@ -308,6 +310,17 @@ bool hud_probe_on(const cld::Config &cfg, std::string *warn)
         return true;
     if (v != "0")
         *warn = "hud_probe must be 0 or 1, not \"" + v + "\": taken as 0, no HUD probe";
+    return false;
+}
+
+bool host_filter_on(const cld::Config &cfg, std::string *warn)
+{
+    warn->clear();
+    const std::string v = cfg.str("host_filter");
+    if (v == "1")
+        return true;
+    if (v != "0")
+        *warn = "host_filter must be 0 or 1, not \"" + v + "\": taken as 0, no smooth pictures";
     return false;
 }
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter.h). */
 /* The service's socket: any number of clients (apps, native producers), each
  * owning the layers it makes, which go when it disconnects (PROTOCOL.md).
  *
@@ -68,6 +69,12 @@ public:
     }
     /* The remembered ceiling's line for the status (CeilingMemory). */
     std::function<std::string()> ceiling_text;
+    /* The smooth picture's (HostFilter): its line for the status, and the
+     * hello's host_filter, whether a host may ask for it. Unset: no line, and
+     * whatever Compositor::smooths() says. Used on a display that draws
+     * contours only. */
+    std::function<std::string()> filter_text;
+    std::function<bool()> host_filter;
 
     /* The loss guard (loss_guard.h, README.md "Loss guard"). */
     void set_loss_guard(const LossGuardConfig &cfg) { guard_ = LossGuard(cfg); }

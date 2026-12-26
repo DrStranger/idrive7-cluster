@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter.h). */
 /* The service's settings beyond the shared Config's own (cluster-render.conf
  * documents each), the targets they declare, and the drop-ins: files a
  * tool installs beside the settings to add iDrive 8 targets of its own, a
@@ -66,6 +67,9 @@ std::vector<uint64_t> scene_ids_allowed(const cld::Config &cfg, int generation);
  * true for 1; 0 is off, and any other value off with *warn saying so, so a
  * typo turns probes off, never on. */
 bool hud_probe_on(const cld::Config &cfg, std::string *warn);
+/* host_filter (cluster-render.conf, README.md "The smooth picture"): the
+ * same. */
+bool host_filter_on(const cld::Config &cfg, std::string *warn);
 
 /* Generation 7's targets, or 8's from the id8_ keys: a category in place
  * of the slot, a content, no content class and no take-over. False, with

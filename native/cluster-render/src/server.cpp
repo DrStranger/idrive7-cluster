@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
  * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
- * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour") and the smooth
+ * picture in it (host_filter.h). */
 #include "server.h"
 
 #include "curves.h"
@@ -455,6 +456,12 @@ bool host_contour(const cr::Json &j, Contour *c, const char **field, std::string
         !fnum(j, *field = "contour_under_cover", 0, 1, &c->cover, err) ||
         !fnum(j, *field = "contour_under_light", 0, 1, &c->light, err))
         return false;
+    double filter = 0;
+    if (!num(j, *field = "contour_filter", 0, 1, &filter, err) || (filter != 0 && filter != 1)) {
+        *err = "contour_filter must be 0 or 1";
+        return false;
+    }
+    c->filter = filter != 0;
     *field = nullptr;
     return true;
 }
@@ -1374,8 +1381,10 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"bin_slot", "1"},
 #endif
                              };
-        if (comp_->has_contours())   /* iDrive 7's display; no key on one without them */
+        if (comp_->has_contours()) {   /* iDrive 7's display; no key on one without them */
             hello.push_back({"host_contour", comp_->contours() ? "2" : "0"});   /* 1: one without contour_under */
+            hello.push_back({"host_filter", (host_filter ? host_filter() : comp_->smooths()) ? "1" : "0"});
+        }
         send(c, cr::json_object(hello));
         c.target_sent.clear();
         c.fps_cap_sent = 0;
@@ -2692,6 +2701,8 @@ std::string Server::format_status(int64_t now_ms, bool live) const
     s += line;
     if (ceiling_text)
         s += ceiling_text();
+    if (filter_text && comp_->has_contours())
+        s += filter_text();
     if (!fps_requests_.empty())
         s += "others_fps: " + fps_requests_ + "\n";
     for (size_t t = 0; t < slots_->targets().size(); t++) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 IterioDev
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter). */
 /* Host test for the settings (settings.h, config.h): the shipped
  * cluster-render.conf loads with every key known; instances on by default
  * on iDrive 7 and off on iDrive 8, as shipped too; the HUD's slot auto as
@@ -24,7 +25,8 @@
  * drop-ins, a symlink, writable by the group or others, another owner. A
  * widget's picture: read; a device, a pipe, a missing, empty or too large
  * file refused; a symlink to one followed. hud_probe: 1 as shipped and by
- * default in this fork, 0 off (the local conf), any other value off with a warning; scene_ids_allowed
+ * default in this fork, 0 off (the local conf), any other value off with a warning; host_filter
+ * the same; scene_ids_allowed
  * as numbers for either generation.
  *
  *   settings_test   (from cluster-render's folder) */
@@ -220,6 +222,19 @@ int main()
         ok("hud_probe = yes: off, with a warning",
            !probe(true, "hud_probe = yes", &warn) && warn == "hud_probe must be 0 or 1, not \"yes\": taken as 0, no HUD probe");
         ok("hud_probe = 2: off, with a warning", !probe(true, "hud_probe = 2", &warn) && !warn.empty());
+        /* The smooth picture's (README.md "The smooth picture"). */
+        const auto smooth = [&err](bool shipped_conf, const std::string &pair, std::string *why) {
+            cld::Config c;
+            define_keys(&c);
+            return (!shipped_conf || c.load("cluster-render.conf", &err)) && (pair.empty() || c.set_pair(pair, &err)) &&
+                   host_filter_on(c, why);
+        };
+        ok("host_filter: 1 as shipped and by default, no warning",
+           smooth(true, "", &warn) && warn.empty() && smooth(false, "", &warn) && warn.empty());
+        ok("host_filter = 0: off, no warning", !smooth(true, "host_filter = 0", &warn) && warn.empty());
+        ok("host_filter = on: off, with a warning",
+           !smooth(true, "host_filter = on", &warn) &&
+               warn == "host_filter must be 0 or 1, not \"on\": taken as 0, no smooth pictures");
         cld::Config c;
         define_keys(&c);
         ok("scene_ids_allowed as numbers: iDrive 7's and iDrive 8's",

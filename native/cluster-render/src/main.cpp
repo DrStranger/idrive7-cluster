@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots"). */
+ * Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
+ * Modified 2026-12-26 by DrStranger: the smooth picture (host_filter.h). */
 /* cluster-render: the one process that draws on the instrument cluster and
  * the HUD for every app (README.md). It is the RAMSES participant and the
  * display client (Dcsm2 on iDrive 7, RAMSES 27's DCSM on iDrive 8); apps and
@@ -149,6 +150,15 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.ceiling.path = "/var/opt/cluster-render/state/upload-ceiling";
     sc.ceiling.user_set = ceiling_set;
     sc.ceiling.firmware = firmware_id("/etc");
+    /* The smooth picture: iDrive 7 only, as contours are. */
+    std::string filter_warn;
+    sc.host_filter.on = host_filter_on(cfg, &filter_warn);
+    if (!filter_warn.empty())
+        cld::log('W', "%s", filter_warn.c_str());
+    if (generation == 7)
+        sc.host_filter.path = "/var/opt/cluster-render/state/host-filter";
+    sc.host_filter.firmware = sc.ceiling.firmware;
+    sc.host_filter.version = CR_VERSION;
     sc.tcp_tables = {"/proc/net/tcp", "/proc/net/tcp6"};
     return true;
 }
