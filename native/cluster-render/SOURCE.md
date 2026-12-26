@@ -18,5 +18,11 @@ masked variant made from its own source) and #365 by sorinacio (the shape as
 fields of the host, the quads made again when it comes or goes, a masked
 video covering nothing). The same day, DrStranger: a band inside the outline
 where the picture lies under what is below it (`contour_under`; the same
-files, src/server.cpp, js/cluster_render_client.js).
+files, src/server.cpp, js/cluster_render_client.js). 2026-12-26, DrStranger:
+a hosted picture enlarged smoothly inside its contour, off by itself after a
+loss of the display (`contour_filter`, PROTOCOL.md "A smooth picture";
+src/video_filter.h and .cpp, src/host_filter.h and .cpp,
+test/host_filter_test.cpp new, the files it changed say so at their top). The
+two shaders read the kit's buffers (kit/yuv_atlas.h, kit/block_pack.h) and
+are written for this renderer.
 Upstream's work is otherwise unchanged.

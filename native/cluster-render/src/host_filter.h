@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 DrStranger */
-/* Whether a host may have its picture enlarged smoothly (PROTOCOL.md
- * "contour_filter", video_filter.h; README.md "The smooth picture").
+/* Whether a host may have its picture enlarged smoothly (PROTOCOL.md "A
+ * smooth picture", video_filter.h; README.md "The smooth picture").
  *
  * What the KOMBI's renderer makes of the two shaders is seen on the car only,
  * and one too costly for it takes the display service (Dcsm2) away, the

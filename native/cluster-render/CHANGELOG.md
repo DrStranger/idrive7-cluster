@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+On iDrive 7, an app that shows the map in a shape on its cluster screen can ask for it to be enlarged smoothly: a map drawn larger than it is sent no longer has thin lines one pixel wide here and two there while it moves. The map's own detail and its upload stay as they are. This is a first version for the car: whether the instrument cluster's own renderer keeps up with it is not known yet. So it goes off by itself, the map drawn in its shape as before, when the cluster refuses it or restarts with it on; after two such restarts it stays off until an update. `host_filter = 0` in the local conf turns it off, `cluster-render status` says whether it is on and why not (README.md "The smooth picture", PROTOCOL.md "A smooth picture"; the hello says `host_filter` 1). Nothing changes for an app that does not ask.
+
 ## 0.9.9
 
 On iDrive 7, an app that shows the map on its cluster screen can give it a shape: only the part inside an outline of up to 16 corners is drawn, with rounded corners and a soft edge, and up to four places inside it can be kept clear, so the cluster's own dials and warnings show around the map and through it. In a band along the outline, as wide as the app asks, the map can lie under the cluster's own picture: it is there, dimmed, and the dials' numbers and pointers show on it. The shape can change at any moment without the map blinking, and the map is never drawn without it, also when the app that asked for it stops or the renderer starts again. Apps that do not ask for a shape see no change, and waze-on-cluster needs none (PROTOCOL.md "A host's contour"; the hello says `host_contour` 2).

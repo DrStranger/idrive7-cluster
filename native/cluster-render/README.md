@@ -448,7 +448,8 @@ Beside the layers:
   in, and, on iDrive 7, an optional contour: only what is inside an outline
   of up to 16 corners is drawn, with a soft edge, up to four holes in it
   stay clear, and in a band along the outline it can lie under the
-  cluster's own picture (PROTOCOL.md "A host's contour").
+  cluster's own picture (PROTOCOL.md "A host's contour"). Such a picture can
+  be enlarged smoothly ([The smooth picture](#the-smooth-picture)).
 - **Hosting from layers** (PROTOCOL.md "Hosting from layers"): an app that
   draws a target with layers only, a cluster theme on `panel` for example,
   hosts another target there with no scene file (`host` with `into`): the
@@ -552,6 +553,42 @@ app off the display so the loop ends, while the other apps keep drawing:
   = 0` turns the guard off. iDrive 8's DCSM never reports going away, so the
   guard only acts on iDrive 7.
 
+### The smooth picture
+
+On iDrive 7 a host with a contour may ask for its picture to be enlarged
+smoothly (`contour_filter`, PROTOCOL.md "A smooth picture"). Two shaders of
+the service's own (`src/video_filter.h`) then draw the hosted video in place
+of the plain ones: 7 and 8 texture reads a pixel in place of 3 and 2. What
+the KOMBI's renderer makes of them is seen on the car only, so the service
+goes back to the plain ones by itself (`src/host_filter.h`); the picture
+keeps its contour and its place, and no app has to do anything:
+
+- **Refused.** RAMSES must take both shaders, or none is used. Should it
+  refuse a picture drawn with one later, that picture is drawn plainly in
+  the same flush. Off until cluster-render starts again. What the KOMBI's own
+  graphics driver then says to a shader does not come back to the service,
+  for these no more than for any other.
+- **A loss.** The display service went away with such a picture on the
+  display, or less than 10 s after one, and came back within
+  `loss_guard_ignition_ms` (2 min): off until cluster-render starts again,
+  whatever else may have caused it. The first picture the display gets when
+  it is back is the plain one. The loss guard goes on as ever beside it, and
+  this works with the guard and shader pacing off too.
+- **Two losses.** Each is counted in
+  `/var/opt/cluster-render/state/host-filter`, with the firmware and
+  cluster-render's version. After two it is off from the start and the
+  shaders are not even compiled. A firmware update or another version of
+  cluster-render forgets them, and so does removing the file (and starting
+  cluster-render again). A missing or unreadable file counts nothing.
+- **A removal.** The KOMBI removed a scene with such a picture and went on:
+  off until the next ignition cycle, not counted.
+- **An ignition cycle** is no loss. Neither is the display service going
+  away in the first minute after the head unit slept, unless the picture was
+  mapped since: the KOMBI slept too.
+
+`host_filter = 0` turns it off. `cluster-render status` has a line, `host
+filter: on` or `host filter: off` and why; each turn is one line in the log.
+
 ### Identity and packaging
 
 `hmi_5000` (the one uid allowed Dcsm2 and the RAMSES offers), participant
@@ -596,7 +633,7 @@ node release/tool_artifact.js native/cluster-render --out /tmp/kit   # runs make
 default: the generation (`auto`, `7` or `8`), the identity, the targets
 (slot, content class, scene id, size, linger; on iDrive 8 the `id8_` ones),
 the targets that take scene files, the guide hold, the upload budget,
-shader pacing, the loss guard and the tick. A unit's own settings go in
+shader pacing, the loss guard, the smooth picture and the tick. A unit's own settings go in
 `/var/opt/cluster-render/cluster-render.local.conf`, which updates keep;
 each key there replaces the shipped value, and `key += a,b` adds to a list.
 `-s key=value` on the command line overrides both. An error in the shipped
