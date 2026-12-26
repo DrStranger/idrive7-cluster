@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
 // Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
-// Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour").
+// Modified 2026-12-26 by DrStranger: a host's contour (PROTOCOL.md "A host's contour") and its smooth picture.
 /* The Node client (../cluster_render_client.js) against the service on the
  * host with fake display backends (test/host_service.cpp): hello; a video
  * layer stalled until its first frame, then shown; an image overlay of a
@@ -420,6 +420,34 @@ async function main() {
         et.refused.length === rb + 3, 2000) && now().contour_under === 92 && now().contour_under_light === 0 &&
         et.refused[rb].indexOf('host: contour_under ') === 0 && et.refused[rb + 1].indexOf('host: contour_under_cover ') === 0 &&
         et.refused[rb + 2].indexOf('host: contour_under_light ') === 0 && hosted[hosted.length - 1] === 'map:panel:1:560');
+    /* The smooth picture: the field only to a service with host_filter 1, the host to any. */
+    ok('filter: the service\'s own hello says it has it', ovl.hostFilter === true);
+    h0 = hostSent().length;
+    thm.host('panel', shape({ contour_filter: 1, contour_round: 8 }));
+    ok('filter: to a service without host_filter the host goes, the field does not; kept with it', thm.hostFilter === false &&
+        hostSent().length === h0 + 1 && !('contour_filter' in hostSent()[h0]) && hostSent()[h0].contour_round === 8 &&
+        now().contour_filter === 1);
+    thm._event(Object.assign({}, newHello, { host_contour: 2, host_filter: 0 }));
+    ok('filter: nor to one that has it off', thm.hostFilter === false && hostSent().length === h0 + 2 &&
+        !('contour_filter' in hostSent()[h0 + 1]));
+    let ro = et.refused.length;
+    thm.host('panel', shape({ contour_filter: 1, contour_round: 900 }));
+    ok('filter: a host refused there for another field: the one before it kept, the smooth picture asked for still',
+        await until(() => et.refused.length === ro + 1, 2000) && now().contour_round === 8 && now().contour_filter === 1);
+    thm._event(Object.assign({}, newHello, { host_contour: 2, host_filter: 1 }));
+    ok('filter: sent once a hello says so', thm.hostFilter === true && hostSent().length === h0 + 4 &&
+        hostSent()[h0 + 3].contour_filter === 1 && hostSent()[h0 + 3].contour_round === 8);
+    thm.host('panel', shape({ contour_filter: true }));
+    thm.host('panel', shape({ contour_filter: 0 }));
+    thm.host('panel', Object.assign({ contour_filter: 1 }, place));
+    ok('filter: true is 1; 0, or no contour, sends none', hostSent()[h0 + 4].contour_filter === 1 &&
+        !('contour_filter' in hostSent()[h0 + 5]) && !('contour_filter' in hostSent()[h0 + 6]) && !('contour_filter' in now()));
+    thm.host('panel', shape({ contour_filter: 1 }));
+    ro = et.refused.length;
+    thm.host('panel', shape({ contour_filter: 2 }));
+    ok('filter: another value refused by its field, the one before it goes on here and there', await until(() =>
+        et.refused.length === ro + 1, 2000) && et.refused[ro].indexOf('host: contour_filter must be 0 or 1') === 0 &&
+        now().contour_filter === 1 && hosted[hosted.length - 1] === 'map:panel:1:560');
     /* one good, two refused and one good before any answer: the good ones hold */
     let rf = et.refused.length;
     thm.host('panel', shape({ contour_holes: [[800, 500, 100, 60], [0, 0, 4, 4]], contour_hole_feather: 20 }));

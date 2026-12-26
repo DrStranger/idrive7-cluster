@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Robert Nisipeanu
 // Modified 2026-12-13 by DrStranger: the HUD slot probe (PROTOCOL.md "Probing the HUD's slots").
-// Modified 2026-12-25 by DrStranger: a host's contour (PROTOCOL.md "A host's contour").
+// Modified 2026-12-26 by DrStranger: a host's contour (PROTOCOL.md "A host's contour") and its smooth picture.
 /**
  * Node 8 client for the cluster render service (../PROTOCOL.md): an app's
  * layers on the instrument cluster and the HUD. Copy this file into an app's
@@ -39,6 +39,7 @@
  *   if (cr.hostContour) cr.host('panel', { target: 'map', x: 144, y: 0, w: 1632, h: 720, contour: outline,   // only inside it
  *       contour_round: 40, contour_feather: 60, contour_holes: [[700, 572, 520, 128]], contour_hole_feather: 20 });
  *   // and with cr.hostContourUnder also contour_under: 92, contour_under_cover: 0.35, contour_under_light: 0.5
+ *   // and contour_filter: 1, the picture enlarged smoothly where cr.hostFilter
  *   cr.on('host', (target, ev) => { ... });   // ev.into: where target is drawn now ('' : its own slot)
  *   cr.on('hosting', (target, ev) => { ... });   // this app's host: ev.state 'live' or 'waiting', ev.reason
  *   if (cr.hudProbes) cr.hudProbe({ slot: 0x352, ms: 12000, id: 1, parked: 1 });   // parked only (PROTOCOL.md)
@@ -172,6 +173,12 @@ function listText(v) { return Array.isArray(v) ? v.map((p) => [].concat(p).join(
 function contoured(m) { return !!(m.contour || m.contour_holes); }
 /* And one with a band in it. */
 function banded(m) { return m.contour_under !== undefined; }
+/* One that asks for the smooth picture, for a service that has none. */
+function unfiltered(m) {
+    const o = Object.assign({}, m);
+    delete o.contour_filter;
+    return o;
+}
 
 /* A scene edit line's key (../PROTOCOL.md "edit", cr::edit_key): its kind,
  * --show as --hide, --pass-on as --pass-off and --skip as --play, and the
@@ -232,6 +239,7 @@ class ClusterRender extends EventEmitter {
         this.hostHide = false;
         this.hostContour = false;
         this.hostContourUnder = false;
+        this.hostFilter = false;
         this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { msg, sent } (_keepHost) */
         this.cutouts = new Map();   /* this app's cut-outs: target and id -> message */
         this.hudProbes = false;     /* the hello takes hud_probe (hudProbe()) */
@@ -368,6 +376,7 @@ class ClusterRender extends EventEmitter {
             this.hostHide = ev.host_hide === 1;   /* takes a host's hide */
             this.hostContour = ev.host_contour >= 1;   /* draws a host's contour */
             this.hostContourUnder = ev.host_contour >= 2;   /* and its band, contour_under */
+            this.hostFilter = ev.host_filter === 1;   /* and enlarges the picture smoothly, contour_filter */
             this.canvases = ev.canvas === 1;   /* takes canvases and layers drawn in them */
             this.curves = ev.curves === 1;   /* takes interp ease_in, ease_out, ease_in_out, smooth */
             this.nodes = ev.nodes === 1;   /* takes pivot parts and parents */
@@ -816,11 +825,14 @@ class ClusterRender extends EventEmitter {
      * five sent when it has points or holes); contour_under (the width of a
      * band inside the outline where the picture lies under what is below
      * it), contour_under_cover (0-1, default 0), contour_under_light (0-1,
-     * default 1; all three sent with a width). A host with a contour is
+     * default 1; all three sent with a width); contour_filter 1 (the
+     * picture enlarged smoothly inside its contour). A host with a contour is
      * only ever sent to a service whose hello has host_contour 1
      * (this.hostContour), which draws it, and one with a band to one with
      * host_contour 2 (this.hostContourUnder); to another nothing goes, and
-     * what it hosts stays as it was. The same host again with another contour
+     * what it hosts stays as it was. contour_filter goes to a service whose
+     * hello has host_filter 1 (this.hostFilter); to another the host goes
+     * without it, and its picture is enlarged as ever. The same host again with another contour
      * changes it in the next frame; a contour refused leaves the host in
      * force, here too.
      * Kept by target and sent again after a reconnect, until the service
@@ -872,7 +884,7 @@ class ClusterRender extends EventEmitter {
             (h.msg.into !== undefined && !this.hostLayers)) return;
         h.sent.push(h.msg);
         if (h.sent.length > HOSTS_SENT) h.sent.shift();
-        this._send(h.msg);
+        this._send(h.msg.contour_filter === undefined || this.hostFilter ? h.msg : unfiltered(h.msg));
     }
 
     /* Sent also with nothing kept here (a refusal of an older host may have
@@ -928,6 +940,7 @@ class ClusterRender extends EventEmitter {
                 m.contour_under_cover = opts.contour_under_cover || 0;
                 m.contour_under_light = light || light === 0 ? light : 1;
             }
+            if (opts.contour_filter) m.contour_filter = opts.contour_filter === true ? 1 : opts.contour_filter;
         }
         return m;
     }
