@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"), the picture
+ * in it enlarged smoothly (video_filter.h). */
 #include "compositor.h"
 
 #include <time.h>
@@ -14,6 +15,7 @@
 
 #include "block_pack.h"
 #include "log.h"
+#include "video_filter.h"
 #include "yuv_atlas.h"
 
 namespace crs {
@@ -136,7 +138,8 @@ Compositor::~Compositor()
     if (sdf_fx_) gpu_->drop_effect(sdf_fx_);
     for (int fx : edge_fx_)
         if (fx) gpu_->drop_effect(fx);
-    for (int fx : {contour_fx_.atlas, contour_fx_.block, contour_fx_.edge_atlas, contour_fx_.edge_block})
+    for (int fx : {contour_fx_.atlas, contour_fx_.block, contour_fx_.edge_atlas, contour_fx_.edge_block,
+                   contour_fx_.smooth_atlas, contour_fx_.smooth_block})
         if (fx) gpu_->drop_effect(fx);
     if (cut_fx_) gpu_->drop_effect(cut_fx_);
 }
@@ -211,6 +214,57 @@ bool Compositor::contours()
             log_warn("compositor: no contours for hosts: %s", why.c_str());
     }
     return contour_fx_.atlas && contour_fx_.block;
+}
+
+/* Both or neither, as contours() has them: a picture is not to change its
+ * look each time it moves. */
+bool Compositor::smooths(std::string *why)
+{
+    if (!contours()) {
+        if (why)
+            *why = "no contours";
+        return false;
+    }
+    if (!smooth_tried_) {
+        smooth_tried_ = true;
+        const int atlas = contour_effect(kSmoothAtlasFragmentShader, &smooth_why_);
+        const int block = atlas ? contour_effect(kSmoothBlockFragmentShader, &smooth_why_) : 0;
+        if (block) {
+            contour_fx_.smooth_atlas = atlas;
+            contour_fx_.smooth_block = block;
+            mark_arrangement_dirty();
+        } else {
+            if (atlas)
+                gpu_->drop_effect(atlas);
+            log_warn("compositor: hosts' pictures are not enlarged smoothly: %s", smooth_why_.c_str());
+        }
+    }
+    if (why)
+        *why = smooth_why_;
+    return contour_fx_.smooth_block != 0;
+}
+
+void Compositor::set_smoothing(bool on)
+{
+    if (on == smoothing_)
+        return;
+    smoothing_ = on;
+    mark_arrangement_dirty();
+}
+
+bool Compositor::smooth_refused() const
+{
+    for (const auto &kv : layers_)
+        if (kv.second.layer->layer_kind() == LayerKind::Video &&
+            static_cast<const VideoLayer *>(kv.second.layer.get())->smooth_refused())
+            return true;
+    return false;
+}
+
+Contour Compositor::as_drawn(Contour c) const
+{
+    c.filter = c.filter && smoothing_ && contour_fx_.smooth_block;
+    return c;
 }
 
 void Compositor::contour_edge_effects()
@@ -575,7 +629,7 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
         return 0;
     }
     std::vector<VideoSpec> specs = video_specs(), real = video_specs(true);
-    const Contour contour = contour_for(target, owner, lp, lp.rect);
+    const Contour contour = as_drawn(contour_for(target, owner, lp, lp.rect));
     VideoSpec mine;
     mine.target = target;
     mine.params = lp;
@@ -2030,9 +2084,11 @@ bool Compositor::stale(const TargetSpec &spec) const
 
 bool Compositor::outdated(const TargetSpec &spec) const
 {
-    const Target &t = targets_[slots_->index(spec.name)];
+    const int ti = slots_->index(spec.name);
+    const Target &t = targets_[ti];
     auto s = scenes_.find(t.file_of);
-    return t.file && s != scenes_.end() && s->second.serial != t.file_serial;
+    return (t.file && s != scenes_.end() && s->second.serial != t.file_serial) ||
+           (t.flushed_smooth && !smoothing_ && !slots_->requested(ti) && !slots_->loaded(ti) && !slots_->kept(ti));
 }
 
 Layer *Compositor::layer(uint64_t owner, uint32_t id)
@@ -2527,7 +2583,7 @@ bool Compositor::fit_contour(Entry &e, uint32_t id)
 {
     VideoLayer *v = static_cast<VideoLayer *>(e.layer.get());
     const int ti = v->target();
-    const Contour c = contour_for(ti, e.owner, v->params, v->drawn_params().rect);
+    const Contour c = as_drawn(contour_for(ti, e.owner, v->params, v->drawn_params().rect));
     if (c.on() && edge_for(ti, e).on())
         contour_edge_effects();
     if (v->set_contour(c, contour_fx_) && v->attached()) {
@@ -3064,8 +3120,14 @@ bool Compositor::flush(int ti, Target &t, int64_t now_ms)
     else if (ok && t.flush_failing)
         log_info("target %s: flushing again from %llu", spec.name.c_str(), (unsigned long long)t.tag);
     t.flush_failing = !ok;
-    if (ok)
+    if (ok) {
         t.flushed_videos = video_buffers(ti);
+        t.flushed_smooth = false;
+        for (const auto &kv : layers_)
+            t.flushed_smooth = t.flushed_smooth || (kv.second.layer->target() == ti &&
+                                                    kv.second.layer->layer_kind() == LayerKind::Video &&
+                                                    static_cast<const VideoLayer *>(kv.second.layer.get())->smooth());
+    }
     return ok;
 }
 
@@ -3949,6 +4011,7 @@ void Compositor::unpublish(const TargetSpec &spec)
     t.file_of = 0;
     t.dirty = false;
     t.flushed_videos = 0;
+    t.flushed_smooth = false;
 }
 
 const CompositeVideo *Compositor::composite(int target) const

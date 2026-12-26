@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"), the picture
+ * in it enlarged smoothly (video_filter.h). */
 /* The compositor: every client's layers in their targets' scenes.
  *
  * Each tick, arrange() orders each target's layers (stack.h), shows the
@@ -407,6 +408,21 @@ public:
      * compiled at the first call. */
     bool has_contours() { return gpu_->contours(); }
     bool contours();
+    /* Whether a host with a contour may have its picture enlarged smoothly
+     * (Contour::filter, video_filter.h): contours(), and the display took
+     * those two shaders as well, compiled at the first call; *why else. */
+    bool smooths(std::string *why = nullptr);
+    /* Off: every host's picture is drawn as without filter, one drawn
+     * smoothly now from its target's next flush on; a scene the display has
+     * had with it and gets no flush is published anew before it has it again
+     * (outdated()). On (at first): as its host says. */
+    void set_smoothing(bool on);
+    bool smoothing() const { return smoothing_; }
+    /* The target's scene, as it was last flushed, has a video drawn by one
+     * of the two; and the renderer refused a video one, which is drawn
+     * without. */
+    bool smooth_on(int target) const { return targets_[target].flushed_smooth; }
+    bool smooth_refused() const;
     /* Whether this display can cut layers (Gpu::cutouts). */
     bool cutouts() { return gpu_->cutouts(); }
 
@@ -624,7 +640,9 @@ public:
     void resent(const TargetSpec &t, int64_t now_ms) override;
     /* A scene content came or went since the target's scene was published. */
     bool stale(const TargetSpec &t) const override;
-    /* The published file scene's content has another file since. */
+    /* The published file scene's content has another file since; or a scene
+     * that gets no flush now was last flushed with what set_smoothing() has
+     * turned off. */
     bool outdated(const TargetSpec &t) const override;
 
 private:
@@ -747,6 +765,7 @@ private:
          * has to make once the display can hold them (may_make_video). */
         uint32_t flushed_videos = 0;
         bool make_waiting = false;
+        bool flushed_smooth = false;   /* a video in it as last flushed is enlarged smoothly */
         /* What the layers drawn above a point of its stack cover; the fade
          * its last flush that went carried, and whether this tick's is held
          * back. */
@@ -985,6 +1004,11 @@ private:
      * the picture's by contours(), the edges' at the first edge with one. */
     ContourEffects contour_fx_;
     bool contour_tried_ = false, contour_edge_tried_ = false;
+    /* contour_fx_'s smooth two: both or neither (smooths()). */
+    bool smooth_tried_ = false, smoothing_ = true;
+    std::string smooth_why_;
+    /* c as a video is given it: with filter only while that is on. */
+    Contour as_drawn(Contour c) const;
     int contour_effect(const char *fs, std::string *err);
     void contour_edge_effects();
     /* The contour each target was last hosted with, by (hosted target,

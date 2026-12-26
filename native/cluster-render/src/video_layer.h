@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"), the picture
+ * in it enlarged smoothly (video_filter.h). */
 /* A video layer: decoded 4:2:0 frames, such as a CarPlay map, drawn with
  * these upload rules:
  *
@@ -61,7 +62,9 @@
  * are made with the contour's variants of the same shaders, over the same
  * buffers, so no quad of it is ever in the scene without the contour's
  * alpha, and what is written to them does not change. It covers nothing opaquely,
- * and no composite draws it. */
+ * and no composite draws it. One with filter is drawn by the contour's
+ * variants of the smooth shaders (video_filter.h), and by the others from
+ * the quad on that the renderer refuses. */
 #ifndef CRS_VIDEO_LAYER_H
 #define CRS_VIDEO_LAYER_H
 
@@ -176,9 +179,16 @@ public:
      * one, makes the quads again with the other shaders, in the same flush
      * and drawing the same buffers. An effect of 0, or a quad or uniform the
      * renderer refuses, leaves the layer without that quad (refusal()),
-     * never with one that shows it whole. True when anything changed. */
+     * never with one that shows it whole. A contour with filter for one
+     * without, or the other way round, is changed as the first is; a quad
+     * refused there is made again as without filter, in the same flush, and
+     * so is any after it. True when anything changed. */
     bool set_contour(const Contour &c, const ContourEffects &fx);
     const Contour &contour() const { return contour_; }
+    /* A quad of the scene is drawn by a smooth shader; and the renderer
+     * refused one. */
+    bool smooth() const { return smooth_quad_[0] || smooth_quad_[1]; }
+    bool smooth_refused() const { return smooth_refused_; }
     std::string refusal() const override;
 
     /* The atlas tiles (row by row, planner's) the next flush shows wholly
@@ -318,6 +328,16 @@ private:
     ContourEffects contour_fx_;
     ContourUniforms contour_uniforms_;   /* contour_'s, while it is on */
     bool contour_refused_ = false;       /* the scene has no quads: set_contour() was refused one */
+    bool smooth_refused_ = false;        /* the smooth shaders are not used again */
+    bool smooth_quad_[2] = {false, false};   /* the atlas's quad, the packed one's: drawn by one */
+    bool draws_smoothly() const
+    {
+        return contour_.on() && contour_.filter && contour_fx_.smooth_atlas && contour_fx_.smooth_block &&
+               !smooth_refused_;
+    }
+    /* The atlas's quad, or the packed one's; where the renderer refuses a
+     * smooth shader's, the one of the shader without. */
+    bool make_picture_quad(Graph *g, bool blocks);
     /* The effect of the atlas's quad, or the packed one's. */
     int picture_effect(bool blocks) const;
     int edge_effect(bool blocks) const;

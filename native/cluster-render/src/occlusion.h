@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-26 by DrStranger: a video whose shader reaches further (video_filter.h). */
 /* Which tiles of a video nobody can see: those wholly under opaque layers
  * drawn above it on its target. Upload to the display is what is scarce,
  * so such tiles are not written while they stay hidden (video_layer.h).
@@ -93,13 +94,15 @@ private:
 
 /* The target pixels atlas tile (tx, ty) of a vw x vh video (kTileSize tiles
  * over its vw x vh*3/2 atlas) drawn unturned over r can change: up to three
- * boxes (luma, U, V) within r; returns how many. */
-int tile_footprint(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rect &r, Box out[3]);
+ * boxes (luma, U, V) within r; returns how many. reach: how many of its
+ * pixels away from a point its shader reads for it where it is scaled
+ * (video_filter.h: 1, or 2 drawn smoothly). */
+int tile_footprint(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rect &r, Box out[3], int reach = 1);
 
 /* Each atlas tile (row by row) of a video drawn unturned over r: 1 where
  * cov covers its footprint. Returns whether any is. */
-bool hidden_tiles(const Coverage &cov, uint32_t vw, uint32_t vh, const Rect &r, std::vector<uint8_t> *hidden);
-
+bool hidden_tiles(const Coverage &cov, uint32_t vw, uint32_t vh, const Rect &r, std::vector<uint8_t> *hidden,
+                  int reach = 1);
 
 }  // namespace crs
 

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-26 by DrStranger: a video whose shader reaches further (video_filter.h). */
 /* Host test for hidden tiles (occlusion.h, video_layer.h, compositor.h) on
  * the fake renderer:
  * - the coverage's cells and a tile's footprint: luma, chroma, straddling
- *   rows, scaled;
+ *   rows, scaled, and of a video enlarged smoothly;
  * - tiles wholly under an opaque camera are not written while hidden: the
  *   buffer keeps an older frame there, the rest is the newest;
  * - nothing is hidden under a translucent, turned or scaled-turned camera,
@@ -69,6 +70,7 @@
 #include "../src/occlusion.h"
 #include "../src/video_composite.h"
 #include "fake_graph.h"
+#include "video_filter.h"
 #include "video_trace.h"
 
 using namespace crs;
@@ -424,6 +426,69 @@ static void cells()
     n = tile_footprint(1, 1, W / 2, H / 2, R(0, 0, W, H), b);
     ok("footprint: scaled twice, wider for the filter",
        n == 1 && b[0].x0 <= 125 && b[0].x1 >= 259 && b[0].x0 >= 120 && b[0].x1 <= 264);
+}
+
+/* Atlas tile (tx, ty) of a vw x vh video enlarged onto r changed all over,
+ * from black to white: every target pixel the smooth shader (or the kit's)
+ * then draws otherwise lies in its footprint. */
+static bool footprint_holds(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rect &r, int reach, bool smooth)
+{
+    const uint32_t T = crk::kTileSize, ah = crk::atlas_height(vh);
+    std::vector<uint8_t> a((size_t)vw * ah, 100), b;
+    b = a;
+    for (uint32_t y = ty * T; y < std::min(ah, ty * T + T); y++)
+        for (uint32_t x = tx * T; x < std::min(vw, tx * T + T); x++)
+            b[(size_t)y * vw + x] = 180;
+    Box boxes[3];
+    const int n = tile_footprint(tx, ty, vw, vh, r, boxes, reach);
+    bool inside = n > 0;
+    for (int32_t y = 0; y < (int32_t)r.h; y++)
+        for (int32_t x = 0; x < (int32_t)r.w; x++) {
+            const double u = (x + 0.5) / r.w, v = (y + 0.5) / r.h;
+            double pa[3], pb[3];
+            if (smooth) {
+                smooth_atlas_rgb(a.data(), vw, vh, u, v, pa);
+                smooth_atlas_rgb(b.data(), vw, vh, u, v, pb);
+            } else {
+                uint8_t ka[3], kb[3];
+                crk::atlas_rgb(a.data(), vw, vh, u, v, ka);
+                crk::atlas_rgb(b.data(), vw, vh, u, v, kb);
+                std::copy(ka, ka + 3, pa);
+                std::copy(kb, kb + 3, pb);
+            }
+            if (std::fabs(pa[0] - pb[0]) + std::fabs(pa[1] - pb[1]) + std::fabs(pa[2] - pb[2]) < 1e-6)
+                continue;
+            bool in = false;
+            for (int i = 0; i < n; i++)
+                in = in || (x + r.x >= boxes[i].x0 && x + r.x < boxes[i].x1 && y + r.y >= boxes[i].y0 && y + r.y < boxes[i].y1);
+            inside = inside && in;
+        }
+    return inside;
+}
+
+static void smooth_footprints()
+{
+    /* 320x192 one and nine sixteenths as large, as the map on the panel,
+     * and three times: tiles of luma, of both, of chroma. */
+    bool holds = true, kit = true;
+    for (const Rect &r : {R(40, 30, 500, 300), R(0, 0, 960, 576)})
+        for (uint32_t ty : {0u, 1u, 2u, 3u})
+            for (uint32_t tx : {0u, 2u, 4u}) {
+                holds = holds && footprint_holds(tx, ty, 320, 192, r, kSmoothReach, true);
+                kit = kit && footprint_holds(tx, ty, 320, 192, r, kKitReach, false);
+            }
+    ok("footprint: enlarged smoothly, every pixel the tile changes is in it", holds);
+    ok("footprint: and by the kit's shader, in the narrower one", kit);
+    ok("footprint: which is too narrow for the smooth one, four times as large",
+       !footprint_holds(2, 1, 320, 192, R(0, 0, 1280, 768), kKitReach, true) &&
+           footprint_holds(2, 1, 320, 192, R(0, 0, 1280, 768), kSmoothReach, true));
+    Coverage c;
+    c.reset(W, H);
+    c.add(Box{184, 184, 392, 392});   /* tile (1, 1) three times as large is 195 to 387 */
+    std::vector<uint8_t> hidden;
+    const bool by_kit = hidden_tiles(c, 320, 192, R(3, 3, 960, 576), &hidden) && hidden[6];
+    ok("hidden: a tile covered as far as the kit's shader reads is not for the smooth one",
+       by_kit && !hidden_tiles(c, 320, 192, R(3, 3, 960, 576), &hidden, kSmoothReach) && !hidden[6]);
 }
 
 /* ---- tiles left unwritten --------------------------------------------------- */
@@ -2142,7 +2207,7 @@ int main(int argc, char **argv)
         return 2;
     }
     const std::vector<std::function<void()>> units = {
-        [] { cells(); },
+        [] { cells(); smooth_footprints(); },
         [] { skipped(); },
         [] { opaque_rules(); },
         [] { never_stale(Over::Camera); },

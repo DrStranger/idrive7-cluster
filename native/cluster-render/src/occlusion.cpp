@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ * Modified 2026-12-26 by DrStranger: a video whose shader reaches further (video_filter.h). */
 #include "occlusion.h"
 
 #include <algorithm>
@@ -113,8 +114,8 @@ namespace {
  * of the target: the target pixels that sample them. Drawn at its size,
  * each target pixel samples its own image pixel's centre (the shaders'
  * coordinates are highp); scaled, a target pixel blends the image pixels
- * about its centre's coordinate, so a pixel more each way, rounded out. */
-void to_target(int32_t i0, int32_t i1, uint32_t n, int32_t at, uint32_t len, int32_t *t0, int32_t *t1)
+ * about its centre's coordinate, so reach more each way, rounded out. */
+void to_target(int32_t i0, int32_t i1, uint32_t n, int32_t at, uint32_t len, int reach, int32_t *t0, int32_t *t1)
 {
     i0 = std::max<int32_t>(0, i0);
     i1 = std::min<int32_t>((int32_t)n, i1);
@@ -123,23 +124,23 @@ void to_target(int32_t i0, int32_t i1, uint32_t n, int32_t at, uint32_t len, int
         *t1 = at + i1;
         return;
     }
-    i0 = std::max<int32_t>(0, i0 - 1);
-    i1 = std::min<int32_t>((int32_t)n, i1 + 1);
+    i0 = std::max<int32_t>(0, i0 - reach);
+    i1 = std::min<int32_t>((int32_t)n, i1 + reach);
     *t0 = std::max(at, at + (int32_t)(((int64_t)i0 * len) / n) - 1);
     *t1 = std::min(at + (int32_t)len, at + (int32_t)(((int64_t)i1 * len + n - 1) / n) + 1);
 }
 
-Box image_box(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t vw, uint32_t vh, const Rect &r)
+Box image_box(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t vw, uint32_t vh, const Rect &r, int reach)
 {
     Box b;
-    to_target(x0, x1, vw, r.x, r.w, &b.x0, &b.x1);
-    to_target(y0, y1, vh, r.y, r.h, &b.y0, &b.y1);
+    to_target(x0, x1, vw, r.x, r.w, reach, &b.x0, &b.x1);
+    to_target(y0, y1, vh, r.y, r.h, reach, &b.y0, &b.y1);
     return b;
 }
 
 }  // namespace
 
-int tile_footprint(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rect &r, Box out[3])
+int tile_footprint(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rect &r, Box out[3], int reach)
 {
     const int32_t T = (int32_t)crk::kTileSize;
     const int32_t w = (int32_t)vw, h = (int32_t)vh, ah = (int32_t)crk::atlas_height(vh);
@@ -148,7 +149,7 @@ int tile_footprint(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rec
     int n = 0;
     /* Luma: the tile's own pixels. */
     if (ay0 < h)
-        out[n++] = image_box(ax0, ay0, ax1, std::min(ay1, h), vw, vh, r);
+        out[n++] = image_box(ax0, ay0, ax1, std::min(ay1, h), vw, vh, r, reach);
     if (ay1 > h) {
         /* Chroma samples [c0, c1) x [r0, r1): sample k is read for luma
          * 2k-1 to 2k+1 across (2k-2 too, in case the filter's weight there
@@ -158,14 +159,15 @@ int tile_footprint(uint32_t tx, uint32_t ty, uint32_t vw, uint32_t vh, const Rec
         const int32_t y0 = 2 * r0 - 1, y1 = 2 * r1 + 1;
         const int32_t half = w / 2;
         if (ax0 < half)
-            out[n++] = image_box(2 * ax0 - 2, y0, 2 * std::min(ax1, half), y1, vw, vh, r);
+            out[n++] = image_box(2 * ax0 - 2, y0, 2 * std::min(ax1, half), y1, vw, vh, r, reach);
         if (ax1 > half)
-            out[n++] = image_box(2 * (std::max(ax0, half) - half) - 2, y0, 2 * (ax1 - half), y1, vw, vh, r);
+            out[n++] = image_box(2 * (std::max(ax0, half) - half) - 2, y0, 2 * (ax1 - half), y1, vw, vh, r, reach);
     }
     return n;
 }
 
-bool hidden_tiles(const Coverage &cov, uint32_t vw, uint32_t vh, const Rect &r, std::vector<uint8_t> *hidden)
+bool hidden_tiles(const Coverage &cov, uint32_t vw, uint32_t vh, const Rect &r, std::vector<uint8_t> *hidden,
+                  int reach)
 {
     const uint32_t cols = (vw + crk::kTileSize - 1) / crk::kTileSize;
     const uint32_t rows = (crk::atlas_height(vh) + crk::kTileSize - 1) / crk::kTileSize;
@@ -176,7 +178,7 @@ bool hidden_tiles(const Coverage &cov, uint32_t vw, uint32_t vh, const Rect &r, 
     Box parts[3];
     for (uint32_t ty = 0; ty < rows; ty++)
         for (uint32_t tx = 0; tx < cols; tx++) {
-            const int n = tile_footprint(tx, ty, vw, vh, r, parts);
+            const int n = tile_footprint(tx, ty, vw, vh, r, parts, reach);
             bool all = n > 0;
             for (int i = 0; i < n && all; i++)
                 all = cov.covers(parts[i]);

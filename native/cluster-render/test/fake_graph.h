@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"); quads of
+ * some shaders refused. */
 /* A renderer for host tests (graph.h): keeps every object's pending state
  * and, at each flush, copies it to what the display shows, as RAMSES
  * applies a flush whole. A test can refuse a write after some bytes or the
@@ -143,6 +144,20 @@ public:
     std::string name;
     std::map<std::string, FakeGraph *> *registry = nullptr;
     const std::map<int, unsigned> *effect_attributes = nullptr;   /* the Gpu's */
+    const std::map<int, std::string> *effect_shaders = nullptr;   /* likewise */
+    /* The Gpu's: whether call ("quad", "style", "texture" or a uniform's
+     * name) of a quad with that effect is refused. */
+    const std::string *refuse_shader = nullptr, *refuse_call = nullptr;
+    bool refused(int effect, const std::string &call) const
+    {
+        return refuse_shader && !refuse_shader->empty() && *refuse_call == call && effect_shaders->count(effect) &&
+               effect_shaders->at(effect).find(*refuse_shader) != std::string::npos;
+    }
+    bool refused_on(int quad, const std::string &call) const
+    {
+        auto it = pending.quads.find(quad);
+        return it != pending.quads.end() && refused(it->second.effect, call);
+    }
     /* Over a file scene (FileScene::layers): its passes' first render
      * order, and the file's flush, which a flush of this graph is too. */
     bool over_file = false;
@@ -253,6 +268,8 @@ public:
     }
     int quad(int effect, const Rect &r) override
     {
+        if (refused(effect, "quad"))
+            return 0;
         FakeQuad q;
         q.effect = effect;
         q.r = r;
@@ -268,7 +285,7 @@ public:
     bool turn(int quad, const Turn &t) override { return has(quad) && (pending.quads[quad].turn = t, true); }
     bool style(int quad, const PartLook &look) override
     {
-        if (!has(quad) || refuse_styles)
+        if (!has(quad) || refuse_styles || refused_on(quad, "style"))
             return false;
         pending.quads[quad].look = look;
         pending.quads[quad].look.depth = false;
@@ -278,7 +295,7 @@ public:
     }
     bool texture(int quad, const char *u, int buf) override
     {
-        if (!pending.buffers.count(buf) || !known_sampler(u))
+        if (!pending.buffers.count(buf) || !known_sampler(u) || refused_on(quad, "texture"))
             return false;
         if (pending.parts.count(quad))
             return pending.parts[quad].textures[u] = buf, true;
@@ -289,7 +306,7 @@ public:
     }
     bool uniform(int quad, const char *name, const float *v, int n) override
     {
-        if (n < 1 || n > 4 || unknown_uniform == name)
+        if (n < 1 || n > 4 || unknown_uniform == name || refused_on(quad, name))
             return false;
         if (pending.parts.count(quad))
             return pending.parts[quad].uniforms[name] = std::vector<float>(v, v + n), true;
@@ -301,7 +318,7 @@ public:
     }
     bool uniform_array(int quad, const char *name, UniformType t, const float *v, uint32_t elements) override
     {
-        if (!elements || unknown_uniform == name)
+        if (!elements || unknown_uniform == name || refused_on(quad, name))
             return false;
         const std::vector<float> vals(v, v + elements * uniform_width(t));
         if (pending.parts.count(quad)) {
@@ -810,6 +827,10 @@ public:
     std::string unknown_sampler;          /* each new scene's texture() refuses it */
     std::string unknown_uniform;          /* each new scene's uniform() refuses it */
     bool refuse_styles = false;           /* each new scene's style() refused */
+    /* Every scene refuses refuse_call ("quad", "style", "texture" or a
+     * uniform's name) of the quads whose fragment shader contains
+     * refuse_shader; empty: none. */
+    std::string refuse_shader, refuse_call = "quad";
     bool refuse_layers = false;           /* no layers over a file scene, as a backend without them */
     bool fail_loads = false;              /* every scene file fails to load */
     int64_t *clock_us = nullptr;
@@ -919,6 +940,9 @@ public:
         g->clock_us = clock_us;
         g->flush_cost_us = &flush_cost_us;
         g->effect_attributes = &attrs;
+        g->effect_shaders = &effects;
+        g->refuse_shader = &refuse_shader;
+        g->refuse_call = &refuse_call;
         g->refuse_textures = refuse_textures;
         g->unknown_sampler = unknown_sampler;
         g->unknown_uniform = unknown_uniform;

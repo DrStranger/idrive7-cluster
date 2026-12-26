@@ -144,6 +144,13 @@ void parsing()
                "16 corners (round 40, feather 22, under 92 at cover 0.35 and light 0.5)" &&
            contour_text(of(kPanel, 40, 22, "", 0, 0, 0.35f, 0.5f)) == "16 corners (round 40, feather 22)" &&
            contour_text(of("", 0, 0, hole1, 12, 92, 0.35f, 0.5f)) == "1 hole (feather 12)");
+    auto smoothly = [](Contour c) { c.filter = true; return c; };
+    ok("enlarged smoothly: another contour than the same without, and said so; nothing where there is no contour",
+       smoothly(of(kPanel, 5, 6)) != of(kPanel, 5, 6) && smoothly(of(kPanel, 5, 6)) == smoothly(of(kPanel, 5, 6)) &&
+           smoothly(of("", 0, 0, hole1, 7)) != of("", 0, 0, hole1, 7) && smoothly(of("")) == Contour() && !smoothly(of("")).on() &&
+           contour_text(smoothly(of(kPanel, 40, 22, hole1, 12))) ==
+               "16 corners (round 40, feather 22), 1 hole (feather 12), smoothly enlarged" &&
+           contour_text(smoothly(of(""))).empty());
     const Contour band = of(kPanel, 5, 6, hole1, 7, 92, 0.35f, 0.5f);
     ok("a band makes no contour of nothing; with one, each of its three counts",
        !of("", 0, 0, "", 0, 92, 0.35f, 0.5f).on() && band == of(kPanel, 5, 6, hole1, 7, 92, 0.35f, 0.5f) &&

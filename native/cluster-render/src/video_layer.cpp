@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Robert Nisipeanu
- * Modified 2026-12-25 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"). */
+ * Modified 2026-12-26 by DrStranger: a host's contour (contour.h, PROTOCOL.md "A host's contour"), the picture
+ * in it enlarged smoothly (video_filter.h). */
 #include "video_layer.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstring>
 
 #include "block_pack.h"
+#include "video_filter.h"
 #include "yuv_atlas.h"
 
 namespace crs {
@@ -265,7 +267,7 @@ void VideoLayer::occluded(const Coverage &cov, const Shown &s)
         hiding_ = false;
         return;
     }
-    hiding_ = hidden_tiles(cov, p_.w, p_.h, s.rect, &hidden_);
+    hiding_ = hidden_tiles(cov, p_.w, p_.h, s.rect, &hidden_, smooth() ? kSmoothReach : kKitReach);
 }
 
 void VideoLayer::occlude(Coverage *cov, const Shown &s)
@@ -404,6 +406,10 @@ bool VideoLayer::ensure_block_resources()
         return false;
     }
     block_bank_ = 0;
+    if (smooth_refused_ && smooth()) {   /* the packed quad's was: the atlas's as well as it is */
+        remake_quads();
+        return block_quad_ != 0;
+    }
     if (edge_.on()) {
         drop_edge_quads();
         make_edge_quads();
@@ -412,34 +418,39 @@ bool VideoLayer::ensure_block_resources()
     return true;
 }
 
-bool VideoLayer::make_atlas_quads(Graph *g)
+bool VideoLayer::make_picture_quad(Graph *g, bool blocks)
 {
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
-    if (!picture_effect(false))
-        return false;
-    atlas_quad_ = g->quad(picture_effect(false), drawn_params().rect);
-    return atlas_quad_ && contour_on_quad(atlas_quad_, drawn_params().rect, drawn_params().turn()) &&
-           g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&
-           g->uniform(atlas_quad_, "u_size", size, 2) && g->uniform(atlas_quad_, "u_opacity", &zero, 1) &&
-           g->show(atlas_quad_, false) && g->order(atlas_quad_, order_);
+    int &quad = blocks ? block_quad_ : atlas_quad_;
+    for (;;) {
+        smooth_quad_[blocks] = draws_smoothly();
+        if (!picture_effect(blocks))
+            return false;
+        quad = g->quad(picture_effect(blocks), drawn_params().rect);
+        if (quad && contour_on_quad(quad, drawn_params().rect, drawn_params().turn()) &&
+            g->turn(quad, drawn_params().turn()) &&
+            g->texture(quad, "u_image", blocks ? block_buf_[0] : atlas_buf_) &&
+            g->uniform(quad, "u_size", size, 2) && g->uniform(quad, "u_opacity", &zero, 1) && g->show(quad, false) &&
+            g->order(quad, blocks ? order_ + 1 : order_))
+            return true;
+        if (!smooth_quad_[blocks])
+            return false;
+        if (quad)
+            g->drop_quad(quad);
+        quad = 0;
+        smooth_refused_ = true;
+    }
 }
 
-bool VideoLayer::make_block_quads(Graph *g)
-{
-    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
-    if (!picture_effect(true))
-        return false;
-    block_quad_ = g->quad(picture_effect(true), drawn_params().rect);
-    return block_quad_ && contour_on_quad(block_quad_, drawn_params().rect, drawn_params().turn()) &&
-           g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
-           g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&
-           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);
-}
+bool VideoLayer::make_atlas_quads(Graph *g) { return make_picture_quad(g, false); }
+
+bool VideoLayer::make_block_quads(Graph *g) { return make_picture_quad(g, true); }
 
 void VideoLayer::drop_quads()
 {
     if (atlas_quad_) g_->drop_quad(atlas_quad_);
     if (block_quad_) g_->drop_quad(block_quad_);
+    smooth_quad_[0] = smooth_quad_[1] = false;
     drop_edge_quads();
 }
 
@@ -459,6 +470,8 @@ bool VideoLayer::set_edge(const VideoEdge &e, int atlas_effect, int block_effect
 
 int VideoLayer::picture_effect(bool blocks) const
 {
+    if (draws_smoothly())
+        return blocks ? contour_fx_.smooth_block : contour_fx_.smooth_atlas;
     return contour_.on() ? (blocks ? contour_fx_.block : contour_fx_.atlas) : blocks ? block_effect_ : atlas_effect_;
 }
 
@@ -477,7 +490,7 @@ bool VideoLayer::set_contour(const Contour &c, const ContourEffects &fx)
 {
     if (c == contour_ && (!c.on() || fx == contour_fx_))
         return false;
-    const bool remake = c.on() != contour_.on() || !(fx == contour_fx_);
+    const bool remake = c.on() != contour_.on() || !(fx == contour_fx_) || (c.on() && c.filter != contour_.filter);
     contour_ = c;
     contour_fx_ = c.on() ? fx : ContourEffects();
     if (c.on())
@@ -494,13 +507,16 @@ bool VideoLayer::set_contour(const Contour &c, const ContourEffects &fx)
 
 /* The quads made again over the buffers there are, as they were drawn: the
  * picture's first, then its edge's over it. Without all of the picture's,
- * none. */
+ * none; both by the smooth shaders or neither. */
 void VideoLayer::remake_quads()
 {
-    drop_quads();
-    atlas_quad_ = block_quad_ = 0;
-    bool ok = !atlas_buf_ || make_atlas_quads(g_);
-    ok = ok && (!block_buf_[0] || (make_block_quads(g_) && bank_quads(block_buf_[block_bank_])));
+    bool ok;
+    do {
+        drop_quads();
+        atlas_quad_ = block_quad_ = 0;
+        ok = !atlas_buf_ || make_atlas_quads(g_);
+        ok = ok && (!block_buf_[0] || (make_block_quads(g_) && bank_quads(block_buf_[block_bank_])));
+    } while (ok && smooth_refused_ && smooth());
     contour_refused_ = !ok;
     if (!ok) {
         drop_quads();
@@ -586,7 +602,7 @@ void VideoLayer::detach(bool drop)
     atlas_buf_ = atlas_quad_ = block_quad_ = 0;
     edge_quad_[0][0] = edge_quad_[0][1] = edge_quad_[1][0] = edge_quad_[1][1] = 0;
     block_buf_[0] = block_buf_[1] = 0;
-    blocks_shown_ = parked_ = contour_refused_ = false;
+    blocks_shown_ = parked_ = contour_refused_ = smooth_quad_[0] = smooth_quad_[1] = false;
     drawn_ = false;
     refine_due_ms_ = -1;
     staged_ = Staged();

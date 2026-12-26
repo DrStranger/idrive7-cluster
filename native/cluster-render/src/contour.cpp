@@ -221,6 +221,8 @@ std::string contour_text(const Contour &c)
                       c.holes.size() == 1 ? "" : "s", c.hole_feather);
         text += b;
     }
+    if (c.on() && c.filter)
+        text += ", smoothly enlarged";
     return text;
 }
 

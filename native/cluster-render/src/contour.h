@@ -80,6 +80,8 @@ struct Contour {
     /* The band inside the outline: its width, and the picture's alpha and
      * the most of its brightest channel on the outline's side of it. */
     float under = 0, cover = 0, light = 1;
+    /* The picture inside is enlarged smoothly (video_filter.h). */
+    bool filter = false;
 
     /* Something is cut off: an outline, or holes alone. */
     bool on() const { return !points.empty() || !holes.empty(); }
@@ -91,6 +93,7 @@ struct Contour {
         return on() == o.on() &&
                (!on() || (points == o.points && holes == o.holes && round == o.round && feather == o.feather &&
                           hole_feather == o.hole_feather && band() == o.band() &&
+                          filter == o.filter &&
                           (!band() || (under == o.under && cover == o.cover && light == o.light))));
     }
     bool operator!=(const Contour &o) const { return !(*this == o); }
@@ -130,7 +133,7 @@ struct ContourPlace {
 };
 
 /* The vertex shader of a quad with a contour, and the fragment shader fs of
- * one without made into one with; empty when fs is not of the form the four
+ * one without made into one with; empty when fs is not of the form these
  * have (its colour written last, with an alpha that ends in u_opacity). */
 extern const char *const kContourVertexShader;
 std::string contour_shader(const char *fs);
@@ -141,12 +144,15 @@ bool contour_blend(Graph *g, int quad);
 bool contour_quad(Graph *g, int quad, const ContourUniforms &u);
 bool contour_place(Graph *g, int quad, const ContourPlace &p);
 
-/* The effects of the four variants, 0: not made. */
+/* The effects of the variants, 0: not made. smooth_atlas and smooth_block
+ * draw the picture in place of atlas and block where the contour has filter;
+ * its edges are the same. */
 struct ContourEffects {
-    int atlas = 0, block = 0, edge_atlas = 0, edge_block = 0;
+    int atlas = 0, block = 0, edge_atlas = 0, edge_block = 0, smooth_atlas = 0, smooth_block = 0;
     bool operator==(const ContourEffects &o) const
     {
-        return atlas == o.atlas && block == o.block && edge_atlas == o.edge_atlas && edge_block == o.edge_block;
+        return atlas == o.atlas && block == o.block && edge_atlas == o.edge_atlas && edge_block == o.edge_block &&
+               smooth_atlas == o.smooth_atlas && smooth_block == o.smooth_block;
     }
 };
 

@@ -31,7 +31,13 @@
  * - shaders, uniforms or blending the display refuses: not drawn, and drawn
  *   once it takes them;
  * - a turned video; one that is not the hosted producer's: untouched, with
- *   the shader it always had. */
+ *   the shader it always had;
+ * - the picture enlarged smoothly (video_filter.h): from the first flush, in
+ *   a pan too; begun and ended in one flush over the same buffers; for that
+ *   alone, and never without a contour; the display refusing the shaders, or
+ *   a quad of one at any step: the plain one with the contour, in the same
+ *   flush; turned off while drawn, and for a scene the display is without:
+ *   not in the next it gets; and where no host asks, every flush as it was. */
 #include <algorithm>
 #include <cstdio>
 #include <functional>
@@ -43,6 +49,7 @@
 #include "../src/compositor.h"
 #include "contour_ref.h"
 #include "fake_graph.h"
+#include "video_filter.h"
 
 using namespace crs;
 
@@ -116,10 +123,10 @@ struct Rig {
      * with one drawn with a contour; with none drawn; with a contour's quad
      * that lacks a uniform, whose place is not where the quad is or that is
      * not blended as its shader writes, or another video's quad not blended
-     * at source alpha. */
-    int whole = 0, masked = 0, none = 0, bad = 0;
+     * at source alpha. And of those with a contour, enlarged smoothly. */
+    int whole = 0, masked = 0, none = 0, bad = 0, smooth = 0;
     std::vector<int> quads;   /* the videos' quads the last one showed */
-    void clear() { whole = masked = none = bad = 0; }
+    void clear() { whole = masked = none = bad = smooth = 0; }
 
     explicit Rig(uint32_t videos = 2, uint64_t budget = 0)
     {
@@ -142,12 +149,17 @@ struct Rig {
         gpu.watch = [this](const FakeGraph &g) { look(g); };
     }
     bool contoured(int effect) const { return gpu.effects.at(effect).find("contour_pixel") != std::string::npos; }
+    bool smoothed(int effect) const
+    {
+        const std::string &fs = gpu.effects.at(effect);
+        return fs == contour_shader(kSmoothAtlasFragmentShader) || fs == contour_shader(kSmoothBlockFragmentShader);
+    }
     void look(const FakeGraph &g)
     {
         if (g.name != "panel")
             return;
         quads.clear();
-        bool w = false, m = false;
+        bool w = false, m = false, s = false;
         for (const auto &kv : g.shown.quads) {
             const FakeQuad &q = kv.second;
             if (!q.textures.count("u_image") || !q.visible || q.uniforms.at("u_opacity")[0] <= 0)
@@ -157,6 +169,7 @@ struct Rig {
                 continue;   /* the composite's, another client's */
             quads.push_back(kv.first);
             (contoured(q.effect) ? m : w) = true;
+            s = s || smoothed(q.effect);
             bad += !(q.look.blending() == blend_state(contoured(q.effect) ? Blend::Premultiplied : Blend::Alpha));
             if (!contoured(q.effect))
                 continue;
@@ -169,6 +182,7 @@ struct Rig {
         }
         whole += w;
         masked += m;
+        smooth += s;
         none += !w && !m;
     }
     void step(int64_t ms = 10)
@@ -1087,6 +1101,320 @@ void held_with_another()
        waits && !old_place && new_place && !r.none && r.v(id)->drawn_params().rect == to && r.alpha(701.5f, 201.5f) == 1);
 }
 
+Contour smoothly(Contour c = outline())
+{
+    c.filter = true;
+    return c;
+}
+
+/* What the display has of g, in words: every quad with its shader, its
+ * place, its look and its uniforms, and what the buffers hold. */
+std::string told(const FakeGpu &gpu, const FakeGraph &g)
+{
+    std::string s = g.name + " " + std::to_string(g.writes);
+    auto num = [&s](double v) {
+        char b[32];
+        std::snprintf(b, sizeof b, " %.9g", v);
+        s += b;
+    };
+    for (const auto &kv : g.shown.quads) {
+        const FakeQuad &q = kv.second;
+        s += "\nquad " + std::to_string(kv.first) + " " + std::to_string(std::hash<std::string>()(gpu.effects.at(q.effect)));
+        for (double v : {(double)q.r.x, (double)q.r.y, (double)q.r.w, (double)q.r.h, (double)q.visible, (double)q.order,
+                         (double)q.styles, (double)q.turn.rotate})
+            num(v);
+        for (const auto &t : q.textures)
+            s += " " + t.first + "=" + std::to_string(t.second);
+        for (const auto &u : q.uniforms) {
+            s += " " + u.first + "=";
+            for (float v : u.second)
+                num(v);
+        }
+    }
+    for (const auto &kv : g.shown.buffers)
+        s += "\nbuffer " + std::to_string(kv.first) + " " +
+             std::to_string(std::hash<std::string>()(std::string(kv.second.px.begin(), kv.second.px.end())));
+    return s;
+}
+
+/* A host with filter: its picture drawn smoothly wherever the display lets
+ * it be, and always with its contour. */
+void smoothed()
+{
+    for (int kind = 0; kind < 2; kind++) {
+        Rig r;
+        r.theme(kTheme);
+        ok("the display takes the smooth shaders", r.comp->smooths());
+        r.host(kTheme, smoothly());
+        r.step();
+        VideoParams vp;
+        vp.always_packed = kind == 1;
+        vp.fps = 0;
+        const uint32_t id = r.video(kPlace, vp);
+        r.run(100);
+        ok(kind ? "smoothly, packed blocks only: in every flush from the first, with the contour"
+                : "smoothly, the exact atlas: in every flush from the first, with the contour",
+           r.state(id) == LayerState::Shown && r.smooth > 0 && r.smooth == r.masked && !r.whole && !r.bad && r.cut() &&
+               r.comp->smooth_on(r.panel) && !r.comp->smooth_on(r.map) && !r.comp->smooth_refused());
+    }
+    Rig p(2, 2000000);
+    p.theme(kTheme);
+    p.comp->smooths();
+    p.host(kTheme, smoothly(banded(92)));
+    p.step();
+    const uint32_t pan = p.video();
+    p.run(3000);
+    int atlas = 0, packed = 0, turns = 0;
+    auto shown = [&] {
+        std::vector<int> out;
+        for (int q : p.quads)
+            out.push_back(p.g()->shown.quads.at(q).textures.at("u_image"));
+        return out;
+    };
+    p.clear();
+    for (int i = 2; i < 80; i++) {
+        p.v(pan)->offer(frame(i).data(), p.now);
+        p.run(i % 20 ? 40 : 2000);
+        for (int b : shown())
+            (p.g()->shown.buffers.at(b).f == TexFormat::R8 ? atlas : packed)++;
+    }
+    ok("a pan: packed blocks and the exact atlas, both smoothly and with the contour",
+       atlas && packed > 40 && p.smooth == p.masked && !p.whole && !p.none && !p.bad && p.cut());
+
+    /* Begun and ended in a pan, and under a still picture. */
+    p.clear();
+    int same = 0;
+    for (int i = 80; i < 160; i++) {
+        p.v(pan)->offer(frame(i).data(), p.now);
+        p.run(40);
+        const std::vector<int> drawn = shown();
+        const int before = p.smooth;
+        p.host(kTheme, i % 2 ? smoothly(banded(92)) : banded(92));
+        p.step(0);
+        same += shown() == drawn && p.quads.size() == 1 && (p.smooth > before) == (i % 2 == 1);
+        turns++;
+    }
+    ok("begun and ended in a pan: the same buffer drawn, each time in one flush, none without the contour or empty",
+       same == turns && !p.whole && !p.none && !p.bad);
+    Rig r;
+    r.theme(kTheme);
+    r.comp->smooths();
+    r.host(kTheme, outline("700,572,520,128"));
+    r.step();
+    const uint32_t id = r.video();
+    r.run(200);
+    const uint64_t writes = r.g()->writes, flushes = r.g()->flushes;
+    const std::vector<int> quads = r.quads;
+    const std::map<int, FakeBuffer> had = r.g()->shown.buffers;
+    r.clear();
+    r.host(kTheme, smoothly(outline("700,572,520,128")));
+    r.step();
+    const bool on = r.smooth == 1 && r.masked == 1 && r.quads != quads && r.cut() && r.alpha(960.5f, 580.5f) == 0;
+    r.host(kTheme, outline("700,572,520,128"));
+    r.step();
+    ok("0, 1, 0 under a still picture: a flush each, the same buffers, nothing written, none without the contour or empty",
+       on && r.g()->flushes == flushes + 2 && r.g()->writes == writes && r.smooth == 1 && r.masked == 2 && !r.whole &&
+           !r.none && !r.bad && r.g()->shown.buffers.size() == had.size() &&
+           r.g()->shown.buffers.begin()->first == had.begin()->first && r.cut() && r.alpha(960.5f, 580.5f) == 0);
+    r.host(kTheme, smoothly());
+    r.step();
+    const std::vector<int> smooth_quads = r.quads;
+    for (int i = 0; i < 20; i++) {
+        r.host(kTheme, smoothly(outline(i % 2 ? "" : "700,572,520,128", 30)));
+        r.step();
+    }
+    ok("a hole put in and taken out: the same quads, only their uniforms", r.quads == smooth_quads && !r.whole && !r.none && !r.bad);
+    r.clear();
+    r.host(kTheme, smoothly(Contour()));
+    r.step();
+    ok("with no contour it counts for nothing: whole, by the shader it always had",
+       r.whole == 1 && !r.smooth && !r.none && !r.comp->smooth_on(r.panel));
+    r.host(kTheme, smoothly());
+    r.step();
+    r.clear();
+    r.comp->remove_owner(kTheme);
+    r.v(id)->offer(frame(3).data(), r.now);
+    r.run(200);
+    ok("the theme gone: the video still there drawn as its last host had it", r.smooth && r.smooth == r.masked && !r.whole && !r.none);
+
+    /* An edge under it stays as it was. */
+    VideoEdge e;
+    e.bottom = 60;
+    e.fade = 20;
+    e.dim = 90;
+    Rig d;
+    d.theme(kTheme);
+    d.comp->smooths();
+    d.host(kTheme, smoothly(), R(144, 40, 1632, 600), true, e);
+    d.step();
+    d.video(R(144, 40, 1632, 600));
+    d.run(200);
+    int plain = 0;
+    for (int q : d.quads)
+        plain += !d.smoothed(d.g()->shown.quads.at(q).effect);
+    ok("with an edge: the picture smoothly, the edge as ever", d.quads.size() == 2 && plain == 1 && !d.whole && !d.bad);
+}
+
+void smooth_refusals()
+{
+    /* The shaders, one or both. */
+    for (const char *no : {"luma(", "texel("}) {
+        Rig r;
+        r.gpu.reject = no;
+        r.theme(kTheme);
+        std::string why;
+        ok("the display refuses one of the smooth shaders: neither is used, and contours are as ever",
+           !r.comp->smooths(&why) && !why.empty() && r.comp->contours());
+        bool left = false;
+        for (const auto &kv : r.gpu.effects)
+            left = left || r.smoothed(kv.first);
+        r.host(kTheme, smoothly());
+        r.step();
+        const uint32_t id = r.video();
+        r.run(200);
+        ok("and a host that asks has the plain picture with its contour",
+           !left && r.state(id) == LayerState::Shown && r.masked && !r.smooth && !r.whole && !r.bad && r.cut());
+    }
+    Rig n;
+    n.gpu.reject = "contour_pixel";
+    std::string why;
+    ok("no contours, no smooth pictures", !n.comp->smooths(&why) && why == "no contours");
+
+    /* A quad of one, refused at each of its calls: when the video is first
+     * drawn, under a drawn picture, and when it first pans. */
+    for (const char *call : {"quad", "style", "u_ct_edge", "u_ct_under", "texture", "u_size", "u_opacity"}) {
+        Rig f;
+        f.comp->smooths();
+        f.gpu.refuse_shader = "luma(";
+        f.gpu.refuse_call = call;
+        f.theme(kTheme);
+        f.host(kTheme, smoothly());
+        f.step();
+        const uint32_t first = f.video();
+        f.run(200);
+        const bool drawn = f.state(first) == LayerState::Shown && f.masked && !f.smooth && !f.whole && !f.bad && f.cut();
+
+        Rig u;
+        u.comp->smooths();
+        u.theme(kTheme);
+        u.host(kTheme, outline());
+        u.step();
+        const uint32_t under = u.video();
+        u.run(200);
+        u.gpu.refuse_shader = "luma(";
+        u.gpu.refuse_call = call;
+        u.clear();
+        u.host(kTheme, smoothly());
+        u.step();
+        const bool one = u.masked == 1 && !u.none && !u.whole && !u.bad && !u.smooth && u.cut() && u.comp->smooth_refused();
+
+        Rig p(2, 2000000);
+        p.comp->smooths();
+        p.theme(kTheme);
+        p.host(kTheme, smoothly());
+        p.step();
+        const uint32_t pan = p.video();
+        p.run(3000);
+        const bool before = p.smooth && p.smooth == p.masked;
+        p.gpu.refuse_shader = "texel(";
+        p.gpu.refuse_call = call;
+        p.clear();
+        int packed = 0;
+        for (int i = 2; i < 40; i++) {
+            p.v(pan)->offer(frame(i).data(), p.now);
+            p.run(40);
+            for (int q : p.quads)
+                packed += p.g()->shown.buffers.at(p.g()->shown.quads.at(q).textures.at("u_image")).f == TexFormat::RGBA8;
+        }
+        const std::string name = std::string("a smooth quad refused at ") + call +
+                                 ": the plain one in the same flush, first drawn, under a picture and in a pan";
+        ok(name.c_str(), drawn && one && u.state(under) == LayerState::Shown && before && packed > 10 && !p.none && !p.whole &&
+                             !p.bad && p.cut() && p.comp->smooth_refused() && !p.comp->smooth_on(p.panel) &&
+                             p.state(pan) == LayerState::Shown);
+        p.gpu.refuse_shader.clear();
+        p.clear();
+        p.v(pan)->offer(frame(50).data(), p.now);
+        p.run(2000);
+        if (p.smooth || !p.masked)
+            ok("and none is tried again", false);
+    }
+}
+
+void smooth_off()
+{
+    Rig r;
+    r.theme(kTheme);
+    r.comp->smooths();
+    r.host(kTheme, smoothly());
+    r.step();
+    const uint32_t id = r.video();
+    r.run(200);
+    const uint64_t writes = r.g()->writes;
+    r.clear();
+    r.comp->set_smoothing(false);
+    r.step();
+    ok("turned off under a picture: the plain one in the next flush, nothing written",
+       r.masked == 1 && !r.smooth && !r.whole && !r.none && !r.bad && r.g()->writes == writes && r.cut() &&
+           !r.comp->smooth_on(r.panel));
+    r.host(kTheme, smoothly(outline("700,572,520,128")));
+    r.v(id)->offer(frame(4).data(), r.now);
+    r.run(200);
+    ok("whatever its host says from then on", !r.smooth && !r.whole && !r.none && r.alpha(960.5f, 580.5f) == 0);
+    r.clear();
+    r.comp->set_smoothing(true);
+    r.step();
+    ok("turned on again: likewise", r.smooth == 1 && r.masked == 1 && !r.none);
+    const TargetSpec &panel = r.slots.targets()[r.panel];
+    ok("a scene that is shown is kept", !r.comp->outdated(panel));
+
+    /* The display has it and loses it; turned off meanwhile, the scene that
+     * is published still is the smooth one, as last flushed. */
+    r.slots.on_lost(0x01000400, "fetch removed", r.now);
+    const bool kept = !r.comp->outdated(panel);
+    r.comp->set_smoothing(false);
+    const int scenes = r.gpu.scenes;
+    ok("a scene the display lost, then turned off: published anew before it has it again", kept && r.comp->outdated(panel));
+    r.clear();
+    r.v(id)->offer(frame(6).data(), r.now);
+    r.run(3000);
+    r.slots.on_shown(0x01000400, r.now);
+    r.run(200);
+    ok("and drawn plainly with its contour from its first flush",
+       r.gpu.scenes == scenes + 1 && r.masked && !r.smooth && !r.whole && !r.bad && r.cut() && r.state(id) == LayerState::Shown &&
+           !r.comp->outdated(panel));
+}
+
+/* Where no host asks for it, what the display gets is what it always got:
+ * the same flushes whether or not the shaders were made. */
+void smooth_unasked()
+{
+    std::string flushes[2];
+    for (int with = 0; with < 2; with++) {
+        Rig r(2, 2000000);
+        r.gpu.watch = [&](const FakeGraph &g) { flushes[with] += told(r.gpu, g) + "\n"; };
+        r.comp->contours();
+        if (with)
+            r.comp->smooths();
+        r.theme(kTheme);
+        r.host(kTheme, banded(92));
+        r.step();
+        const uint32_t id = r.video();
+        r.run(1500);
+        for (int i = 2; i < 30; i++) {
+            r.v(id)->offer(frame(i).data(), r.now);
+            r.run(i % 10 ? 40 : 1500);
+            if (i % 7 == 0)
+                r.host(kTheme, i % 2 ? outline("700,572,520,128") : i % 4 ? Contour() : banded(60));
+        }
+        if (with)
+            r.comp->set_smoothing(false);
+        r.run(500);
+        r.comp->remove_owner(kTheme);
+        r.run(500);
+    }
+    ok("no host asks: every flush byte for byte as without the shaders", flushes[0].size() > 10000 && flushes[0] == flushes[1]);
+}
+
 }  // namespace
 
 int main()
@@ -1106,6 +1434,10 @@ int main()
     turned();
     held();
     held_with_another();
+    smoothed();
+    smooth_refusals();
+    smooth_off();
+    smooth_unasked();
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }
